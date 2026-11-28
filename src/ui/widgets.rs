@@ -177,6 +177,7 @@ pub(super) enum Icon {
     Close,
     Code,
     Terminal,
+    Computer,
     Folder,
     Document,
     Wave,
@@ -218,6 +219,11 @@ pub(super) fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color
             rectangle(2.0, 4.0, 22.0, 20.0);
             line(&[(6.0, 8.0), (9.5, 11.5), (6.0, 15.0)]);
             line(&[(12.0, 15.0), (17.5, 15.0)]);
+        }
+        Icon::Computer => {
+            rectangle(2.5, 4.0, 21.5, 16.5);
+            line(&[(12.0, 16.5), (12.0, 20.5)]);
+            line(&[(7.5, 20.5), (16.5, 20.5)]);
         }
         Icon::Folder => line(&[
             (2.0, 20.0),

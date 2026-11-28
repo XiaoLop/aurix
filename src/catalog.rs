@@ -373,7 +373,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| action = dock.draw(ctx, catalog, true, true, std::mem::take(&mut drops)),
+                |ctx| action = dock.draw(ctx, catalog, 1.0, true, true, std::mem::take(&mut drops)),
             );
             action
         };
@@ -431,8 +431,9 @@ mod tests {
         assert_eq!(catalog.apps()[0].id, second_id);
         assert_eq!(catalog.apps().len(), 2);
 
+        // Dragging below the list no longer removes the app; only right-click removal unpins.
         let start = row(second_id).center();
-        let unpin = pos2(start.x, 424.0 - 32.0);
+        let below_list = pos2(start.x, 424.0 - 4.0);
         frame(
             &mut dock,
             &mut catalog,
@@ -442,10 +443,40 @@ mod tests {
         frame(
             &mut dock,
             &mut catalog,
-            vec![Event::PointerMoved(unpin)],
+            vec![Event::PointerMoved(below_list)],
             vec![],
         );
-        frame(&mut dock, &mut catalog, vec![button(unpin, false)], vec![]);
+        frame(
+            &mut dock,
+            &mut catalog,
+            vec![button(below_list, false)],
+            vec![],
+        );
+        assert!(catalog.get(second_id).is_some());
+        assert_eq!(catalog.apps()[0].id, second_id);
+
+        // Right-clicking opens the management popup and unpin removes the app.
+        let target = row(second_id).center();
+        let right_button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(
+            &mut dock,
+            &mut catalog,
+            vec![Event::PointerMoved(target), right_button(target, true)],
+            vec![],
+        );
+        frame(
+            &mut dock,
+            &mut catalog,
+            vec![right_button(target, false)],
+            vec![],
+        );
+        assert!(dock.has_panel());
+        assert!(dock.remove_app(&mut catalog, second_id));
         assert!(catalog.get(second_id).is_none());
         assert_eq!(catalog.apps()[0].id, first_id);
     }

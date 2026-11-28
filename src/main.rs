@@ -201,8 +201,14 @@ impl eframe::App for Launcher {
                     self.dock.set_notice("无法接收桌面拖放", error);
                     platform::AppDrops::default()
                 });
-                self.dock
-                    .draw(ctx, &mut self.catalog, self.motion.open, alpha, drops)
+                self.dock.draw(
+                    ctx,
+                    &mut self.catalog,
+                    dock_slide,
+                    self.motion.open,
+                    alpha,
+                    drops,
+                )
             },
         );
         let shelf_action = ctx.show_viewport_immediate(
@@ -224,12 +230,18 @@ impl eframe::App for Launcher {
         );
         let launch_from_dock = matches!(
             panel_action.as_ref().or(dock_action.as_ref()),
-            Some(ui::Action::OpenApp(_))
+            Some(ui::Action::OpenApp(_) | ui::Action::OpenBuiltin(_))
         );
         action = panel_action.or(dock_action).or(shelf_action).or(action);
         match action {
             Some(ui::Action::OpenApp(id)) => {
                 if self.dock.launch(&self.catalog, id) && launch_from_dock {
+                    self.change_visibility(false, Instant::now());
+                }
+                ctx.request_repaint();
+            }
+            Some(ui::Action::OpenBuiltin(builtin)) => {
+                if self.dock.launch_builtin(builtin) && launch_from_dock {
                     self.change_visibility(false, Instant::now());
                 }
                 ctx.request_repaint();

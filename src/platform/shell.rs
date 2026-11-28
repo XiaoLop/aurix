@@ -5,6 +5,7 @@ use std::{
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     ptr, slice,
+    sync::Mutex,
 };
 
 use eframe::egui::ColorImage;
@@ -13,8 +14,9 @@ use windows::{
         Foundation::SIZE,
         System::{
             Com::{
-                CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, CoCreateInstance, IDispatch,
-                IPersistFile, IServiceProvider, STGM_READ,
+                CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
+                CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch, IPersistFile,
+                IServiceProvider, STGM_READ,
             },
             Variant::VARIANT,
         },
@@ -49,6 +51,35 @@ fn wide_path(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
 
+fn wide_str(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain([0]).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BuiltinApp {
+    ThisPc,
+    Cmd,
+}
+
+impl BuiltinApp {
+    pub const ALL: [Self; 2] = [Self::ThisPc, Self::Cmd];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ThisPc => "我的电脑",
+            Self::Cmd => "CMD 终端",
+        }
+    }
+}
+
+fn cmd_path() -> PathBuf {
+    std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32")
+        .join("cmd.exe")
+}
+
 pub fn same_path(left: &Path, right: &Path) -> bool {
     if left == right {
         return true;
@@ -61,11 +92,10 @@ pub fn same_path(left: &Path, right: &Path) -> bool {
 
 pub fn open_path(path: &Path) -> io::Result<()> {
     std::fs::metadata(path)?;
-    execute_shell(path, None)
+    execute_shell_wide(&wide_path(path), None)
 }
 
-fn execute_shell(path: &Path, directory: Option<&Path>) -> io::Result<()> {
-    let path = wide_path(path);
+fn execute_shell_wide(path: &[u16], directory: Option<&Path>) -> io::Result<()> {
     let directory = directory.map(wide_path);
     let mut request = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -85,14 +115,13 @@ fn execute_shell(path: &Path, directory: Option<&Path>) -> io::Result<()> {
     }
 }
 
-fn execute_from_explorer(path: &Path, directory: Option<&Path>) -> windows::core::Result<()> {
+fn execute_from_explorer(target: &BSTR, directory: Option<&Path>) -> windows::core::Result<()> {
     fn at(stage: &str) -> impl FnOnce(windows::core::Error) -> windows::core::Error + '_ {
         move |error| {
             windows::core::Error::new(error.code(), format!("{stage}：{}", error.message()))
         }
     }
     let empty = VARIANT::default();
-    let target = BSTR::from_wide(&path.as_os_str().encode_wide().collect::<Vec<_>>());
     let directory = directory.map_or_else(VARIANT::default, |path| {
         VARIANT::from(BSTR::from_wide(
             &path.as_os_str().encode_wide().collect::<Vec<_>>(),
@@ -131,7 +160,7 @@ fn execute_from_explorer(path: &Path, directory: Option<&Path>) -> windows::core
         }
         shell
             .ShellExecute(
-                &target,
+                target,
                 &empty,
                 &directory,
                 &empty,
@@ -154,6 +183,27 @@ pub struct LaunchError {
     pub explorer_error: Option<windows::core::Error>,
 }
 
+fn launch_target(
+    display_target: &str,
+    explorer_target: &BSTR,
+    shell_target: &[u16],
+    directory: Option<&Path>,
+) -> Result<LaunchOutcome, LaunchError> {
+    let explorer_error = match execute_from_explorer(explorer_target, directory) {
+        Ok(()) => return Ok(LaunchOutcome::ExplorerAccepted),
+        Err(error) => error,
+    };
+    eprintln!(
+        "[启动] {display_target}：Explorer 委托失败，回退 Windows Shell：{explorer_error}"
+    );
+    execute_shell_wide(shell_target, directory).map_err(|source| LaunchError {
+        stage: "Windows Shell（ShellExecuteExW）",
+        source,
+        explorer_error: Some(explorer_error),
+    })?;
+    Ok(LaunchOutcome::ShellAccepted)
+}
+
 pub fn launch_app(path: &Path) -> Result<LaunchOutcome, LaunchError> {
     std::fs::metadata(path).map_err(|source| LaunchError {
         stage: "检查启动路径",
@@ -167,23 +217,91 @@ pub fn launch_app(path: &Path) -> Result<LaunchOutcome, LaunchError> {
         } else {
             None
         };
-    let explorer_error = match execute_from_explorer(path, directory) {
-        Ok(()) => return Ok(LaunchOutcome::ExplorerAccepted),
-        Err(error) => error,
-    };
-    eprintln!(
-        "[启动] {}：Explorer 委托失败，回退 Windows Shell：{explorer_error}",
-        path.display()
-    );
-    execute_shell(path, directory).map_err(|source| LaunchError {
-        stage: "Windows Shell（ShellExecuteExW）",
-        source,
-        explorer_error: Some(explorer_error),
-    })?;
-    Ok(LaunchOutcome::ShellAccepted)
+    let explorer_target = BSTR::from_wide(&path.as_os_str().encode_wide().collect::<Vec<_>>());
+    let shell_target = wide_path(path);
+    launch_target(
+        &path.display().to_string(),
+        &explorer_target,
+        &shell_target,
+        directory,
+    )
+}
+
+pub fn launch_builtin(builtin: BuiltinApp) -> Result<LaunchOutcome, LaunchError> {
+    match builtin {
+        BuiltinApp::ThisPc => {
+            const THIS_PC_TARGET: &str = "shell:MyComputerFolder";
+            let explorer_target = BSTR::from(THIS_PC_TARGET);
+            let shell_target = wide_str(THIS_PC_TARGET);
+            launch_target(THIS_PC_TARGET, &explorer_target, &shell_target, None)
+        }
+        BuiltinApp::Cmd => {
+            let cmd = cmd_path();
+            std::fs::metadata(&cmd).map_err(|source| LaunchError {
+                stage: "检查启动路径",
+                source,
+                explorer_error: None,
+            })?;
+            let directory = std::env::var_os("USERPROFILE").map(PathBuf::from);
+            let explorer_target =
+                BSTR::from_wide(&cmd.as_os_str().encode_wide().collect::<Vec<_>>());
+            let shell_target = wide_path(&cmd);
+            launch_target(
+                &cmd.display().to_string(),
+                &explorer_target,
+                &shell_target,
+                directory.as_deref(),
+            )
+        }
+    }
+}
+
+static ICON_LOCK: Mutex<()> = Mutex::new(());
+
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn enter() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self(hr.is_ok())
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+pub fn builtin_icon(builtin: BuiltinApp) -> Option<ColorImage> {
+    let _lock = ICON_LOCK.lock().ok()?;
+    let _com = ComGuard::enter();
+    const SOURCE_PIXELS: u32 = 256;
+    match builtin {
+        BuiltinApp::ThisPc => shell_icon(&wide_str("shell:MyComputerFolder"), SOURCE_PIXELS)
+            .or_else(|| {
+                shell_icon(
+                    &wide_str("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+                    SOURCE_PIXELS,
+                )
+            })
+            .or_else(|| extract_icon(&wide_str("shell32.dll"), 15, SOURCE_PIXELS)),
+        BuiltinApp::Cmd => {
+            let cmd = cmd_path();
+            extract_app_icon(&cmd).or_else(|| extract_icon(&wide_str("cmd.exe"), 0, SOURCE_PIXELS))
+        }
+    }
 }
 
 pub fn app_icon(path: &Path) -> Option<ColorImage> {
+    let _lock = ICON_LOCK.lock().ok()?;
+    let _com = ComGuard::enter();
+    extract_app_icon(path)
+}
+
+fn extract_app_icon(path: &Path) -> Option<ColorImage> {
     const SOURCE_PIXELS: u32 = 256;
     let wide = wide_path(path);
     let extension = path.extension()?;
@@ -424,5 +542,17 @@ mod tests {
         let image = image.expect("Explorer has a high-resolution Shell icon");
         assert_eq!(image.size, [256, 256]);
         assert!(image.pixels.iter().any(|pixel| pixel.a() == 0));
+    }
+
+    #[test]
+    fn builtin_icons_extract_valid_images() {
+        unsafe { OleInitialize(None).unwrap() };
+        let pc_icon = builtin_icon(BuiltinApp::ThisPc);
+        let cmd_icon = builtin_icon(BuiltinApp::Cmd);
+        unsafe { OleUninitialize() };
+        let pc_icon = pc_icon.expect("This PC should produce a Shell icon");
+        let cmd_icon = cmd_icon.expect("CMD should produce an executable icon");
+        assert!(pc_icon.width() > 0 && pc_icon.height() > 0);
+        assert!(cmd_icon.width() > 0 && cmd_icon.height() > 0);
     }
 }

@@ -30,7 +30,10 @@ mod app_drop;
 mod shell;
 use app_drop::AppDropTarget;
 pub use app_drop::AppDrops;
-pub use shell::{LaunchOutcome, app_icon, launch_app, open_path, same_path};
+pub use shell::{
+    BuiltinApp, LaunchError, LaunchOutcome, app_icon, builtin_icon, launch_app, launch_builtin,
+    open_path, same_path,
+};
 
 const HOTKEY_ID: i32 = 1;
 // This Windows 11 attribute is newer than the SDK bindings in use.
@@ -134,7 +137,8 @@ pub fn reduce_motion() -> bool {
 
 pub struct SideWindow {
     title: Vec<u16>,
-    edge: Edge,
+    edge: Option<Edge>,
+    radius: u8,
     window: HWND,
     alpha: bool,
     region_size: Option<(i32, i32, u32)>,
@@ -145,7 +149,20 @@ impl SideWindow {
     pub fn new(title: &str, edge: Edge) -> Self {
         Self {
             title: title.encode_utf16().chain([0]).collect(),
-            edge,
+            edge: Some(edge),
+            radius: SIDE_RADIUS,
+            window: ptr::null_mut(),
+            alpha: false,
+            region_size: None,
+            app_drop_target: None,
+        }
+    }
+
+    pub fn floating(title: &str, radius: u8) -> Self {
+        Self {
+            title: title.encode_utf16().chain([0]).collect(),
+            edge: None,
+            radius,
             window: ptr::null_mut(),
             alpha: false,
             region_size: None,
@@ -201,28 +218,33 @@ impl SideWindow {
             return;
         }
 
-        let radius = (f32::from(SIDE_RADIUS) * dpi as f32 / 96.0).round() as i32;
+        let radius = (f32::from(self.radius) * dpi as f32 / 96.0).round() as i32;
         let radius = radius.min(width / 2).min(height / 2);
         let rounded = unsafe { CreateRoundRectRgn(0, 0, width, height, 2 * radius, 2 * radius) };
         if rounded.is_null() {
             return;
         }
 
-        // Square off only the side that sits against the screen edge.
-        let square = unsafe {
-            match self.edge {
-                Edge::Left => CreateRectRgn(0, 0, width / 2, height),
-                Edge::Right => CreateRectRgn(width / 2, 0, width, height),
+        // Square off only the side that sits against the screen edge, if docked.
+        if let Some(edge) = self.edge {
+            let square = unsafe {
+                match edge {
+                    Edge::Left => CreateRectRgn(0, 0, width / 2, height),
+                    Edge::Right => CreateRectRgn(width / 2, 0, width, height),
+                }
+            };
+            if !square.is_null() {
+                let combined = unsafe { CombineRgn(rounded, rounded, square, RGN_OR) };
+                unsafe { DeleteObject(square) };
+                if combined != 0 && unsafe { SetWindowRgn(self.window, rounded, 1) } != 0 {
+                    // Windows takes ownership of the region on success.
+                    self.region_size = Some(size);
+                    return;
+                }
             }
-        };
-        if !square.is_null() {
-            let combined = unsafe { CombineRgn(rounded, rounded, square, RGN_OR) };
-            unsafe { DeleteObject(square) };
-            if combined != 0 && unsafe { SetWindowRgn(self.window, rounded, 1) } != 0 {
-                // Windows takes ownership of the region on success.
-                self.region_size = Some(size);
-                return;
-            }
+        } else if unsafe { SetWindowRgn(self.window, rounded, 1) } != 0 {
+            self.region_size = Some(size);
+            return;
         }
         unsafe { DeleteObject(rounded) };
     }
