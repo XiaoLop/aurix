@@ -8,19 +8,27 @@ use eframe::egui::{self, Rect, pos2};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
+    Graphics::{
+        Dwm::DwmSetWindowAttribute,
+        Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn},
+    },
     UI::{
-        HiDpi::GetDpiForSystem,
+        HiDpi::{GetDpiForSystem, GetDpiForWindow},
         Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey},
         WindowsAndMessaging::{
-            IsWindowVisible, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW,
-            SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SystemParametersInfoW, WM_HOTKEY,
-            WM_PAINT,
+            FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
+            MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW, SPI_GETCLIENTAREAANIMATION,
+            SPI_GETWORKAREA, SystemParametersInfoW, WM_HOTKEY, WM_PAINT,
         },
     },
 };
 use winit::{event_loop::EventLoopBuilder, platform::windows::EventLoopBuilderExtWindows};
 
+use crate::{Edge, SIDE_RADIUS};
+
 const HOTKEY_ID: i32 = 1;
+// This Windows 11 attribute is newer than the SDK bindings in use.
+const DWMWA_REDIRECTIONBITMAP_ALPHA: u32 = 39;
 
 #[derive(Default)]
 pub struct HotkeyEvents {
@@ -116,6 +124,102 @@ pub fn reduce_motion() -> bool {
         )
     };
     result != 0 && enabled == 0
+}
+
+pub struct SideWindow {
+    title: Vec<u16>,
+    edge: Edge,
+    window: HWND,
+    alpha: bool,
+    region_size: Option<(i32, i32, u32)>,
+}
+
+impl SideWindow {
+    pub fn new(title: &str, edge: Edge) -> Self {
+        Self {
+            title: title.encode_utf16().chain([0]).collect(),
+            edge,
+            window: ptr::null_mut(),
+            alpha: false,
+            region_size: None,
+        }
+    }
+
+    pub fn prepare(&mut self) -> bool {
+        if self.window.is_null() || unsafe { IsWindow(self.window) } == 0 {
+            self.window = find_process_window(&self.title);
+            self.region_size = None;
+            if self.window.is_null() {
+                return false;
+            }
+            let enabled = 1_i32;
+            self.alpha = unsafe {
+                DwmSetWindowAttribute(
+                    self.window,
+                    DWMWA_REDIRECTIONBITMAP_ALPHA,
+                    ptr::from_ref(&enabled).cast(),
+                    size_of::<i32>() as u32,
+                ) >= 0
+            };
+        }
+
+        self.apply_region();
+        self.alpha
+    }
+
+    fn apply_region(&mut self) {
+        let mut bounds = RECT::default();
+        if unsafe { GetWindowRect(self.window, &mut bounds) } == 0 {
+            return;
+        }
+        let width = bounds.right - bounds.left;
+        let height = bounds.bottom - bounds.top;
+        let dpi = unsafe { GetDpiForWindow(self.window) }.max(96);
+        let size = (width, height, dpi);
+        if width <= 0 || height <= 0 || self.region_size == Some(size) {
+            return;
+        }
+
+        let radius = (f32::from(SIDE_RADIUS) * dpi as f32 / 96.0).round() as i32;
+        let radius = radius.min(width / 2).min(height / 2);
+        let rounded = unsafe { CreateRoundRectRgn(0, 0, width, height, 2 * radius, 2 * radius) };
+        if rounded.is_null() {
+            return;
+        }
+
+        // Square off only the side that sits against the screen edge.
+        let square = unsafe {
+            match self.edge {
+                Edge::Left => CreateRectRgn(0, 0, width / 2, height),
+                Edge::Right => CreateRectRgn(width / 2, 0, width, height),
+            }
+        };
+        if !square.is_null() {
+            let combined = unsafe { CombineRgn(rounded, rounded, square, RGN_OR) };
+            unsafe { DeleteObject(square) };
+            if combined != 0 && unsafe { SetWindowRgn(self.window, rounded, 1) } != 0 {
+                // Windows takes ownership of the region on success.
+                self.region_size = Some(size);
+                return;
+            }
+        }
+        unsafe { DeleteObject(rounded) };
+    }
+}
+
+fn find_process_window(title: &[u16]) -> HWND {
+    let mut window = ptr::null_mut();
+    loop {
+        window = unsafe { FindWindowExW(ptr::null_mut(), window, ptr::null(), title.as_ptr()) };
+        if window.is_null() {
+            return window;
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(window, &mut pid) };
+        if pid == std::process::id() {
+            return window;
+        }
+    }
 }
 
 pub fn show_error(error: &str) {

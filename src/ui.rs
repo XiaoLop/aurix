@@ -4,13 +4,15 @@ use eframe::egui::{
     WidgetType, pos2, vec2,
 };
 
+use crate::{Edge, SIDE_RADIUS};
+
 const ISLAND_BG: Color32 = Color32::from_rgb(12, 13, 17);
 const ISLAND_SURFACE: Color32 = Color32::from_rgb(20, 22, 29);
 const ISLAND_HOVER: Color32 = Color32::from_rgb(29, 32, 42);
 const ISLAND_ACTIVE: Color32 = Color32::from_rgb(31, 41, 56);
 const ISLAND_FIELD: Color32 = Color32::from_rgb(16, 18, 24);
-const RIM: Color32 = Color32::from_rgba_unmultiplied(255, 255, 255, 28);
-const RIM_SOFT: Color32 = Color32::from_rgba_unmultiplied(255, 255, 255, 14);
+const RIM: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 46);
+const RIM_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 18);
 const TEXT: Color32 = Color32::from_rgb(245, 247, 252);
 const MUTED: Color32 = Color32::from_rgb(150, 158, 176);
 const DIM: Color32 = Color32::from_rgb(98, 106, 124);
@@ -123,7 +125,6 @@ impl Palette {
                 let radius = (22.0 + 6.0 * morph.clamp(0.0, 1.0)).round() as u8;
 
                 let painter = ui.painter();
-                draw_ambient_glow(painter, island, radius, MINT, CYAN, opacity);
                 painter.rect(
                     island.shrink(0.5),
                     radius,
@@ -428,21 +429,15 @@ impl Palette {
     }
 }
 
-pub fn dock(
-    ctx: &Context,
-    opacity: f32,
-    slide: f32,
-    time: f32,
-    enabled: bool,
-) -> Option<Action> {
-    edge_surface(ctx, opacity, Edge::Left, |ui, bounds| {
+pub fn dock(ctx: &Context, slide: f32, time: f32, enabled: bool, alpha: bool) -> Option<Action> {
+    edge_surface(ctx, Edge::Left, alpha, |ui, bounds| {
         let painter = ui.painter().clone();
         let mut action = child_window_keys(ctx);
 
         // Top live island indicator dot
         let pulse = 0.55 + 0.45 * (time * 2.6).sin();
         painter.circle_filled(
-            pos2(bounds.center().x - 2.0, bounds.top() + 18.0),
+            pos2(bounds.center().x, bounds.top() + 18.0),
             3.2,
             MINT.gamma_multiply(pulse),
         );
@@ -458,7 +453,7 @@ pub fn dock(
         for (index, item) in apps.into_iter().enumerate() {
             let item_t = ((slide - index as f32 * 0.04) / 0.76).clamp(0.0, 1.0);
             let offset_x = (1.0 - item_t) * -14.0;
-            let rect = area(bounds, 15.0 + offset_x, 32.0 + index as f32 * 52.0, 50.0, 46.0);
+            let rect = area(bounds, 17.0 + offset_x, 32.0 + index as f32 * 52.0, 50.0, 46.0);
             let response = pill_button(ui, rect, item.name, enabled, false, 14)
                 .on_hover_text(item.name);
             let hover_t = ctx.animate_bool_responsive(Id::new(("dock-hover", index)), response.hovered());
@@ -483,12 +478,12 @@ pub fn dock(
         }
 
         painter.hline(
-            bounds.left() + 18.0..=bounds.right() - 22.0,
+            bounds.left() + 20.0..=bounds.right() - 20.0,
             bounds.top() + 354.0,
             Stroke::new(1.0_f32, RIM_SOFT),
         );
 
-        let quit_rect = area(bounds, 15.0, 366.0, 50.0, 40.0);
+        let quit_rect = area(bounds, 17.0, 366.0, 50.0, 40.0);
         let quit = pill_button(ui, quit_rect, "Quit XL Tools", enabled, false, 14)
             .on_hover_text("Quit XL Tools (Ctrl + Q)");
         let quit_hover = ctx.animate_bool_responsive(Id::new("dock-quit-hover"), quit.hovered());
@@ -505,32 +500,19 @@ pub fn dock(
             action = Some(Action::Quit);
         }
 
-        // Subtle inner edge grip indicator
-        painter.rect_filled(
-            Rect::from_center_size(pos2(bounds.right() - 6.0, bounds.center().y), vec2(3.0, 34.0)),
-            2,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 34),
-        );
-
         action
     })
 }
 
-pub fn shelf(
-    ctx: &Context,
-    opacity: f32,
-    slide: f32,
-    time: f32,
-    enabled: bool,
-) -> Option<Action> {
-    edge_surface(ctx, opacity, Edge::Right, |ui, bounds| {
+pub fn shelf(ctx: &Context, slide: f32, time: f32, enabled: bool, alpha: bool) -> Option<Action> {
+    edge_surface(ctx, Edge::Right, alpha, |ui, bounds| {
         let painter = ui.painter().clone();
         let mut action = child_window_keys(ctx);
 
         let card_offset = (1.0 - slide) * 16.0;
 
         // Top Daozai-style Dynamic Live Activity Card (UI & animation showcase)
-        let widget = area(bounds, 18.0 + card_offset, 16.0, bounds.width() - 32.0, 86.0);
+        let widget = area(bounds, 16.0 + card_offset, 16.0, bounds.width() - 32.0, 86.0);
         painter.rect(
             widget,
             18,
@@ -589,7 +571,7 @@ pub fn shelf(
         // Quick spaces grid
         label(
             &painter,
-            pos2(bounds.left() + 20.0, 122.0),
+            pos2(bounds.left() + 18.0, 122.0),
             Align2::LEFT_CENTER,
             "Quick spaces",
             12.5,
@@ -602,7 +584,7 @@ pub fn shelf(
             let item_offset = (1.0 - item_t) * 18.0;
             let rect = area(
                 bounds,
-                18.0 + index as f32 * (col_w + col_gap) + item_offset,
+                16.0 + index as f32 * (col_w + col_gap) + item_offset,
                 136.0,
                 col_w,
                 74.0,
@@ -646,7 +628,7 @@ pub fn shelf(
         // Quick files list
         label(
             &painter,
-            pos2(bounds.left() + 20.0, 232.0),
+            pos2(bounds.left() + 18.0, 232.0),
             Align2::LEFT_CENTER,
             "Quick files",
             12.5,
@@ -667,7 +649,7 @@ pub fn shelf(
             let item_offset = (1.0 - item_t) * 20.0;
             let rect = area(
                 bounds,
-                18.0 + item_offset,
+                16.0 + item_offset,
                 248.0 + index as f32 * 44.0,
                 bounds.width() - 32.0,
                 39.0,
@@ -699,94 +681,71 @@ pub fn shelf(
             );
         }
 
-        // Subtle inner edge grip indicator
-        painter.rect_filled(
-            Rect::from_center_size(pos2(bounds.left() + 6.0, bounds.center().y), vec2(3.0, 34.0)),
-            2,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 34),
-        );
-
         action
     })
 }
 
-#[derive(Clone, Copy)]
-enum Edge {
-    Left,
-    Right,
-}
-
 fn edge_surface<T>(
     ctx: &Context,
-    opacity: f32,
     edge: Edge,
+    alpha: bool,
     draw: impl FnOnce(&mut Ui, Rect) -> T,
 ) -> T {
+    const RIM_INSET: u8 = 2;
+    const RADIUS: u8 = SIDE_RADIUS - RIM_INSET;
+
+    // Leave room for the antialiasing fringe inside the native region.
+    let frame_fill = if alpha {
+        Color32::TRANSPARENT
+    } else {
+        ISLAND_BG
+    };
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE)
+        .frame(egui::Frame::NONE.fill(frame_fill))
         .show(ctx, |ui| {
-            ui.set_opacity(opacity);
             let bounds = ui.max_rect();
-            let (shell_rect, radius) = match edge {
-                Edge::Left => (
-                    Rect::from_min_max(
-                        pos2(bounds.left() - 2.0, bounds.top() + 0.5),
-                        pos2(bounds.right() - 0.5, bounds.bottom() - 0.5),
-                    ),
+            let mut shell = bounds.shrink(f32::from(RIM_INSET));
+            let radius = match edge {
+                Edge::Left => {
+                    shell.min.x = bounds.left() - 4.0;
                     CornerRadius {
-                        nw: 0,
-                        sw: 0,
-                        ne: 28,
-                        se: 28,
-                    },
-                ),
-                Edge::Right => (
-                    Rect::from_min_max(
-                        pos2(bounds.left() + 0.5, bounds.top() + 0.5),
-                        pos2(bounds.right() + 2.0, bounds.bottom() - 0.5),
-                    ),
+                        ne: RADIUS,
+                        se: RADIUS,
+                        ..CornerRadius::ZERO
+                    }
+                }
+                Edge::Right => {
+                    shell.max.x = bounds.right() + 4.0;
                     CornerRadius {
-                        nw: 28,
-                        sw: 28,
-                        ne: 0,
-                        se: 0,
-                    },
-                ),
+                        nw: RADIUS,
+                        sw: RADIUS,
+                        ..CornerRadius::ZERO
+                    }
+                }
             };
             let clipped = ui.painter().with_clip_rect(bounds);
             clipped.rect(
-                shell_rect,
+                shell,
                 radius,
                 ISLAND_BG,
-                Stroke::new(1.0_f32, RIM),
+                Stroke::new(1.2_f32, ISLAND_BG.blend(RIM)),
                 StrokeKind::Inside,
             );
+
+            let sheen_left = bounds.left().max(shell.left() + f32::from(radius.nw));
+            let sheen_right = bounds.right().min(shell.right() - f32::from(radius.ne));
+            if sheen_right > sheen_left {
+                clipped.line_segment(
+                    [
+                        pos2(sheen_left, shell.top() + 0.5),
+                        pos2(sheen_right, shell.top() + 0.5),
+                    ],
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 32)),
+                );
+            }
             draw(ui, bounds)
         })
         .inner
-}
-
-fn draw_ambient_glow(
-    painter: &Painter,
-    rect: Rect,
-    radius: u8,
-    left_tint: Color32,
-    right_tint: Color32,
-    opacity: f32,
-) {
-    let alpha = (opacity * 0.20).clamp(0.0, 1.0);
-    if alpha <= 0.01 {
-        return;
-    }
-    painter.rect_stroke(
-        rect.expand(2.5),
-        radius.saturating_add(2),
-        Stroke::new(
-            4.0,
-            left_tint.lerp_to_gamma(right_tint, 0.5).gamma_multiply(alpha),
-        ),
-        StrokeKind::Outside,
-    );
 }
 
 fn draw_daozai_orb(painter: &Painter, center: Pos2, time: f32) {
@@ -807,7 +766,7 @@ fn draw_daozai_orb(painter: &Painter, center: Pos2, time: f32) {
         if blinking {
             painter.line_segment(
                 [eye - vec2(2.0, 0.0), eye + vec2(2.0, 0.0)],
-                Stroke::new(1.5, MINT),
+                Stroke::new(1.5_f32, MINT),
             );
         } else {
             painter.circle_filled(eye, 1.9, MINT);

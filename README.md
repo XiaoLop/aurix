@@ -8,11 +8,13 @@
 
 ## 运行
 
-安装 Rust 及其 Windows 目标对应的链接工具后，在项目目录运行：
+安装 GNU Make、Rust 和对应的 Windows 链接工具后，在项目目录运行：
 
 ```powershell
-cargo run --locked
+make dev
 ```
+
+`make dev` 每次都会重新编译 XL Tools，再启动程序。Cargo 会复用已编译的依赖。再次运行命令前，可用 `Ctrl+Q` 退出当前实例。
 
 Windows GNU 目标需要在 `PATH` 中提供 MinGW-w64 工具，例如 `dlltool.exe` 和 `as.exe`。Windows MSVC 目标需要 Visual Studio C++ Build Tools 和 Windows SDK。
 

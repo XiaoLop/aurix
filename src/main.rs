@@ -16,12 +16,21 @@ use eframe::egui::{
 const PALETTE: Vec2 = vec2(580.0, 384.0);
 const DOCK: Vec2 = vec2(84.0, 424.0);
 const SHELF: Vec2 = vec2(316.0, 392.0);
+const DOCK_TITLE: &str = "XL Tools Dock";
+const SHELF_TITLE: &str = "XL Tools Files";
+const SIDE_RADIUS: u8 = 24;
+
+#[derive(Clone, Copy)]
+enum Edge {
+    Left,
+    Right,
+}
 
 fn main() {
     let events = Rc::new(platform::HotkeyEvents::default());
     let hook_events = Rc::clone(&events);
     let options = eframe::NativeOptions {
-        viewport: window("XL Tools", PALETTE),
+        viewport: window("XL Tools", PALETTE).with_transparent(true),
         event_loop_builder: Some(Box::new(move |builder| hook_events.install(builder))),
         ..Default::default()
     };
@@ -40,7 +49,6 @@ fn window(title: &str, size: Vec2) -> ViewportBuilder {
         .with_inner_size(size)
         .with_decorations(false)
         .with_resizable(false)
-        .with_transparent(true)
         .with_taskbar(false)
         .with_always_on_top()
 }
@@ -54,6 +62,8 @@ struct Launcher {
     focus_palette: bool,
     quitting: bool,
     last_palette_position: Option<Pos2>,
+    dock_window: platform::SideWindow,
+    shelf_window: platform::SideWindow,
     started_at: Instant,
 }
 
@@ -73,6 +83,8 @@ impl Launcher {
             focus_palette: true,
             quitting: false,
             last_palette_position: None,
+            dock_window: platform::SideWindow::new(DOCK_TITLE, Edge::Left),
+            shelf_window: platform::SideWindow::new(SHELF_TITLE, Edge::Right),
             started_at: now,
         })
     }
@@ -159,31 +171,34 @@ impl eframe::App for Launcher {
         );
 
         let dock_slide = self.motion.slide(0.04);
-        let dock_opacity = self.motion.opacity(0.04);
         let dock_position = self.layout.dock - vec2((1.0 - dock_slide) * DOCK.x, 0.0);
 
         let shelf_slide = self.motion.slide(0.06);
-        let shelf_opacity = self.motion.opacity(0.06);
         let shelf_position = self.layout.shelf + vec2((1.0 - shelf_slide) * SHELF.x, 0.0);
 
         // Keep both native viewports available so the next wake can reuse their GL surfaces.
         let dock_action = ctx.show_viewport_immediate(
             ViewportId::from_hash_of("xl-tools-dock"),
-            window("XL Tools Dock", DOCK)
+            window(DOCK_TITLE, DOCK)
                 .with_position(dock_position)
                 .with_visible(active)
                 .with_active(false),
-            |ctx, _| ui::dock(ctx, dock_opacity, dock_slide, time, self.motion.open),
+            |ctx, _| {
+                let alpha = self.dock_window.prepare();
+                ui::dock(ctx, dock_slide, time, self.motion.open, alpha)
+            },
         );
         let shelf_action = ctx.show_viewport_immediate(
             ViewportId::from_hash_of("xl-tools-shelf"),
-            window("XL Tools Files", SHELF)
+            window(SHELF_TITLE, SHELF)
                 .with_position(shelf_position)
                 .with_visible(active)
                 .with_active(false),
-            |ctx, _| ui::shelf(ctx, shelf_opacity, shelf_slide, time, self.motion.open),
+            |ctx, _| {
+                let alpha = self.shelf_window.prepare();
+                ui::shelf(ctx, shelf_slide, time, self.motion.open, alpha)
+            },
         );
-
         action = dock_action.or(shelf_action).or(action);
         match action {
             Some(ui::Action::Search(query)) => {
