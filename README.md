@@ -32,6 +32,6 @@ Windows GNU 目标需要在 `PATH` 中提供 MinGW-w64 工具，例如 `dlltool.
 
 关闭 Windows「动画效果」时会自动跳过过渡动画直接切换。如果系统已经把 `Alt+X` 分配给其他应用，启动时会显示占用提示。
 
-点击 Microsoft Edge 图标或执行对应搜索结果时，XL Tools 会先切换到现有 Edge 窗口。找不到窗口时才会启动 Edge。
+每次点击左侧应用或执行对应搜索结果，XL Tools 都会向 Windows 提交启动请求。目标应用决定如何处理重复启动，包括打开新窗口、启动新实例或复用已有实例。左侧启动请求被接受后，XL Tools 会收起。
 
 拖动左侧图标时，可以将它放到栏底出现的 × 区域取消固定。通过 `make dev` 启动时，应用列表和顺序保存在项目的 `.xl-tools/apps.json`。直接运行时默认使用 `%LOCALAPPDATA%\XL Tools\apps.json`，可通过 `XL_TOOLS_DATA_DIR` 指定其他可写目录。

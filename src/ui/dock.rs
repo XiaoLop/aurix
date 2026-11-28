@@ -54,20 +54,40 @@ impl Dock {
         });
     }
 
-    pub fn launch(&mut self, catalog: &Catalog, id: AppId) {
+    pub fn launch(&mut self, catalog: &Catalog, id: AppId) -> bool {
         if let Some(app) = catalog.get(id) {
-            match platform::launch_app(&app.path) {
-                Ok(()) => self.panel = None,
+            let result = platform::launch_app(&app.path);
+            match result {
+                Ok(outcome) => {
+                    let message = match outcome {
+                        platform::LaunchOutcome::ExplorerAccepted => "Explorer 已接受启动请求",
+                        platform::LaunchOutcome::ShellAccepted => "Windows Shell 已接受启动请求",
+                    };
+                    eprintln!("[启动] {}：{message}", app.path.display());
+                    self.panel = None;
+                    return true;
+                }
                 Err(error) => {
+                    let mut detail = format!(
+                        "目标：{}\n阶段：{}\n错误：{}",
+                        app.path.display(),
+                        error.stage,
+                        error.source,
+                    );
+                    if let Some(explorer_error) = error.explorer_error {
+                        detail.push_str(&format!("\nExplorer 委托错误：{explorer_error}"));
+                    }
+                    eprintln!("[启动失败]\n{detail}");
                     self.panel = Some(Panel::Notice {
                         title: format!("无法打开 {}", app.name),
-                        detail: format!("{}\n{error}", app.path.display()),
+                        detail,
                         failed_app: Some(id),
                     });
                     self.locate = Some(id);
                 }
             }
         }
+        false
     }
 
     pub fn draw(

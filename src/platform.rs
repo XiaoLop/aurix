@@ -27,11 +27,10 @@ use winit::{event_loop::EventLoopBuilder, platform::windows::EventLoopBuilderExt
 use crate::{Edge, SIDE_RADIUS};
 
 mod app_drop;
-mod edge_browser;
 mod shell;
 use app_drop::AppDropTarget;
 pub use app_drop::AppDrops;
-pub use shell::{app_icon, launch_app, open_path, same_path};
+pub use shell::{LaunchOutcome, app_icon, launch_app, open_path, same_path};
 
 const HOTKEY_ID: i32 = 1;
 // This Windows 11 attribute is newer than the SDK bindings in use.

@@ -11,13 +11,21 @@ use eframe::egui::ColorImage;
 use windows::{
     Win32::{
         Foundation::SIZE,
-        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ},
+        System::{
+            Com::{
+                CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, CoCreateInstance, IDispatch,
+                IPersistFile, IServiceProvider, STGM_READ,
+            },
+            Variant::VARIANT,
+        },
         UI::Shell::{
-            IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
-            ShellLink,
+            IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellItemImageFactory,
+            IShellLinkW, IShellWindows, SHCreateItemFromParsingName, SID_STopLevelBrowser,
+            SIIGBF_ICONONLY, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellLink,
+            ShellWindows,
         },
     },
-    core::{Interface, PCWSTR},
+    core::{BSTR, Interface, PCWSTR},
 };
 use windows_sys::Win32::{
     Globalization::{CSTR_EQUAL, CompareStringOrdinal},
@@ -30,7 +38,10 @@ use windows_sys::Win32::{
             SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHDefExtractIconW, SHELLEXECUTEINFOW,
             SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW, ShellExecuteExW,
         },
-        WindowsAndMessaging::{DI_NORMAL, DestroyIcon, DrawIconEx, HICON, SW_SHOWNORMAL},
+        WindowsAndMessaging::{
+            AllowSetForegroundWindow, DI_NORMAL, DestroyIcon, DrawIconEx, GetShellWindow,
+            GetWindowThreadProcessId, HICON, SW_SHOWNORMAL,
+        },
     },
 };
 
@@ -50,11 +61,19 @@ pub fn same_path(left: &Path, right: &Path) -> bool {
 
 pub fn open_path(path: &Path) -> io::Result<()> {
     std::fs::metadata(path)?;
+    execute_shell(path, None)
+}
+
+fn execute_shell(path: &Path, directory: Option<&Path>) -> io::Result<()> {
     let path = wide_path(path);
+    let directory = directory.map(wide_path);
     let mut request = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
         lpFile: path.as_ptr(),
+        lpDirectory: directory
+            .as_ref()
+            .map_or(ptr::null(), |value| value.as_ptr()),
         nShow: SW_SHOWNORMAL,
         ..Default::default()
     };
@@ -66,19 +85,102 @@ pub fn open_path(path: &Path) -> io::Result<()> {
     }
 }
 
-pub fn launch_app(path: &Path) -> io::Result<()> {
-    let extension = path.extension();
-    let target = if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
-        load_shortcut(&wide_path(path)).and_then(|link| shortcut_target(&link))
-    } else {
-        None
-    };
-    if super::edge_browser::is_edge_executable(target.as_deref().unwrap_or(path))
-        && super::edge_browser::activate_existing()
-    {
-        return Ok(());
+fn execute_from_explorer(path: &Path, directory: Option<&Path>) -> windows::core::Result<()> {
+    fn at(stage: &str) -> impl FnOnce(windows::core::Error) -> windows::core::Error + '_ {
+        move |error| {
+            windows::core::Error::new(error.code(), format!("{stage}：{}", error.message()))
+        }
     }
-    open_path(path)
+    let empty = VARIANT::default();
+    let target = BSTR::from_wide(&path.as_os_str().encode_wide().collect::<Vec<_>>());
+    let directory = directory.map_or_else(VARIANT::default, |path| {
+        VARIANT::from(BSTR::from_wide(
+            &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+        ))
+    });
+    // The GUI thread is initialized for OLE. Use the desktop view's Shell object
+    // so ShellExecute runs in the desktop Explorer process.
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)
+            .map_err(at("连接 ShellWindows"))?;
+        let desktop = windows
+            .FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut 0, SWFO_NEEDDISPATCH)
+            .map_err(at("查找桌面 Explorer"))?;
+        let browser: IShellBrowser = desktop
+            .cast::<IServiceProvider>()
+            .map_err(at("查询桌面服务接口"))?
+            .QueryService(&SID_STopLevelBrowser)
+            .map_err(at("获取桌面浏览器服务"))?;
+        let background: IDispatch = browser
+            .QueryActiveShellView()
+            .map_err(at("获取桌面视图"))?
+            .GetItemObject(SVGIO_BACKGROUND)
+            .map_err(at("获取桌面视图对象"))?;
+        let folder: IShellFolderViewDual = background.cast().map_err(at("查询桌面视图接口"))?;
+        let shell: IShellDispatch2 = folder
+            .Application()
+            .map_err(at("获取 Explorer Shell 对象"))?
+            .cast()
+            .map_err(at("查询 Explorer 启动接口"))?;
+        // The click can give us foreground permission. Pass it to the Explorer
+        // process that owns the desktop and is about to launch the application.
+        let mut explorer_pid = 0;
+        GetWindowThreadProcessId(GetShellWindow(), &mut explorer_pid);
+        if explorer_pid != 0 {
+            AllowSetForegroundWindow(explorer_pid);
+        }
+        shell
+            .ShellExecute(
+                &target,
+                &empty,
+                &directory,
+                &empty,
+                &VARIANT::from(SW_SHOWNORMAL),
+            )
+            .map_err(at("提交 Explorer ShellExecute 请求"))
+    }
+}
+
+#[derive(Debug)]
+pub enum LaunchOutcome {
+    ExplorerAccepted,
+    ShellAccepted,
+}
+
+#[derive(Debug)]
+pub struct LaunchError {
+    pub stage: &'static str,
+    pub source: io::Error,
+    pub explorer_error: Option<windows::core::Error>,
+}
+
+pub fn launch_app(path: &Path) -> Result<LaunchOutcome, LaunchError> {
+    std::fs::metadata(path).map_err(|source| LaunchError {
+        stage: "检查启动路径",
+        source,
+        explorer_error: None,
+    })?;
+    let extension = path.extension();
+    let directory =
+        if path.is_absolute() && extension.is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+            path.parent()
+        } else {
+            None
+        };
+    let explorer_error = match execute_from_explorer(path, directory) {
+        Ok(()) => return Ok(LaunchOutcome::ExplorerAccepted),
+        Err(error) => error,
+    };
+    eprintln!(
+        "[启动] {}：Explorer 委托失败，回退 Windows Shell：{explorer_error}",
+        path.display()
+    );
+    execute_shell(path, directory).map_err(|source| LaunchError {
+        stage: "Windows Shell（ShellExecuteExW）",
+        source,
+        explorer_error: Some(explorer_error),
+    })?;
+    Ok(LaunchOutcome::ShellAccepted)
 }
 
 pub fn app_icon(path: &Path) -> Option<ColorImage> {

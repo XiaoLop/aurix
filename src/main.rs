@@ -222,10 +222,16 @@ impl eframe::App for Launcher {
             self.layout.dock + vec2(DOCK.x + 8.0, 12.0),
             self.motion.open,
         );
+        let launch_from_dock = matches!(
+            panel_action.as_ref().or(dock_action.as_ref()),
+            Some(ui::Action::OpenApp(_))
+        );
         action = panel_action.or(dock_action).or(shelf_action).or(action);
         match action {
             Some(ui::Action::OpenApp(id)) => {
-                self.dock.launch(&self.catalog, id);
+                if self.dock.launch(&self.catalog, id) && launch_from_dock {
+                    self.change_visibility(false, Instant::now());
+                }
                 ctx.request_repaint();
             }
             Some(ui::Action::Search(query)) => {
