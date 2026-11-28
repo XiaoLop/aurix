@@ -20,6 +20,7 @@ const SHELF: Vec2 = vec2(316.0, 392.0);
 const DOCK_TITLE: &str = "XL Tools Dock";
 const SHELF_TITLE: &str = "XL Tools Files";
 const SIDE_RADIUS: u8 = 24;
+const FOCUS_ATTEMPTS: u8 = 12;
 
 #[derive(Clone, Copy)]
 enum Edge {
@@ -62,7 +63,7 @@ struct Launcher {
     catalog: catalog::Catalog,
     dock: ui::Dock,
     windows_visible: bool,
-    focus_palette: bool,
+    focus_palette_frames: u8,
     quitting: bool,
     last_palette_position: Option<Pos2>,
     dock_window: platform::SideWindow,
@@ -91,7 +92,7 @@ impl Launcher {
             catalog,
             dock,
             windows_visible: true,
-            focus_palette: true,
+            focus_palette_frames: FOCUS_ATTEMPTS,
             quitting: false,
             last_palette_position: None,
             dock_window: platform::SideWindow::new(DOCK_TITLE, Edge::Left),
@@ -108,7 +109,9 @@ impl Launcher {
     fn change_visibility(&mut self, open: bool, now: Instant) {
         if open && !self.motion.open {
             self.layout = Layout::for_area(platform::work_area());
-            self.focus_palette = true;
+            self.focus_palette_frames = FOCUS_ATTEMPTS;
+        } else if !open {
+            self.focus_palette_frames = 0;
         }
         if open != self.motion.open {
             self.motion.advance(now);
@@ -167,9 +170,19 @@ impl eframe::App for Launcher {
             ctx.send_viewport_cmd(WindowCommand::OuterPosition(palette_position));
             self.last_palette_position = Some(palette_position);
         }
-        let focus = self.motion.open && std::mem::take(&mut self.focus_palette);
-        if focus {
-            ctx.send_viewport_cmd(WindowCommand::Focus);
+        let mut focus = false;
+        if self.motion.open && self.focus_palette_frames > 0 {
+            let viewport_focused = ctx.input(|input| input.viewport().focused == Some(true));
+            if viewport_focused && self.palette.is_focused(ctx) {
+                self.focus_palette_frames = 0;
+            } else {
+                focus = true;
+                if !viewport_focused {
+                    ctx.send_viewport_cmd(WindowCommand::Focus);
+                }
+                self.focus_palette_frames -= 1;
+                ctx.request_repaint();
+            }
         }
         let mut action = self.palette.draw(
             ctx,
@@ -179,6 +192,7 @@ impl eframe::App for Launcher {
             time,
             self.motion.open,
             focus,
+            self.motion.reduce_motion,
         );
 
         let dock_slide = self.motion.slide(0.04);
@@ -248,7 +262,7 @@ impl eframe::App for Launcher {
             }
             Some(ui::Action::Search(query)) => {
                 self.palette.search(query);
-                self.focus_palette = true;
+                self.focus_palette_frames = FOCUS_ATTEMPTS;
                 ctx.request_repaint();
             }
             Some(ui::Action::Hide) => {
