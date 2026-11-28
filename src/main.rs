@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod catalog;
 mod platform;
 mod ui;
 
@@ -58,6 +59,8 @@ struct Launcher {
     motion: Motion,
     layout: Layout,
     palette: ui::Palette,
+    catalog: catalog::Catalog,
+    dock: ui::Dock,
     windows_visible: bool,
     focus_palette: bool,
     quitting: bool,
@@ -74,11 +77,19 @@ impl Launcher {
     ) -> std::io::Result<Self> {
         ui::configure(&cc.egui_ctx);
         let now = Instant::now();
+        let hotkey = platform::Hotkey::register(cc, events)?;
+        let (catalog, error) = catalog::Catalog::load();
+        let mut dock = ui::Dock::default();
+        if let Some(error) = error {
+            dock.set_notice("无法读取应用列表", error);
+        }
         Ok(Self {
-            hotkey: platform::Hotkey::register(cc, events)?,
+            hotkey,
             motion: Motion::new(now),
             layout: Layout::for_area(platform::work_area()),
             palette: ui::Palette::default(),
+            catalog,
+            dock,
             windows_visible: true,
             focus_palette: true,
             quitting: false,
@@ -151,8 +162,7 @@ impl eframe::App for Launcher {
         let palette_slide = self.motion.slide(0.0);
         let palette_morph = self.motion.spring(0.0);
         let palette_opacity = self.motion.opacity(0.0);
-        let palette_position =
-            self.layout.palette - vec2(0.0, (1.0 - palette_slide) * 56.0);
+        let palette_position = self.layout.palette - vec2(0.0, (1.0 - palette_slide) * 56.0);
         if self.last_palette_position != Some(palette_position) {
             ctx.send_viewport_cmd(WindowCommand::OuterPosition(palette_position));
             self.last_palette_position = Some(palette_position);
@@ -163,6 +173,7 @@ impl eframe::App for Launcher {
         }
         let mut action = self.palette.draw(
             ctx,
+            self.catalog.apps(),
             palette_opacity,
             palette_morph,
             time,
@@ -180,12 +191,18 @@ impl eframe::App for Launcher {
         let dock_action = ctx.show_viewport_immediate(
             ViewportId::from_hash_of("xl-tools-dock"),
             window(DOCK_TITLE, DOCK)
+                .with_drag_and_drop(false)
                 .with_position(dock_position)
                 .with_visible(active)
                 .with_active(false),
             |ctx, _| {
                 let alpha = self.dock_window.prepare();
-                ui::dock(ctx, dock_slide, time, self.motion.open, alpha)
+                let drops = self.dock_window.app_drops(ctx).unwrap_or_else(|error| {
+                    self.dock.set_notice("无法接收桌面拖放", error);
+                    platform::AppDrops::default()
+                });
+                self.dock
+                    .draw(ctx, &mut self.catalog, self.motion.open, alpha, drops)
             },
         );
         let shelf_action = ctx.show_viewport_immediate(
@@ -199,8 +216,18 @@ impl eframe::App for Launcher {
                 ui::shelf(ctx, shelf_slide, time, self.motion.open, alpha)
             },
         );
-        action = dock_action.or(shelf_action).or(action);
+        let panel_action = self.dock.draw_panel(
+            ctx,
+            &mut self.catalog,
+            self.layout.dock + vec2(DOCK.x + 8.0, 12.0),
+            self.motion.open,
+        );
+        action = panel_action.or(dock_action).or(shelf_action).or(action);
         match action {
+            Some(ui::Action::OpenApp(id)) => {
+                self.dock.launch(&self.catalog, id);
+                ctx.request_repaint();
+            }
             Some(ui::Action::Search(query)) => {
                 self.palette.search(query);
                 self.focus_palette = true;

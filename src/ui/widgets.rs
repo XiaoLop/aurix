@@ -173,15 +173,12 @@ pub(super) fn label(
 
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
-    Mark,
     Search,
     Close,
     Code,
     Terminal,
     Folder,
     Document,
-    Calculator,
-    Power,
     Wave,
 }
 
@@ -204,10 +201,6 @@ pub(super) fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color
         );
     };
     match icon {
-        Icon::Mark => {
-            line(&[(4.0, 4.0), (20.0, 20.0)]);
-            line(&[(16.0, 4.0), (4.0, 16.0), (4.0, 20.0), (8.0, 20.0)]);
-        }
         Icon::Search => {
             painter.circle_stroke(point(10.0, 10.0), 6.1 * unit, stroke);
             line(&[(14.5, 14.5), (20.0, 20.0)]);
@@ -247,30 +240,6 @@ pub(super) fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color
             line(&[(13.0, 2.0), (13.0, 8.0), (19.0, 8.0)]);
             line(&[(8.0, 13.0), (16.0, 13.0)]);
             line(&[(8.0, 17.0), (14.0, 17.0)]);
-        }
-        Icon::Calculator => {
-            rectangle(4.0, 2.0, 20.0, 22.0);
-            line(&[(7.0, 8.0), (17.0, 8.0)]);
-            for (x, y) in [
-                (8.0, 13.0),
-                (12.0, 13.0),
-                (16.0, 13.0),
-                (8.0, 17.0),
-                (12.0, 17.0),
-                (16.0, 17.0),
-            ] {
-                painter.circle_filled(point(x, y), unit, color);
-            }
-        }
-        Icon::Power => {
-            let points: Vec<_> = (0..=24)
-                .map(|i| {
-                    let angle = -0.94 + i as f32 * 5.0 / 24.0;
-                    point(12.0 + angle.cos() * 8.0, 13.0 + angle.sin() * 8.0)
-                })
-                .collect();
-            painter.add(egui::Shape::line(points, stroke));
-            line(&[(12.0, 2.0), (12.0, 11.0)]);
         }
         Icon::Wave => {
             for (dx, half_h) in [(-5.0_f32, 4.0_f32), (0.0, 7.0), (5.0, 5.0)] {

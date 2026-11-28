@@ -1,4 +1,4 @@
-use super::demo::{ITEMS, Item, PROJECTS, SOURCE, SPEC, WORKBENCH, tile};
+use super::demo::{ITEMS, Item, PROJECTS, SOURCE, SPEC, tile};
 use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, pill_button};
 use super::{
     Action, CYAN, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED, RIM, RIM_SOFT, TEXT,
@@ -8,6 +8,14 @@ use eframe::egui::{
     self, Align2, Color32, Context, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Stroke,
     StrokeKind, UiBuilder, Vec2, pos2, vec2,
 };
+
+use crate::catalog::App;
+
+#[derive(Clone, Copy)]
+enum SearchResult<'a> {
+    App(&'a App),
+    Sample(&'static Item),
+}
 
 #[derive(Default)]
 pub struct Palette {
@@ -26,12 +34,14 @@ impl Palette {
     pub fn draw(
         &mut self,
         ctx: &Context,
+        apps: &[App],
         opacity: f32,
         morph: f32,
         time: f32,
         enabled: bool,
         focus: bool,
     ) -> Option<Action> {
+        let mut action = None;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
@@ -208,7 +218,7 @@ impl Palette {
                                 self.preview = None;
                             }
 
-                            let results = self.results();
+                            let results = self.results(apps);
                             if results.is_empty() {
                                 let empty = Rect::from_min_size(
                                     pos2(island.left() + 16.0, island.top() + 110.0),
@@ -243,22 +253,41 @@ impl Palette {
                                     - keys.0 % count)
                                     % count;
                                 if keys.2 {
-                                    self.preview = Some(results[self.selected].name);
+                                    action = self.activate(results[self.selected]);
                                 }
-                                for (index, item) in results.into_iter().enumerate() {
+                                const VISIBLE_RESULTS: usize = 4;
+                                let first_visible =
+                                    self.selected.saturating_sub(VISIBLE_RESULTS - 1);
+                                for (row_index, result) in results
+                                    .into_iter()
+                                    .skip(first_visible)
+                                    .take(VISIBLE_RESULTS)
+                                    .enumerate()
+                                {
+                                    let index = first_visible + row_index;
+                                    let (name, kind, color) = match result {
+                                        SearchResult::App(app) => (app.name.as_str(), "App", MINT),
+                                        SearchResult::Sample(item) => {
+                                            (item.name, item.kind, item.color)
+                                        }
+                                    };
                                     let row = Rect::from_min_size(
                                         pos2(
                                             island.left() + 16.0,
-                                            island.top() + 106.0 + index as f32 * 48.0,
+                                            island.top() + 106.0 + row_index as f32 * 48.0,
                                         ),
                                         vec2((island.width() - 32.0).max(80.0), 43.0),
                                     );
                                     let selected = self.selected == index;
-                                    if pill_button(body_ui, row, item.name, enabled, selected, 14)
-                                        .clicked()
-                                    {
+                                    let mut response =
+                                        pill_button(body_ui, row, name, enabled, selected, 14);
+                                    if let SearchResult::App(app) = result {
+                                        response =
+                                            response.on_hover_text(app.path.display().to_string());
+                                    }
+                                    if response.clicked() {
                                         self.selected = index;
-                                        self.preview = Some(item.name);
+                                        action = self.activate(result);
                                     }
                                     if selected {
                                         bp.rect_filled(
@@ -270,20 +299,32 @@ impl Palette {
                                             MINT,
                                         );
                                     }
-                                    tile(&bp, item, row.left_center() + vec2(26.0, 0.0), 28.0);
+                                    let icon_center = row.left_center() + vec2(26.0, 0.0);
+                                    match result {
+                                        SearchResult::App(_) => {
+                                            icon(&bp, Icon::Terminal, icon_center, 20.0, MINT)
+                                        }
+                                        SearchResult::Sample(item) => {
+                                            tile(&bp, item, icon_center, 28.0)
+                                        }
+                                    }
+                                    let name_painter = bp.with_clip_rect(Rect::from_min_max(
+                                        pos2(row.left() + 50.0, row.top()),
+                                        pos2(row.right() - 82.0, row.bottom()),
+                                    ));
                                     label(
-                                        &bp,
+                                        &name_painter,
                                         row.left_center() + vec2(50.0, 0.0),
                                         Align2::LEFT_CENTER,
-                                        item.name,
+                                        name,
                                         14.5,
                                         TEXT,
                                     );
                                     kind_badge(
                                         &bp,
                                         pos2(row.right() - 12.0, row.center().y),
-                                        item.kind,
-                                        item.color,
+                                        kind,
+                                        color,
                                     );
                                 }
                             }
@@ -338,25 +379,61 @@ impl Palette {
                         .inner;
                 }
 
-                hide_clicked.then_some(Action::Hide)
+                hide_clicked.then_some(Action::Hide).or(action)
             })
             .inner
     }
 
-    fn results(&self) -> Vec<&'static Item> {
+    fn results<'a>(&self, apps: &'a [App]) -> Vec<SearchResult<'a>> {
         let needle = self.query.trim().to_lowercase();
-        if needle.is_empty() {
-            return vec![&WORKBENCH, &PROJECTS, &SOURCE, &SPEC];
-        }
-        ITEMS
+        let samples: &[&Item] = if needle.is_empty() {
+            &[&PROJECTS, &SOURCE, &SPEC]
+        } else {
+            ITEMS
+        };
+        let mut apps: Vec<_> = apps
             .iter()
-            .copied()
-            .filter(|item| {
-                item.name.to_lowercase().contains(&needle)
-                    || item.kind.to_lowercase().contains(&needle)
+            .filter_map(|app| {
+                let name = app.name.to_lowercase();
+                let rank = if name == needle {
+                    0
+                } else if name.starts_with(&needle) {
+                    1
+                } else if name.contains(&needle) {
+                    2
+                } else {
+                    return None;
+                };
+                Some((rank, app))
             })
-            .take(4)
+            .collect();
+        apps.sort_by_key(|(rank, _)| *rank);
+        apps.into_iter()
+            .map(|(_, app)| SearchResult::App(app))
+            .chain(
+                samples
+                    .iter()
+                    .copied()
+                    .filter(|item| {
+                        item.name.to_lowercase().contains(&needle)
+                            || item.kind.to_lowercase().contains(&needle)
+                    })
+                    .map(SearchResult::Sample),
+            )
             .collect()
+    }
+
+    fn activate(&mut self, result: SearchResult<'_>) -> Option<Action> {
+        match result {
+            SearchResult::App(app) => {
+                self.preview = None;
+                Some(Action::OpenApp(app.id))
+            }
+            SearchResult::Sample(item) => {
+                self.preview = Some(item.name);
+                None
+            }
+        }
     }
 }
 

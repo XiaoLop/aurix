@@ -26,6 +26,13 @@ use winit::{event_loop::EventLoopBuilder, platform::windows::EventLoopBuilderExt
 
 use crate::{Edge, SIDE_RADIUS};
 
+mod app_drop;
+mod edge_browser;
+mod shell;
+use app_drop::AppDropTarget;
+pub use app_drop::AppDrops;
+pub use shell::{app_icon, launch_app, open_path, same_path};
+
 const HOTKEY_ID: i32 = 1;
 // This Windows 11 attribute is newer than the SDK bindings in use.
 const DWMWA_REDIRECTIONBITMAP_ALPHA: u32 = 39;
@@ -132,6 +139,7 @@ pub struct SideWindow {
     window: HWND,
     alpha: bool,
     region_size: Option<(i32, i32, u32)>,
+    app_drop_target: Option<Result<AppDropTarget, Option<String>>>,
 }
 
 impl SideWindow {
@@ -142,11 +150,13 @@ impl SideWindow {
             window: ptr::null_mut(),
             alpha: false,
             region_size: None,
+            app_drop_target: None,
         }
     }
 
     pub fn prepare(&mut self) -> bool {
         if self.window.is_null() || unsafe { IsWindow(self.window) } == 0 {
+            self.app_drop_target = None;
             self.window = find_process_window(&self.title);
             self.region_size = None;
             if self.window.is_null() {
@@ -165,6 +175,18 @@ impl SideWindow {
 
         self.apply_region();
         self.alpha
+    }
+
+    pub fn app_drops(&mut self, ctx: &egui::Context) -> Result<AppDrops, String> {
+        if self.window.is_null() {
+            return Ok(AppDrops::default());
+        }
+        match self.app_drop_target.get_or_insert_with(|| {
+            AppDropTarget::register(self.window, ctx).map_err(|error| Some(error.to_string()))
+        }) {
+            Ok(target) => Ok(target.take()),
+            Err(error) => error.take().map_or_else(|| Ok(AppDrops::default()), Err),
+        }
     }
 
     fn apply_region(&mut self) {

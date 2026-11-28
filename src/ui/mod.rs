@@ -6,7 +6,7 @@ mod palette;
 mod shelf;
 mod widgets;
 
-pub use dock::draw as dock;
+pub use dock::Dock;
 pub use palette::Palette;
 pub use shelf::draw as shelf;
 
@@ -65,6 +65,7 @@ pub fn configure(ctx: &Context) {
 
 pub enum Action {
     Search(&'static str),
+    OpenApp(crate::catalog::AppId),
     Hide,
     Quit,
 }
