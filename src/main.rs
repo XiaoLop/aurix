@@ -1,0 +1,292 @@
+#![windows_subsystem = "windows"]
+
+mod platform;
+mod ui;
+
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use eframe::egui::{
+    self, Context, Pos2, Rect, Vec2, ViewportBuilder, ViewportCommand as WindowCommand, ViewportId,
+    pos2, vec2,
+};
+
+const PALETTE: Vec2 = vec2(580.0, 384.0);
+const DOCK: Vec2 = vec2(84.0, 424.0);
+const SHELF: Vec2 = vec2(316.0, 392.0);
+
+fn main() {
+    let events = Rc::new(platform::HotkeyEvents::default());
+    let hook_events = Rc::clone(&events);
+    let options = eframe::NativeOptions {
+        viewport: window("XL Tools", PALETTE),
+        event_loop_builder: Some(Box::new(move |builder| hook_events.install(builder))),
+        ..Default::default()
+    };
+    if let Err(error) = eframe::run_native(
+        "XL Tools",
+        options,
+        Box::new(move |cc| Ok(Box::new(Launcher::new(cc, events)?))),
+    ) {
+        platform::show_error(&error.to_string());
+    }
+}
+
+fn window(title: &str, size: Vec2) -> ViewportBuilder {
+    ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size(size)
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_transparent(true)
+        .with_taskbar(false)
+        .with_always_on_top()
+}
+
+struct Launcher {
+    hotkey: platform::Hotkey,
+    motion: Motion,
+    layout: Layout,
+    palette: ui::Palette,
+    windows_visible: bool,
+    focus_palette: bool,
+    quitting: bool,
+    last_palette_position: Option<Pos2>,
+    started_at: Instant,
+}
+
+impl Launcher {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        events: Rc<platform::HotkeyEvents>,
+    ) -> std::io::Result<Self> {
+        ui::configure(&cc.egui_ctx);
+        let now = Instant::now();
+        Ok(Self {
+            hotkey: platform::Hotkey::register(cc, events)?,
+            motion: Motion::new(now),
+            layout: Layout::for_area(platform::work_area()),
+            palette: ui::Palette::default(),
+            windows_visible: true,
+            focus_palette: true,
+            quitting: false,
+            last_palette_position: None,
+            started_at: now,
+        })
+    }
+
+    fn quit(&mut self, ctx: &Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(WindowCommand::Close);
+    }
+
+    fn change_visibility(&mut self, open: bool, now: Instant) {
+        if open && !self.motion.open {
+            self.layout = Layout::for_area(platform::work_area());
+            self.focus_palette = true;
+        }
+        if open != self.motion.open {
+            self.motion.advance(now);
+            self.motion.open = open;
+            self.motion.reduce_motion = platform::reduce_motion();
+        }
+    }
+}
+
+impl eframe::App for Launcher {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if self.quitting {
+            return;
+        }
+        let now = Instant::now();
+        if self.hotkey.take_toggle() {
+            self.change_visibility(!self.motion.open, now);
+        }
+        if ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(WindowCommand::CancelClose);
+            self.change_visibility(false, now);
+        }
+        match ui::window_keys(ctx) {
+            Some(ui::Action::Quit) => {
+                self.quit(ctx);
+                return;
+            }
+            Some(ui::Action::Hide) => self.change_visibility(false, now),
+            _ => {}
+        }
+
+        self.motion.advance(now);
+        let active = self.motion.open || self.motion.progress > 0.0;
+        if self.windows_visible != active {
+            ctx.send_viewport_cmd(WindowCommand::Visible(active));
+            self.windows_visible = active;
+        }
+        if self.motion.progress != f32::from(self.motion.open) {
+            ctx.request_repaint();
+        } else if active && !self.motion.reduce_motion {
+            // Keep Dynamic Island micro-animations alive while visible, idle at 0% CPU when hidden.
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+
+        let time = if self.motion.reduce_motion {
+            0.0
+        } else {
+            now.saturating_duration_since(self.started_at).as_secs_f32()
+        };
+
+        let palette_slide = self.motion.slide(0.0);
+        let palette_morph = self.motion.spring(0.0);
+        let palette_opacity = self.motion.opacity(0.0);
+        let palette_position =
+            self.layout.palette - vec2(0.0, (1.0 - palette_slide) * 56.0);
+        if self.last_palette_position != Some(palette_position) {
+            ctx.send_viewport_cmd(WindowCommand::OuterPosition(palette_position));
+            self.last_palette_position = Some(palette_position);
+        }
+        let focus = self.motion.open && std::mem::take(&mut self.focus_palette);
+        if focus {
+            ctx.send_viewport_cmd(WindowCommand::Focus);
+        }
+        let mut action = self.palette.draw(
+            ctx,
+            palette_opacity,
+            palette_morph,
+            time,
+            self.motion.open,
+            focus,
+        );
+
+        let dock_slide = self.motion.slide(0.04);
+        let dock_opacity = self.motion.opacity(0.04);
+        let dock_position = self.layout.dock - vec2((1.0 - dock_slide) * DOCK.x, 0.0);
+
+        let shelf_slide = self.motion.slide(0.06);
+        let shelf_opacity = self.motion.opacity(0.06);
+        let shelf_position = self.layout.shelf + vec2((1.0 - shelf_slide) * SHELF.x, 0.0);
+
+        // Keep both native viewports available so the next wake can reuse their GL surfaces.
+        let dock_action = ctx.show_viewport_immediate(
+            ViewportId::from_hash_of("xl-tools-dock"),
+            window("XL Tools Dock", DOCK)
+                .with_position(dock_position)
+                .with_visible(active)
+                .with_active(false),
+            |ctx, _| ui::dock(ctx, dock_opacity, dock_slide, time, self.motion.open),
+        );
+        let shelf_action = ctx.show_viewport_immediate(
+            ViewportId::from_hash_of("xl-tools-shelf"),
+            window("XL Tools Files", SHELF)
+                .with_position(shelf_position)
+                .with_visible(active)
+                .with_active(false),
+            |ctx, _| ui::shelf(ctx, shelf_opacity, shelf_slide, time, self.motion.open),
+        );
+
+        action = dock_action.or(shelf_action).or(action);
+        match action {
+            Some(ui::Action::Search(query)) => {
+                self.palette.search(query);
+                self.focus_palette = true;
+                ctx.request_repaint();
+            }
+            Some(ui::Action::Hide) => {
+                self.change_visibility(false, now);
+                ctx.request_repaint();
+            }
+            Some(ui::Action::Quit) => self.quit(ctx),
+            None => {}
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+}
+
+struct Layout {
+    palette: Pos2,
+    dock: Pos2,
+    shelf: Pos2,
+}
+
+impl Layout {
+    fn for_area(area: Rect) -> Self {
+        let palette = pos2(area.center().x - PALETTE.x / 2.0, area.top() + 8.0);
+        let mut dock_y = area.center().y - DOCK.y / 2.0;
+        let mut shelf_y = area.center().y - SHELF.y / 2.0;
+
+        if area.width() < DOCK.x + PALETTE.x + SHELF.x + 16.0 {
+            let safe_top = (palette.y + PALETTE.y + 8.0).min(area.bottom() - DOCK.y.max(SHELF.y));
+            dock_y = dock_y.max(safe_top).max(area.top() + 8.0);
+            shelf_y = shelf_y.max(safe_top).max(area.top() + 8.0);
+        }
+
+        Self {
+            palette,
+            dock: pos2(area.left(), dock_y),
+            shelf: pos2(area.right() - SHELF.x, shelf_y),
+        }
+    }
+}
+
+struct Motion {
+    open: bool,
+    progress: f32,
+    reduce_motion: bool,
+    last_frame: Instant,
+}
+
+impl Motion {
+    fn new(now: Instant) -> Self {
+        Self {
+            open: true,
+            progress: 0.0,
+            reduce_motion: platform::reduce_motion(),
+            last_frame: now,
+        }
+    }
+
+    fn advance(&mut self, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.last_frame).as_secs_f32();
+        self.last_frame = now;
+        if self.reduce_motion {
+            self.progress = f32::from(self.open);
+        } else if self.open {
+            self.progress = (self.progress + elapsed / 0.36).min(1.0);
+        } else {
+            self.progress = (self.progress - elapsed / 0.24).max(0.0);
+        }
+    }
+
+    fn delayed(&self, delay: f32) -> f32 {
+        ((self.progress - delay) / (1.0 - delay)).clamp(0.0, 1.0)
+    }
+
+    /// Monotonic ease-out quartic curve for screen-edge slides (never overshoots off the bezel).
+    fn slide(&self, delay: f32) -> f32 {
+        let t = self.delayed(delay);
+        1.0 - (1.0 - t).powi(4)
+    }
+
+    /// Dynamic Island spring-overshoot curve for center capsule morphing.
+    fn spring(&self, delay: f32) -> f32 {
+        let t = self.delayed(delay);
+        if t <= 0.0 {
+            return 0.0;
+        }
+        if t >= 1.0 {
+            return 1.0;
+        }
+        let c1 = 1.25_f32;
+        let c3 = c1 + 1.0;
+        1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+    }
+
+    /// Ramps opacity early so edge windows appear solid while gliding in from outside the screen.
+    fn opacity(&self, delay: f32) -> f32 {
+        let t = (self.delayed(delay) / 0.32).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
