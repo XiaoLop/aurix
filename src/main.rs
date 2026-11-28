@@ -14,7 +14,7 @@ use eframe::egui::{
 };
 
 const PALETTE: Vec2 = vec2(580.0, 384.0);
-const DOCK: Vec2 = vec2(84.0, 424.0);
+const DOCK: Vec2 = vec2(76.0, 424.0);
 const SHELF: Vec2 = vec2(316.0, 392.0);
 const DOCK_TITLE: &str = "XL Tools Dock";
 const SHELF_TITLE: &str = "XL Tools Files";
