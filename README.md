@@ -1,26 +1,25 @@
 # XL Tools
 
-一个用 Rust 和 egui/eframe 编写的灵动岛风格 Windows 桌面交互 Demo。主显示器上包含三个无边框黑曜石胶囊窗口：
+XL Tools 是用 Rust 和 egui/eframe 编写的 Windows 桌面工具。顶部命令面板用于搜索并启动应用、打开系统入口和执行本地插件。左侧应用栏用于固定常用应用，右侧资源架展示状态卡片和资源布局。
 
-- **顶部中央灵动岛**：支持胶囊态到命令面板的弹性展开与收起动效，内置拟人化眨眼徽标与动态频谱。
-- **左侧贴边岛**：从桌面或资源管理器拖入 `.lnk`、`.url` 和 `.exe` 固定常用应用。点击启动，拖动排序，右键可重命名、修改路径、打开所在位置或取消固定。
-- **右侧贴边岛**：紧贴屏幕右边缘，显示时从屏幕外向内平滑滑入，展示动态状态卡片、空间与文件示例。
+## 快速开始
 
-## 运行
-
-安装 GNU Make、Rust 和对应的 Windows 链接工具后，在项目目录运行：
+安装 GNU Make、Rust 和 Windows 链接工具后，在仓库根目录运行：
 
 ```powershell
 make dev
 ```
 
-`make dev` 每次都会重新编译 XL Tools，再启动程序。Cargo 会复用已编译的依赖。再次运行命令前，可用 `Ctrl+Q` 退出当前实例。
+Windows GNU 目标需要在 `PATH` 中提供 MinGW-w64 工具，例如 `dlltool.exe` 和 `as.exe`。Windows MSVC 目标需要 Visual Studio C++ Build Tools 和 Windows SDK。再次运行开发命令前，可用 `Ctrl+Q` 退出当前实例。
 
-Windows GNU 目标需要在 `PATH` 中提供 MinGW-w64 工具，例如 `dlltool.exe` 和 `as.exe`。Windows MSVC 目标需要 Visual Studio C++ Build Tools 和 Windows SDK。
+- `Alt+X` 全局显示或收起三个窗口，`Esc` 收起，`Ctrl+Q` 退出。
+- 用 `↑` / `↓` 高亮结果，再用 `Enter` 执行，也可以直接点击结果。
+- 输入 `vs` 或 `vscode` 搜索 Visual Studio Code，输入 `sz` 搜索设置，输入 `gj` 或 `cq` 搜索关机或重启。程序会在执行电源操作前再次确认。
+- 将 `.lnk`、`.url` 或 `.exe` 拖入左侧应用栏，即可固定应用或快捷方式。
 
-## 本地命令插件
+## 启用 Python 插件
 
-在项目目录用 Python 3.12 或以上版本创建虚拟环境并安装运行包和 PDF 依赖。
+使用 Python 3.12 或以上版本，在仓库根目录执行：
 
 ```powershell
 python -m venv .venv
@@ -28,30 +27,11 @@ python -m venv .venv
 make dev
 ```
 
-也可以将 `XL_TOOLS_PYTHON` 设为另一个已安装上述依赖的解释器的绝对路径。开发版启动时从仓库的 `plugins` 目录加载声明。配置错误记在数据目录的 `plugins.log` 中。
+将一个 PDF 拖入命令面板可选择「提取 PDF 文本」。粘贴一张图片可选择「查看图片尺寸」。也可以用 `XL_TOOLS_PYTHON` 指定已安装相关依赖的 Python 解释器绝对路径。
 
-拖入一个 PDF 后选择「提取 PDF 文本」，或在粘贴图片后选择「查看图片尺寸」。面板会显示执行状态，完成后可滚动查看和复制结果。任务运行期间可取消，查询和附件会留在面板里。纯扫描 PDF 需要先获取文字层，再执行文本提取。
+## 项目文档
 
-## 操作
-
-| 操作 | 效果 |
-| --- | --- |
-| 启动 Demo | 三个灵动岛窗口分别从屏幕外平滑展开，焦点进入中央输入框 |
-| `Alt+X` | 即使当前在其他应用中，也能同时显示或收起三个窗口 |
-| `Esc` | 收起三个窗口，进程继续运行 |
-| `↑` / `↓` 和 `Enter` | 移动高亮并启动选中的应用或执行插件命令 |
-| 将文件拖入中央面板 | 添加文件附件。拖入一个 PDF 即可选择「提取 PDF 文本」 |
-| `Ctrl+V` | 将图片添加为附件，或将剪贴板文字粘贴到中央输入框 |
-| `Ctrl+Shift+V` 或点击「附件 +」 | 将剪贴板文字作为附件添加 |
-| 点击左侧应用 | 通过 Windows Shell 启动应用 |
-| `Ctrl+Q` | 退出程序，释放快捷键 |
-
-关闭 Windows「动画效果」时会自动跳过过渡动画直接切换。如果系统已经把 `Alt+X` 分配给其他应用，启动时会显示占用提示。
-
-中央输入框支持按名称、全拼或拼音首字母搜索 Windows 开始菜单中的桌面应用，例如用 `tengxunhuiyi` 或 `txhy` 搜索「腾讯会议」。输入部分名称后，点击候选或用方向键选中并回车即可启动。索引包含当前用户和所有用户的开始菜单应用快捷方式，启动和重新打开面板时在后台刷新。添加附件后，候选只显示适用的插件命令。
-
-中央输入框还可以搜索 Windows 设置及其子页、文件资源管理器、此电脑、回收站、控制面板、系统管理工具，以及当前用户可从 Windows 应用目录启动的打包应用。系统入口支持名称和拼音匹配，常用入口还支持英文别名。部分设置和管理工具取决于 Windows 版本及已安装组件。输入 `vs` 或 `vscode` 可以匹配 Visual Studio Code。选择「关机」或「重启」后，需在 Windows 对话框中再次确认。
-
-点击左侧应用时，XL Tools 会向 Windows 提交启动请求。目标应用决定如何处理重复启动，包括打开新窗口、启动新实例或复用已有实例。左侧启动请求被接受后，XL Tools 会收起。
-
-拖动左侧图标时，可以将它放到栏底出现的 × 区域取消固定。通过 `make dev` 启动时，应用列表和顺序保存在项目的 `.xl-tools/apps.json`。直接运行时默认使用 `%LOCALAPPDATA%\XL Tools\apps.json`，可通过 `XL_TOOLS_DATA_DIR` 指定其他可写目录。
+- [窗口与操作](docs/windows.md)
+- [目录结构与运行数据](docs/project-structure.md)
+- [本地命令插件](docs/plugins.md)
+- [命令插件设计计划](plans/04-command-plugins.md)
