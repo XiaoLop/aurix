@@ -15,7 +15,6 @@ const PILL_WIDTH: f32 = 228.0;
 const PILL_HEIGHT: f32 = 44.0;
 const FULL_WIDTH: f32 = 556.0;
 const COMPACT_HEIGHT: f32 = 110.0;
-const EMPTY_CARD_HEIGHT: f32 = 96.0;
 const FOOTER_HEIGHT: f32 = 40.0;
 const ROW_TOP_OFFSET: f32 = 106.0;
 const ROW_HEIGHT: f32 = 43.0;
@@ -47,16 +46,9 @@ impl Palette {
         ctx.memory(|memory| memory.has_focus(Id::new(SEARCH_INPUT_ID)))
     }
 
-    fn should_show_list(&self) -> bool {
-        !self.query.trim().is_empty()
-    }
-
-    fn target_height(show_list: bool, result_count: usize) -> f32 {
-        if !show_list {
-            return COMPACT_HEIGHT;
-        }
+    fn target_height(result_count: usize) -> f32 {
         if result_count == 0 {
-            return ROW_TOP_OFFSET + EMPTY_CARD_HEIGHT + 14.0 + FOOTER_HEIGHT;
+            return COMPACT_HEIGHT;
         }
         let visible_rows = result_count.min(VISIBLE_RESULTS) as f32;
         ROW_TOP_OFFSET + visible_rows * ROW_STEP - (ROW_STEP - ROW_HEIGHT) + 14.0 + FOOTER_HEIGHT
@@ -81,17 +73,16 @@ impl Palette {
                 ui.set_opacity(opacity);
                 let bounds = ui.max_rect();
 
-                let show_list = self.should_show_list();
-                let results = if show_list {
-                    self.results(apps)
-                } else {
+                let results = self.results(apps);
+                let result_count = results.len();
+                let show_list = result_count > 0;
+                if !show_list {
                     self.selected = 0;
                     self.preview = None;
-                    Vec::new()
-                };
+                }
 
                 let anim_time = if reduce_motion { 0.0 } else { 0.16 };
-                let target_h = Self::target_height(show_list, results.len());
+                let target_h = Self::target_height(result_count);
                 let panel_h =
                     ctx.animate_value_with_time(Id::new("palette-height"), target_h, anim_time);
                 let list_alpha =
@@ -187,7 +178,11 @@ impl Palette {
                         .scope_builder(UiBuilder::new().max_rect(body_rect), |body_ui| {
                             body_ui.set_clip_rect(body_rect);
                             // Keep opacity non-zero while open so egui treats TextEdit as visible and focusable on Frame 1.
-                            body_ui.multiply_opacity(if body_alpha > 0.02 { body_alpha } else { 0.01 });
+                            body_ui.multiply_opacity(if body_alpha > 0.02 {
+                                body_alpha
+                            } else {
+                                0.01
+                            });
 
                             let visible_body = body_alpha > 0.02;
                             let mut hide_now = false;
@@ -318,146 +313,100 @@ impl Palette {
                                             |rows_ui| {
                                                 rows_ui.set_clip_rect(list_clip);
                                                 let rp = rows_ui.painter().clone();
-                                                if results.is_empty() {
-                                                    let empty = Rect::from_min_size(
+                                                self.selected = (self.selected
+                                                    + result_count
+                                                    + keys.1 % result_count
+                                                    - keys.0 % result_count)
+                                                    % result_count;
+                                                if keys.2 {
+                                                    action = self.activate(results[self.selected]);
+                                                }
+                                                let first_visible = self
+                                                    .selected
+                                                    .saturating_sub(VISIBLE_RESULTS - 1);
+                                                for (row_index, result) in results
+                                                    .into_iter()
+                                                    .skip(first_visible)
+                                                    .take(VISIBLE_RESULTS)
+                                                    .enumerate()
+                                                {
+                                                    let index = first_visible + row_index;
+                                                    let (name, kind, color) = match result {
+                                                        SearchResult::App(app) => {
+                                                            (app.name.as_str(), "App", MINT)
+                                                        }
+                                                        SearchResult::Sample(item) => {
+                                                            (item.name, item.kind, item.color)
+                                                        }
+                                                    };
+                                                    let row = Rect::from_min_size(
                                                         pos2(
                                                             island.left() + 16.0,
-                                                            island.top() + ROW_TOP_OFFSET,
+                                                            island.top()
+                                                                + ROW_TOP_OFFSET
+                                                                + row_index as f32 * ROW_STEP,
                                                         ),
                                                         vec2(
                                                             (island.width() - 32.0).max(80.0),
-                                                            EMPTY_CARD_HEIGHT,
+                                                            ROW_HEIGHT,
                                                         ),
                                                     );
-                                                    rp.rect(
-                                                        empty,
-                                                        16,
-                                                        ISLAND_SURFACE,
-                                                        Stroke::new(1.0_f32, RIM_SOFT),
-                                                        StrokeKind::Inside,
+                                                    let selected = self.selected == index;
+                                                    let mut response = pill_button(
+                                                        rows_ui, row, name, enabled, selected, 14,
                                                     );
+                                                    if let SearchResult::App(app) = result {
+                                                        response = response.on_hover_text(
+                                                            app.path.display().to_string(),
+                                                        );
+                                                    }
+                                                    if response.clicked() {
+                                                        self.selected = index;
+                                                        action = self.activate(result);
+                                                    }
+                                                    if selected {
+                                                        rp.rect_filled(
+                                                            Rect::from_center_size(
+                                                                row.left_center() + vec2(4.0, 0.0),
+                                                                vec2(3.0, 20.0),
+                                                            ),
+                                                            2,
+                                                            MINT,
+                                                        );
+                                                    }
+                                                    let icon_center =
+                                                        row.left_center() + vec2(26.0, 0.0);
+                                                    match result {
+                                                        SearchResult::App(_) => icon(
+                                                            &rp,
+                                                            Icon::Terminal,
+                                                            icon_center,
+                                                            20.0,
+                                                            MINT,
+                                                        ),
+                                                        SearchResult::Sample(item) => {
+                                                            tile(&rp, item, icon_center, 28.0)
+                                                        }
+                                                    }
+                                                    let name_painter =
+                                                        rp.with_clip_rect(Rect::from_min_max(
+                                                            pos2(row.left() + 50.0, row.top()),
+                                                            pos2(row.right() - 82.0, row.bottom()),
+                                                        ));
                                                     label(
-                                                        &rp,
-                                                        empty.center() - vec2(0.0, 10.0),
-                                                        Align2::CENTER_CENTER,
-                                                        "No matching items",
-                                                        15.0,
+                                                        &name_painter,
+                                                        row.left_center() + vec2(50.0, 0.0),
+                                                        Align2::LEFT_CENTER,
+                                                        name,
+                                                        14.5,
                                                         TEXT,
                                                     );
-                                                    label(
+                                                    kind_badge(
                                                         &rp,
-                                                        empty.center() + vec2(0.0, 14.0),
-                                                        Align2::CENTER_CENTER,
-                                                        "Try another keyword or clear your query.",
-                                                        12.5,
-                                                        MUTED,
+                                                        pos2(row.right() - 12.0, row.center().y),
+                                                        kind,
+                                                        color,
                                                     );
-                                                } else {
-                                                    let count = results.len();
-                                                    self.selected = (self.selected
-                                                        + count
-                                                        + keys.1 % count
-                                                        - keys.0 % count)
-                                                        % count;
-                                                    if keys.2 {
-                                                        action =
-                                                            self.activate(results[self.selected]);
-                                                    }
-                                                    let first_visible = self
-                                                        .selected
-                                                        .saturating_sub(VISIBLE_RESULTS - 1);
-                                                    for (row_index, result) in results
-                                                        .into_iter()
-                                                        .skip(first_visible)
-                                                        .take(VISIBLE_RESULTS)
-                                                        .enumerate()
-                                                    {
-                                                        let index = first_visible + row_index;
-                                                        let (name, kind, color) = match result {
-                                                            SearchResult::App(app) => {
-                                                                (app.name.as_str(), "App", MINT)
-                                                            }
-                                                            SearchResult::Sample(item) => {
-                                                                (item.name, item.kind, item.color)
-                                                            }
-                                                        };
-                                                        let row = Rect::from_min_size(
-                                                            pos2(
-                                                                island.left() + 16.0,
-                                                                island.top()
-                                                                    + ROW_TOP_OFFSET
-                                                                    + row_index as f32 * ROW_STEP,
-                                                            ),
-                                                            vec2(
-                                                                (island.width() - 32.0).max(80.0),
-                                                                ROW_HEIGHT,
-                                                            ),
-                                                        );
-                                                        let selected = self.selected == index;
-                                                        let mut response = pill_button(
-                                                            rows_ui, row, name, enabled, selected,
-                                                            14,
-                                                        );
-                                                        if let SearchResult::App(app) = result {
-                                                            response = response.on_hover_text(
-                                                                app.path.display().to_string(),
-                                                            );
-                                                        }
-                                                        if response.clicked() {
-                                                            self.selected = index;
-                                                            action = self.activate(result);
-                                                        }
-                                                        if selected {
-                                                            rp.rect_filled(
-                                                                Rect::from_center_size(
-                                                                    row.left_center()
-                                                                        + vec2(4.0, 0.0),
-                                                                    vec2(3.0, 20.0),
-                                                                ),
-                                                                2,
-                                                                MINT,
-                                                            );
-                                                        }
-                                                        let icon_center =
-                                                            row.left_center() + vec2(26.0, 0.0);
-                                                        match result {
-                                                            SearchResult::App(_) => icon(
-                                                                &rp,
-                                                                Icon::Terminal,
-                                                                icon_center,
-                                                                20.0,
-                                                                MINT,
-                                                            ),
-                                                            SearchResult::Sample(item) => {
-                                                                tile(&rp, item, icon_center, 28.0)
-                                                            }
-                                                        }
-                                                        let name_painter =
-                                                            rp.with_clip_rect(Rect::from_min_max(
-                                                                pos2(row.left() + 50.0, row.top()),
-                                                                pos2(
-                                                                    row.right() - 82.0,
-                                                                    row.bottom(),
-                                                                ),
-                                                            ));
-                                                        label(
-                                                            &name_painter,
-                                                            row.left_center() + vec2(50.0, 0.0),
-                                                            Align2::LEFT_CENTER,
-                                                            name,
-                                                            14.5,
-                                                            TEXT,
-                                                        );
-                                                        kind_badge(
-                                                            &rp,
-                                                            pos2(
-                                                                row.right() - 12.0,
-                                                                row.center().y,
-                                                            ),
-                                                            kind,
-                                                            color,
-                                                        );
-                                                    }
                                                 }
                                             },
                                         );
@@ -661,18 +610,16 @@ mod tests {
     }
 
     #[test]
-    fn default_empty_query_hides_list_and_uses_compact_height() {
+    fn queries_without_matches_use_compact_height() {
         let apps = sample_apps();
         let mut palette = Palette::default();
 
-        assert!(!palette.should_show_list());
-        assert!(palette.results(&apps).is_empty());
-        assert_eq!(Palette::target_height(false, 0), COMPACT_HEIGHT);
-
-        palette.search("   ");
-        assert!(!palette.should_show_list());
-        assert!(palette.results(&apps).is_empty());
-        assert_eq!(Palette::target_height(false, 3), COMPACT_HEIGHT);
+        for query in ["", "   ", "not-found-keyword", "unmatched-file.txt"] {
+            palette.search(query);
+            let results = palette.results(&apps);
+            assert!(results.is_empty());
+            assert_eq!(Palette::target_height(results.len()), COMPACT_HEIGHT);
+        }
     }
 
     #[test]
@@ -681,24 +628,18 @@ mod tests {
         let mut palette = Palette::default();
 
         palette.search("note");
-        assert!(palette.should_show_list());
         let results = palette.results(&apps);
         assert_eq!(results.len(), 2);
         assert!(matches!(results[0], SearchResult::App(app) if app.id == 1));
         assert!(matches!(results[1], SearchResult::App(app) if app.id == 2));
 
-        let h1 = Palette::target_height(true, 1);
-        let h2 = Palette::target_height(true, 2);
-        let h4 = Palette::target_height(true, 4);
-        let h6 = Palette::target_height(true, 6);
+        let h1 = Palette::target_height(1);
+        let h2 = Palette::target_height(results.len());
+        let h4 = Palette::target_height(4);
+        let h6 = Palette::target_height(6);
         assert!(h1 > COMPACT_HEIGHT);
         assert_eq!(h2 - h1, ROW_STEP);
         assert_eq!(h6, h4);
-
-        palette.search("not-found-keyword");
-        assert!(palette.should_show_list());
-        assert!(palette.results(&apps).is_empty());
-        assert!(Palette::target_height(true, 0) > COMPACT_HEIGHT);
     }
 
     #[test]
@@ -719,7 +660,7 @@ mod tests {
         let action = draw_frame(&ctx, &mut palette, &apps, vec![enter.clone()]);
         assert!(action.is_none());
 
-        // Non-matching query: empty state is shown, so Enter must not trigger an app launch.
+        // A query without matches also keeps the list hidden.
         palette.search("zzzzzz");
         let action = draw_frame(&ctx, &mut palette, &apps, vec![enter.clone()]);
         assert!(action.is_none());
