@@ -4,7 +4,7 @@ mod tests;
 
 use std::{
     collections::HashSet,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -14,6 +14,16 @@ use serde::Deserialize;
 use crate::search::pinyin_forms;
 
 pub use python::{Task, TaskEvent};
+
+pub fn resource_root() -> io::Result<PathBuf> {
+    if cfg!(feature = "packaged") {
+        let mut directory = std::env::current_exe()?;
+        directory.pop();
+        Ok(directory)
+    } else {
+        Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+    }
+}
 
 #[derive(Clone)]
 pub enum Attachment {

@@ -7,5 +7,9 @@ name = "xl-tools-runtime"
 version = "0.1.0"
 requires-python = ">=3.12"
 
+[project.optional-dependencies]
+pdf-tools = ["pypdf==7.2.0"]
+
 [tool.setuptools.packages.find]
+where = ["python"]
 include = ["xl_tools_runtime*"]

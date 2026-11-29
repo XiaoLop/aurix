@@ -1,8 +1,10 @@
 use super::*;
 
 fn execution(entry: PathBuf, command_id: &str, attachments: Vec<Attachment>) -> Execution {
+    let working_dir = crate::plugins::resource_root().unwrap();
     Execution {
-        interpreter: interpreter(),
+        interpreter: interpreter(&working_dir),
+        working_dir,
         entry,
         command_id: command_id.into(),
         query: "  中文要求  ".into(),
@@ -21,7 +23,7 @@ fn run(execution: Execution, notify: impl Fn(TaskEvent)) -> TaskEvent {
 }
 
 #[test]
-#[ignore = "requires the Python virtual environment described in README"]
+#[ignore = "requires the Python runtime described in README"]
 fn python_round_trip_dispatches_two_commands_and_cleans_temporary_images() {
     let fixture = TaskFiles::for_test();
     let entry = fixture.path().join("测试 插件.py");
@@ -83,7 +85,7 @@ def run(command_id, attachments, query, progress):
 }
 
 #[test]
-#[ignore = "requires the Python virtual environment described in README"]
+#[ignore = "requires the Python runtime described in README"]
 fn python_task_reports_cancel_timeout_invalid_output_and_early_exit() {
     let fixture = TaskFiles::for_test();
     let entry = fixture.path().join("main.py");
@@ -147,10 +149,10 @@ def run(command_id, attachments, query, progress):
 }
 
 #[test]
-#[ignore = "requires the Python virtual environment described in README"]
+#[ignore = "requires the Python runtime described in README"]
 fn bundled_commands_extract_pdf_and_read_png_dimensions() {
     let fixture = TaskFiles::for_test();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
+    let root = crate::plugins::resource_root().unwrap().join("plugins");
     let file = fixture.path().join("文本 报告.PDF");
     write_pdf(&file, "BT /F1 16 Tf 24 32 Td (Hello XL Tools) Tj ET\n");
     let scanned = fixture.path().join("扫描.pdf");

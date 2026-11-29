@@ -114,11 +114,17 @@ pub fn start(
     attachments: Vec<Attachment>,
     ctx: Context,
 ) -> Result<Task, String> {
-    let interpreter = interpreter();
+    let working_dir = super::resource_root().map_err(|error| format!("找不到应用目录：{error}"))?;
+    let interpreter = interpreter(&working_dir);
     if !interpreter.is_absolute() || !interpreter.is_file() {
+        let help = if cfg!(feature = "packaged") {
+            "请重新安装 XL Tools，或检查 XL_TOOLS_PYTHON 设置。"
+        } else {
+            "请按 README 设置项目虚拟环境，或将 XL_TOOLS_PYTHON 设为解释器的绝对路径。"
+        };
         return Err(format!(
-            "找不到 Python 解释器：{}。请按 README 设置项目虚拟环境，或将 XL_TOOLS_PYTHON 设为解释器的绝对路径。",
-            interpreter.display()
+            "找不到 Python 解释器：{}。{help}",
+            interpreter.display(),
         ));
     }
 
@@ -135,6 +141,7 @@ pub fn start(
             };
             let execution = Execution {
                 interpreter,
+                working_dir,
                 entry,
                 command_id,
                 query,
@@ -154,14 +161,20 @@ pub fn start(
     })
 }
 
-fn interpreter() -> PathBuf {
-    env::var_os("XL_TOOLS_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".venv/Scripts/python.exe"))
+fn interpreter(root: &Path) -> PathBuf {
+    if let Some(path) = env::var_os("XL_TOOLS_PYTHON") {
+        return PathBuf::from(path);
+    }
+    if cfg!(feature = "packaged") {
+        root.join("python/python.exe")
+    } else {
+        root.join(".venv/Scripts/python.exe")
+    }
 }
 
 struct Execution {
     interpreter: PathBuf,
+    working_dir: PathBuf,
     entry: PathBuf,
     command_id: String,
     query: String,
@@ -211,9 +224,17 @@ fn execute(
 
     let job = ProcessJob::create().map_err(|error| format!("无法创建 Python 任务：{error}"))?;
     let mut child = Command::new(execution.interpreter)
-        .args(["-X", "utf8", "-u", "-m", "xl_tools_runtime", "--entry"])
+        .args([
+            "-X",
+            "utf8",
+            "-B",
+            "-u",
+            "-m",
+            "xl_tools_runtime",
+            "--entry",
+        ])
         .arg(execution.entry)
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .current_dir(execution.working_dir)
         .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -1,6 +1,10 @@
 # XL Tools
 
-XL Tools 是用 Rust 和 egui/eframe 编写的 Windows 桌面工具。顶部命令面板用于搜索并启动应用、打开系统入口和执行本地插件。左侧应用栏用于固定常用应用，右侧资源架展示状态卡片和资源布局。
+XL Tools 是用 Rust 和 egui/eframe 编写的 Windows 桌面工具。顶部命令面板用于搜索并启动 Windows 应用、打开系统入口和执行本地插件。左侧应用栏用于固定和启动常用应用，右侧资源架用于固定和打开文件、文件夹。
+
+## 安装版
+
+在 64 位 Windows 10 或 Windows 11 上运行 `XL-Tools-<版本>-x64-Setup.exe`。安装仅作用于当前用户。安装完成后，从开始菜单打开 XL Tools，再按 `Alt+X` 唤起面板。安装包包含 Python、PDF 文本提取和图片尺寸插件及其依赖，可离线安装和使用这两个插件。
 
 ## 快速开始
 
@@ -16,22 +20,34 @@ Windows GNU 目标需要在 `PATH` 中提供 MinGW-w64 工具，例如 `dlltool.
 - 用 `↑` / `↓` 高亮结果，再用 `Enter` 执行，也可以直接点击结果。
 - 输入 `vs` 或 `vscode` 搜索 Visual Studio Code，输入 `sz` 搜索设置，输入 `gj` 或 `cq` 搜索关机或重启。程序会在执行电源操作前再次确认。
 - 将 `.lnk`、`.url` 或 `.exe` 拖入左侧应用栏，即可固定应用或快捷方式。
+- 将文件或文件夹拖入右侧资源架，即可固定并直接打开。
 
 ## 启用 Python 插件
 
-使用 Python 3.12 或以上版本，在仓库根目录执行：
+安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)，然后在仓库根目录同步 Python 环境并启动开发版。uv 使用 Python 3.12 或以上版本，并按 `uv.lock` 把运行包和 PDF 插件依赖装入仓库的 `.venv`。
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .\python -r .\plugins\pdf-tools\requirements.txt
+uv sync --locked --extra pdf-tools
 make dev
 ```
 
 将一个 PDF 拖入命令面板可选择「提取 PDF 文本」。粘贴一张图片可选择「查看图片尺寸」。也可以用 `XL_TOOLS_PYTHON` 指定已安装相关依赖的 Python 解释器绝对路径。
+
+## 构建 Windows 安装包
+
+在 x64 Windows 上准备上文的 Rust 构建工具、uv，以及 [Inno Setup 6.3 或以上版本](https://jrsoftware.org/inno-setup/downloads)。打包时由 uv 运行构建脚本并安装锁定的插件依赖。构建时需要联网下载随安装包分发的嵌入式 Python。
+
+```powershell
+make package
+```
+
+安装包输出到 `target/package/XL-Tools-<版本>-x64-Setup.exe`，版本号取自 `Cargo.toml`。打包默认使用 `PATH` 中的 uv，可用 `make package UV="C:/path/to/uv.exe"` 指定其位置。若 Inno Setup 装在自定义目录，可将环境变量 `ISCC` 设为 `ISCC.exe` 的完整路径。
 
 ## 项目文档
 
 - [窗口与操作](docs/windows.md)
 - [目录结构与运行数据](docs/project-structure.md)
 - [本地命令插件](docs/plugins.md)
+- [命令面板计划](plans/02-command-palette.md)
+- [资源架计划](plans/03-resource-shelf.md)
 - [命令插件设计计划](plans/04-command-plugins.md)

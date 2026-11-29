@@ -1,5 +1,8 @@
 #![windows_subsystem = "windows"]
 
+#[cfg(all(feature = "packaged", not(all(windows, target_arch = "x86_64"))))]
+compile_error!("The Windows installer requires an x86_64 Windows build.");
+
 mod catalog;
 mod platform;
 mod plugins;
@@ -91,7 +94,7 @@ impl Launcher {
         let hotkey = platform::Hotkey::register(cc, events)?;
         let (catalog, error) = catalog::Catalog::load();
         let (shelf_catalog, shelf_error) = shelf::Shelf::load();
-        let plugin_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
+        let plugin_root = plugins::resource_root()?.join("plugins");
         let (plugins, diagnostics) = plugins::Registry::load(&plugin_root);
         plugins::log_diagnostics(&diagnostics);
         let mut dock = ui::Dock::default();

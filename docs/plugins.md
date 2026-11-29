@@ -4,7 +4,7 @@
 
 ## 使用内置插件
 
-按[快速开始](../README.md#启用-python-插件)安装 Python 运行包和所需依赖。
+Windows 安装版已包含运行包和依赖。通过源码运行时，按[启用 Python 插件](../README.md#启用-python-插件)配置虚拟环境。
 
 | 插件 | 输入条件 | 输出 |
 | --- | --- | --- |
@@ -16,10 +16,10 @@
 ## 添加插件
 
 1. 在仓库的 `plugins/` 下创建独立的插件子目录，加入 `plugin.json` 和 Python 入口。
-2. 将插件需要的依赖安装到 XL Tools 使用的 Python 环境。
+2. 在根目录的 `pyproject.toml` 声明依赖并用 uv 更新 `uv.lock`。内置 PDF 插件使用 `pdf-tools` 可选依赖，可用 `uv sync --locked --extra pdf-tools` 同步到开发环境。
 3. 重启 XL Tools 使其加载清单。清单错误记录在数据目录的 `plugins.log`。
 
-开发版从构建时的仓库路径读取 `plugins/`，默认使用同一仓库中的 `.venv\Scripts\python.exe`。可用 `XL_TOOLS_PYTHON` 覆盖为其他解释器的绝对路径。本地插件代码以当前用户权限执行。
+开发版从构建时的仓库路径读取 `plugins/`，默认使用仓库中的 `.venv\Scripts\python.exe`。安装版从程序目录读取 `plugins\`，默认使用随附的 `python\python.exe`。两种版本都可用 `XL_TOOLS_PYTHON` 指定其他解释器的绝对路径。指定的解释器需包含运行包和所需依赖。本地插件代码以当前用户权限执行。
 
 下面的清单声明一个无需附件的「问候」命令。
 
