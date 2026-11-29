@@ -43,10 +43,6 @@ impl Commands {
             .collect()
     }
 
-    pub fn has_attachments(&self) -> bool {
-        !self.attachments.is_empty()
-    }
-
     pub fn chips(&self) -> Vec<AttachmentChip> {
         self.attachments
             .iter()

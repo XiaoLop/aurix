@@ -26,7 +26,6 @@ const PILL_WIDTH: f32 = 228.0;
 const PILL_HEIGHT: f32 = 44.0;
 const FULL_WIDTH: f32 = 556.0;
 const COMPACT_HEIGHT: f32 = 110.0;
-const EMPTY_CARD_HEIGHT: f32 = 96.0;
 const FOOTER_HEIGHT: f32 = 40.0;
 const ROW_TOP_OFFSET: f32 = 106.0;
 const ROW_HEIGHT: f32 = 43.0;
@@ -115,14 +114,6 @@ impl Palette {
         ctx.memory(|memory| memory.has_focus(Id::new(SEARCH_INPUT_ID)))
     }
 
-    fn should_show_list(&self, has_results: bool) -> bool {
-        if self.commands.has_attachments() {
-            has_results
-        } else {
-            !self.query.trim().is_empty() || has_results
-        }
-    }
-
     pub fn accept_input(
         &mut self,
         ctx: &Context,
@@ -183,12 +174,9 @@ impl Palette {
         })
     }
 
-    fn target_height(show_list: bool, result_count: usize) -> f32 {
-        if !show_list {
-            return COMPACT_HEIGHT;
-        }
+    fn target_height(result_count: usize) -> f32 {
         if result_count == 0 {
-            return ROW_TOP_OFFSET + EMPTY_CARD_HEIGHT + 14.0 + FOOTER_HEIGHT;
+            return COMPACT_HEIGHT;
         }
         let visible_rows = result_count.min(VISIBLE_RESULTS) as f32;
         ROW_TOP_OFFSET + visible_rows * ROW_STEP - (ROW_STEP - ROW_HEIGHT) + 14.0 + FOOTER_HEIGHT
@@ -218,7 +206,7 @@ impl Palette {
                 let bounds = ui.max_rect();
 
                 let results = self.results(registry, apps);
-                let show_list = self.should_show_list(!results.is_empty());
+                let show_list = !results.is_empty();
                 self.selected = self
                     .selected_key
                     .as_ref()
@@ -227,7 +215,7 @@ impl Palette {
                 self.selected_key = results.get(self.selected).map(Candidate::key);
                 let attachment_height = self.commands.attachment_height();
                 let task_height = self.commands.task_height();
-                let base_height = Self::target_height(show_list, results.len());
+                let base_height = Self::target_height(results.len());
 
                 let anim_time = if reduce_motion { 0.0 } else { 0.16 };
                 let target_h = base_height + attachment_height + task_height;
@@ -529,174 +517,121 @@ impl Palette {
                                             |rows_ui| {
                                                 rows_ui.set_clip_rect(list_clip);
                                                 let rp = rows_ui.painter().clone();
-                                                if results.is_empty() {
-                                                    if !self.commands.has_attachments() {
-                                                        let empty = Rect::from_min_size(
-                                                            pos2(
-                                                                island.left() + 16.0,
-                                                                island.top()
-                                                                    + ROW_TOP_OFFSET
-                                                                    + attachment_height,
-                                                            ),
-                                                            vec2(
-                                                                (island.width() - 32.0).max(80.0),
-                                                                EMPTY_CARD_HEIGHT,
-                                                            ),
-                                                        );
-                                                        rp.rect(
-                                                            empty,
-                                                            16,
-                                                            ISLAND_SURFACE,
-                                                            Stroke::new(1.0_f32, RIM_SOFT),
-                                                            StrokeKind::Inside,
-                                                        );
-                                                        label(
-                                                            &rp,
-                                                            empty.center() - vec2(0.0, 10.0),
-                                                            Align2::CENTER_CENTER,
-                                                            "没有匹配的结果",
-                                                            15.0,
-                                                            TEXT,
-                                                        );
-                                                        label(
-                                                            &rp,
-                                                            empty.center() + vec2(0.0, 14.0),
-                                                            Align2::CENTER_CENTER,
-                                                            "添加附件或调整输入内容。",
-                                                            12.5,
-                                                            MUTED,
+                                                let count = results.len();
+                                                self.selected =
+                                                    (self.selected + count + keys.1 % count
+                                                        - keys.0 % count)
+                                                        % count;
+                                                if !inputs_changed {
+                                                    self.selected_key =
+                                                        Some(results[self.selected].key());
+                                                    if keys.2 {
+                                                        action = Some(
+                                                            results[self.selected]
+                                                                .action(&self.query),
                                                         );
                                                     }
-                                                } else {
-                                                    let count = results.len();
-                                                    self.selected =
-                                                        (self.selected + count + keys.1 % count
-                                                            - keys.0 % count)
-                                                            % count;
-                                                    if !inputs_changed {
-                                                        self.selected_key =
-                                                            Some(results[self.selected].key());
-                                                        if keys.2 {
-                                                            action = Some(
-                                                                results[self.selected]
-                                                                    .action(&self.query),
-                                                            );
-                                                        }
+                                                }
+                                                let first_visible = self
+                                                    .selected
+                                                    .saturating_sub(VISIBLE_RESULTS - 1);
+                                                for (row_index, result) in results
+                                                    .iter()
+                                                    .skip(first_visible)
+                                                    .take(VISIBLE_RESULTS)
+                                                    .enumerate()
+                                                {
+                                                    let index = first_visible + row_index;
+                                                    let (name, description, row_icon, kind, tint) =
+                                                        result.row();
+                                                    let row = Rect::from_min_size(
+                                                        pos2(
+                                                            island.left() + 16.0,
+                                                            island.top()
+                                                                + ROW_TOP_OFFSET
+                                                                + attachment_height
+                                                                + row_index as f32 * ROW_STEP,
+                                                        ),
+                                                        vec2(
+                                                            (island.width() - 32.0).max(80.0),
+                                                            ROW_HEIGHT,
+                                                        ),
+                                                    );
+                                                    let selected = self.selected == index;
+                                                    let response = rows_ui
+                                                        .push_id(result.key(), |ui| {
+                                                            pill_button(
+                                                                ui,
+                                                                row,
+                                                                name,
+                                                                enabled && !inputs_changed,
+                                                                selected,
+                                                                14,
+                                                            )
+                                                            .on_hover_text(description)
+                                                        })
+                                                        .inner;
+                                                    if response.clicked() {
+                                                        self.selected = index;
+                                                        self.selected_key = Some(result.key());
+                                                        action = Some(result.action(&self.query));
                                                     }
-                                                    let first_visible = self
-                                                        .selected
-                                                        .saturating_sub(VISIBLE_RESULTS - 1);
-                                                    for (row_index, result) in results
-                                                        .iter()
-                                                        .skip(first_visible)
-                                                        .take(VISIBLE_RESULTS)
-                                                        .enumerate()
+                                                    if selected {
+                                                        rp.rect_filled(
+                                                            Rect::from_center_size(
+                                                                row.left_center() + vec2(4.0, 0.0),
+                                                                vec2(3.0, 20.0),
+                                                            ),
+                                                            2,
+                                                            MINT,
+                                                        );
+                                                    }
+                                                    let icon_center =
+                                                        row.left_center() + vec2(26.0, 0.0);
+                                                    if let Candidate::App(app) = result
+                                                        && let Some(texture) =
+                                                            self.app_icons.get(&app.target)
                                                     {
-                                                        let index = first_visible + row_index;
-                                                        let (
-                                                            name,
-                                                            description,
-                                                            row_icon,
-                                                            kind,
-                                                            tint,
-                                                        ) = result.row();
-                                                        let row = Rect::from_min_size(
-                                                            pos2(
-                                                                island.left() + 16.0,
-                                                                island.top()
-                                                                    + ROW_TOP_OFFSET
-                                                                    + attachment_height
-                                                                    + row_index as f32 * ROW_STEP,
-                                                            ),
-                                                            vec2(
-                                                                (island.width() - 32.0).max(80.0),
-                                                                ROW_HEIGHT,
-                                                            ),
-                                                        );
-                                                        let selected = self.selected == index;
-                                                        let response = rows_ui
-                                                            .push_id(result.key(), |ui| {
-                                                                pill_button(
-                                                                    ui,
-                                                                    row,
-                                                                    name,
-                                                                    enabled && !inputs_changed,
-                                                                    selected,
-                                                                    14,
-                                                                )
-                                                                .on_hover_text(description)
-                                                            })
-                                                            .inner;
-                                                        if response.clicked() {
-                                                            self.selected = index;
-                                                            self.selected_key = Some(result.key());
-                                                            action =
-                                                                Some(result.action(&self.query));
-                                                        }
-                                                        if selected {
-                                                            rp.rect_filled(
-                                                                Rect::from_center_size(
-                                                                    row.left_center()
-                                                                        + vec2(4.0, 0.0),
-                                                                    vec2(3.0, 20.0),
-                                                                ),
-                                                                2,
-                                                                MINT,
-                                                            );
-                                                        }
-                                                        let icon_center =
-                                                            row.left_center() + vec2(26.0, 0.0);
-                                                        if let Candidate::App(app) = result
-                                                            && let Some(texture) =
-                                                                self.app_icons.get(&app.target)
-                                                        {
-                                                            rp.image(
-                                                                texture,
-                                                                Rect::from_center_size(
-                                                                    icon_center,
-                                                                    Vec2::splat(22.0),
-                                                                ),
-                                                                Rect::from_min_max(
-                                                                    Pos2::ZERO,
-                                                                    pos2(1.0, 1.0),
-                                                                ),
-                                                                Color32::WHITE,
-                                                            );
-                                                        } else {
-                                                            icon(
-                                                                &rp,
-                                                                row_icon,
+                                                        rp.image(
+                                                            texture,
+                                                            Rect::from_center_size(
                                                                 icon_center,
-                                                                20.0,
-                                                                tint,
-                                                            );
-                                                        }
-                                                        let name_painter =
-                                                            rp.with_clip_rect(Rect::from_min_max(
-                                                                pos2(row.left() + 50.0, row.top()),
-                                                                pos2(
-                                                                    row.right() - 82.0,
-                                                                    row.bottom(),
-                                                                ),
-                                                            ));
-                                                        label(
-                                                            &name_painter,
-                                                            row.left_center() + vec2(50.0, 0.0),
-                                                            Align2::LEFT_CENTER,
-                                                            name,
-                                                            14.5,
-                                                            TEXT,
-                                                        );
-                                                        kind_badge(
-                                                            &rp,
-                                                            pos2(
-                                                                row.right() - 12.0,
-                                                                row.center().y,
+                                                                Vec2::splat(22.0),
                                                             ),
-                                                            kind,
+                                                            Rect::from_min_max(
+                                                                Pos2::ZERO,
+                                                                pos2(1.0, 1.0),
+                                                            ),
+                                                            Color32::WHITE,
+                                                        );
+                                                    } else {
+                                                        icon(
+                                                            &rp,
+                                                            row_icon,
+                                                            icon_center,
+                                                            20.0,
                                                             tint,
                                                         );
                                                     }
+                                                    let name_painter =
+                                                        rp.with_clip_rect(Rect::from_min_max(
+                                                            pos2(row.left() + 50.0, row.top()),
+                                                            pos2(row.right() - 82.0, row.bottom()),
+                                                        ));
+                                                    label(
+                                                        &name_painter,
+                                                        row.left_center() + vec2(50.0, 0.0),
+                                                        Align2::LEFT_CENTER,
+                                                        name,
+                                                        14.5,
+                                                        TEXT,
+                                                    );
+                                                    kind_badge(
+                                                        &rp,
+                                                        pos2(row.right() - 12.0, row.center().y),
+                                                        kind,
+                                                        tint,
+                                                    );
                                                 }
                                             },
                                         );
@@ -984,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_input_stays_compact_and_unmatched_names_do_not_execute() {
+    fn empty_and_unmatched_queries_stay_compact_without_executing() {
         let registry = registry();
         let ctx = Context::default();
         let mut palette = Palette::default();
@@ -1004,7 +939,7 @@ mod tests {
                 .is_none(),
                 "{query}"
             );
-            let expected = Palette::target_height(!query.trim().is_empty(), 0) + 20.0;
+            let expected = COMPACT_HEIGHT + 20.0;
             assert_eq!(palette.viewport_height(), expected, "{query}");
         }
     }
@@ -1237,9 +1172,7 @@ mod tests {
 
         assert_eq!(palette.commands.chips().len(), 1);
         assert!(palette.results(&registry, &[]).is_empty());
-        assert!(!palette.should_show_list(false));
-        // Stays at compact height (110.0 + 20.0 padding), not expanded empty card height
-        let expected_viewport = Palette::target_height(false, 0) + 20.0;
+        let expected_viewport = COMPACT_HEIGHT + 20.0;
         assert_eq!(palette.viewport_height(), expected_viewport);
     }
 }
