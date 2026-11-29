@@ -3,11 +3,11 @@ mod commands;
 
 use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, pill_button};
 use super::{
-    Action, CYAN, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED, RIM, RIM_SOFT, TEXT,
-    VIOLET,
+    Action, CORAL, CYAN, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED, RIM, RIM_SOFT,
+    TEXT, VIOLET,
 };
 use eframe::egui::{
-    self, Align2, Color32, Context, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Stroke,
+    self, Align2, Color32, Context, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke,
     StrokeKind, UiBuilder, Vec2, pos2, vec2,
 };
 
@@ -115,8 +115,12 @@ impl Palette {
         ctx.memory(|memory| memory.has_focus(Id::new(SEARCH_INPUT_ID)))
     }
 
-    fn should_show_list(&self) -> bool {
-        !self.query.trim().is_empty() || self.commands.has_attachments()
+    fn should_show_list(&self, has_results: bool) -> bool {
+        if self.commands.has_attachments() {
+            has_results
+        } else {
+            !self.query.trim().is_empty() || has_results
+        }
     }
 
     pub fn accept_input(
@@ -125,11 +129,11 @@ impl Palette {
         clipboard: Vec<Result<Attachment, String>>,
     ) -> bool {
         let mut changed = false;
-        for attachment in clipboard {
+        if let Some(attachment) = clipboard.into_iter().next() {
             changed |= self.commands.attach(ctx, attachment);
         }
         let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-        for path in dropped.into_iter().filter_map(|file| file.path) {
+        if let Some(path) = dropped.into_iter().filter_map(|file| file.path).next() {
             let attachment = std::path::absolute(path)
                 .map(Attachment::File)
                 .map_err(|error| format!("无法读取拖入的文件路径：{error}"));
@@ -214,7 +218,7 @@ impl Palette {
                 let bounds = ui.max_rect();
 
                 let results = self.results(registry, apps);
-                let show_list = self.should_show_list() || !results.is_empty();
+                let show_list = self.should_show_list(!results.is_empty());
                 self.selected = self
                     .selected_key
                     .as_ref()
@@ -336,8 +340,22 @@ impl Palette {
                                 pos2(island.left() + 16.0, island.top() + 50.0),
                                 vec2((island.width() - 32.0).max(80.0), 44.0),
                             );
+                            let chips = self.commands.chips();
+                            let has_attachments = !chips.is_empty();
                             let has_query = !self.query.is_empty();
-                            let input_right_inset = if has_query { 104.0 } else { 76.0 };
+                            let input_right_inset = if has_query { 38.0 } else { 12.0 };
+
+                            let mut inputs_changed = false;
+                            if enabled && has_attachments && self.query.is_empty() {
+                                let backspace = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace));
+                                if backspace {
+                                    inputs_changed |= self.commands.pop_attachment();
+                                    ctx.request_repaint();
+                                }
+                            }
+
+                            let mut chips_w = 0.0_f32;
+                            let mut chip_rm = None;
 
                             if visible_body {
                                 let bp = body_ui.painter().clone();
@@ -384,20 +402,57 @@ impl Palette {
                                     Stroke::new(1.0_f32 + 0.4 * focus_t, search_stroke),
                                     StrokeKind::Inside,
                                 );
-                                icon(
-                                    &bp,
-                                    Icon::Search,
-                                    search.left_center() + vec2(21.0, 0.0),
-                                    17.0,
-                                    if focused { MINT } else { MUTED },
-                                );
+
+                                if let Some(chip) = chips.first() {
+                                    let max_w = (search.width() - input_right_inset - 60.0).max(40.0);
+                                    let (w, rm) = draw_inline_attachment_chip(
+                                        body_ui,
+                                        &bp,
+                                        pos2(search.left() + 8.0, search.center().y),
+                                        chip,
+                                        max_w,
+                                        enabled,
+                                    );
+                                    chips_w = w;
+                                    if rm {
+                                        chip_rm = Some(chip.index);
+                                    }
+                                } else {
+                                    icon(
+                                        &bp,
+                                        Icon::Search,
+                                        search.left_center() + vec2(21.0, 0.0),
+                                        17.0,
+                                        if focused { MINT } else { MUTED },
+                                    );
+                                }
+                            } else if let Some(chip) = chips.first() {
+                                let galley_w = (chip.caption.chars().count() as f32 * 7.5).min(100.0);
+                                chips_w = 26.0 + galley_w + 22.0;
                             }
+
+                            if let Some(index) = chip_rm {
+                                inputs_changed |= self.commands.remove_attachment(index);
+                                ctx.request_repaint();
+                            }
+
+                            let input_min_x = if has_attachments {
+                                (search.left() + 8.0 + chips_w + 6.0).min(search.right() - input_right_inset - 30.0)
+                            } else {
+                                search.left() + 40.0
+                            };
+
+                            let hint_text = if has_attachments {
+                                egui::RichText::new("搜索").color(DIM)
+                            } else {
+                                egui::RichText::new("搜索应用或输入命令…").color(DIM)
+                            };
 
                             // Keep the input mounted while open so Frame 1 focus and early typing work during unfold.
                             let input = body_ui.put(
                                 search
                                     .shrink2(vec2(0.0, 5.0))
-                                    .with_min_x(search.left() + 40.0)
+                                    .with_min_x(input_min_x)
                                     .with_max_x(search.right() - input_right_inset),
                                 egui::TextEdit::singleline(&mut self.query)
                                     .id(input_id)
@@ -408,54 +463,35 @@ impl Palette {
                                     .vertical_align(egui::Align::Center)
                                     .font(FontId::proportional(16.5))
                                     .text_color(TEXT)
-                                    .hint_text(
-                                        egui::RichText::new("搜索应用或输入命令…").color(DIM),
-                                    ),
+                                    .hint_text(hint_text),
                             );
                             if focus && enabled {
                                 input.request_focus();
                             }
-                            let mut inputs_changed = input.changed();
+                            inputs_changed |= input.changed();
                             if inputs_changed {
                                 ctx.request_repaint();
                             }
 
-                            if visible_body {
-                                let attach_rect = Rect::from_center_size(
-                                    search.right_center() - vec2(40.0, 0.0),
-                                    vec2(64.0, 26.0),
+                            if visible_body && attachment_height > 0.0 {
+                                let rect = Rect::from_min_size(
+                                    pos2(island.left() + 16.0, island.top() + 99.0),
+                                    vec2((island.width() - 32.0).max(80.0), attachment_height),
                                 );
-                                if body_ui
-                                    .put(attach_rect, egui::Button::new("附件 +"))
-                                    .on_hover_text(
-                                        "从剪贴板添加文字 (Ctrl+Shift+V)\n也可将文件拖入此面板",
-                                    )
-                                    .clicked()
-                                    && enabled
-                                {
-                                    inputs_changed |= self.commands.attach_clipboard_text(ctx);
-                                    body_ui.memory_mut(|memory| memory.request_focus(input_id));
-                                }
-                                if attachment_height > 0.0 {
-                                    let rect = Rect::from_min_size(
-                                        pos2(island.left() + 16.0, island.top() + 99.0),
-                                        vec2((island.width() - 32.0).max(80.0), attachment_height),
-                                    );
-                                    inputs_changed |= body_ui
-                                        .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-                                            ui.set_clip_rect(rect.intersect(body_rect));
-                                            self.commands.draw_attachments(ui)
-                                        })
-                                        .inner;
-                                    if inputs_changed {
-                                        ctx.request_repaint();
-                                    }
+                                inputs_changed |= body_ui
+                                    .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                                        ui.set_clip_rect(rect.intersect(body_rect));
+                                        self.commands.draw_attachments(ui)
+                                    })
+                                    .inner;
+                                if inputs_changed {
+                                    ctx.request_repaint();
                                 }
                             }
                             if visible_body && has_query {
                                 let bp = body_ui.painter().clone();
                                 let clear_rect = Rect::from_center_size(
-                                    search.right_center() - vec2(88.0, 0.0),
+                                    search.right_center() - vec2(20.0, 0.0),
                                     vec2(24.0, 24.0),
                                 );
                                 let clear = pill_button(
@@ -494,41 +530,43 @@ impl Palette {
                                                 rows_ui.set_clip_rect(list_clip);
                                                 let rp = rows_ui.painter().clone();
                                                 if results.is_empty() {
-                                                    let empty = Rect::from_min_size(
-                                                        pos2(
-                                                            island.left() + 16.0,
-                                                            island.top()
-                                                                + ROW_TOP_OFFSET
-                                                                + attachment_height,
-                                                        ),
-                                                        vec2(
-                                                            (island.width() - 32.0).max(80.0),
-                                                            EMPTY_CARD_HEIGHT,
-                                                        ),
-                                                    );
-                                                    rp.rect(
-                                                        empty,
-                                                        16,
-                                                        ISLAND_SURFACE,
-                                                        Stroke::new(1.0_f32, RIM_SOFT),
-                                                        StrokeKind::Inside,
-                                                    );
-                                                    label(
-                                                        &rp,
-                                                        empty.center() - vec2(0.0, 10.0),
-                                                        Align2::CENTER_CENTER,
-                                                        "没有匹配的结果",
-                                                        15.0,
-                                                        TEXT,
-                                                    );
-                                                    label(
-                                                        &rp,
-                                                        empty.center() + vec2(0.0, 14.0),
-                                                        Align2::CENTER_CENTER,
-                                                        "添加附件或调整输入内容。",
-                                                        12.5,
-                                                        MUTED,
-                                                    );
+                                                    if !self.commands.has_attachments() {
+                                                        let empty = Rect::from_min_size(
+                                                            pos2(
+                                                                island.left() + 16.0,
+                                                                island.top()
+                                                                    + ROW_TOP_OFFSET
+                                                                    + attachment_height,
+                                                            ),
+                                                            vec2(
+                                                                (island.width() - 32.0).max(80.0),
+                                                                EMPTY_CARD_HEIGHT,
+                                                            ),
+                                                        );
+                                                        rp.rect(
+                                                            empty,
+                                                            16,
+                                                            ISLAND_SURFACE,
+                                                            Stroke::new(1.0_f32, RIM_SOFT),
+                                                            StrokeKind::Inside,
+                                                        );
+                                                        label(
+                                                            &rp,
+                                                            empty.center() - vec2(0.0, 10.0),
+                                                            Align2::CENTER_CENTER,
+                                                            "没有匹配的结果",
+                                                            15.0,
+                                                            TEXT,
+                                                        );
+                                                        label(
+                                                            &rp,
+                                                            empty.center() + vec2(0.0, 14.0),
+                                                            Align2::CENTER_CENTER,
+                                                            "添加附件或调整输入内容。",
+                                                            12.5,
+                                                            MUTED,
+                                                        );
+                                                    }
                                                 } else {
                                                     let count = results.len();
                                                     self.selected =
@@ -781,6 +819,110 @@ fn keycap(painter: &Painter, rect: Rect, text: &str) {
         10.5,
         MUTED,
     );
+}
+
+fn draw_inline_attachment_chip(
+    ui: &mut egui::Ui,
+    bp: &Painter,
+    left_center: Pos2,
+    chip: &commands::AttachmentChip,
+    max_w: f32,
+    enabled: bool,
+) -> (f32, bool) {
+    let galley = bp.layout_no_wrap(
+        chip.caption.clone(),
+        FontId::proportional(13.0),
+        TEXT,
+    );
+    const MAX_FILENAME_W: f32 = 100.0;
+    let text_w = galley.rect.width().min(MAX_FILENAME_W).min((max_w - 52.0).max(10.0));
+    let total_w = 26.0 + text_w + 22.0;
+    let chip_rect = Rect::from_min_size(
+        pos2(left_center.x, left_center.y - 13.0),
+        vec2(total_w, 26.0),
+    );
+
+    // Draw chip background (black card with white text)
+    bp.rect(
+        chip_rect,
+        6,
+        Color32::from_rgb(8, 9, 13),
+        Stroke::new(1.0_f32, RIM),
+        StrokeKind::Inside,
+    );
+
+    // Draw document / thumbnail icon
+    let icon_center = pos2(chip_rect.left() + 14.0, chip_rect.center().y);
+    if let Some(thumbnail) = chip.thumbnail {
+        bp.image(
+            thumbnail,
+            Rect::from_center_size(icon_center, vec2(16.0, 16.0)),
+            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        icon(
+            bp,
+            Icon::Document,
+            icon_center,
+            14.0,
+            CYAN,
+        );
+    }
+
+    // Draw text with clip
+    let text_rect = Rect::from_min_size(
+        pos2(
+            chip_rect.left() + 25.0,
+            chip_rect.center().y - galley.rect.height() * 0.5,
+        ),
+        vec2(text_w, galley.rect.height()),
+    );
+    bp.with_clip_rect(text_rect).galley(
+        text_rect.min,
+        galley,
+        TEXT,
+    );
+
+    // Remove "×" button on right of chip
+    let remove_rect = Rect::from_center_size(
+        pos2(chip_rect.right() - 11.0, chip_rect.center().y),
+        vec2(14.0, 14.0),
+    );
+    let remove_resp = ui.interact(
+        remove_rect,
+        Id::new("chip-rm").with(chip.index),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    let remove_hovered = remove_resp.hovered();
+    if remove_hovered {
+        bp.circle_filled(
+            remove_rect.center(),
+            7.0,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+        );
+    }
+    icon(
+        bp,
+        Icon::Close,
+        remove_rect.center(),
+        8.0,
+        if remove_hovered {
+            CORAL
+        } else {
+            MUTED
+        },
+    );
+
+    // Tooltip for the whole chip
+    let chip_resp = ui.interact(
+        chip_rect,
+        Id::new("chip-hov").with(chip.index),
+        Sense::hover(),
+    );
+    chip_resp.on_hover_text(&chip.detail);
+
+    (total_w, remove_resp.clicked())
 }
 
 #[cfg(test)]
@@ -1038,5 +1180,66 @@ mod tests {
             assert!(palette.is_focused(&ctx));
         }
         assert_eq!(palette.query, "提取正文");
+    }
+
+    #[test]
+    fn inline_attachment_chip_renders_and_backspace_removes_it() {
+        let registry = registry();
+        let mut palette = Palette::default();
+        let ctx = Context::default();
+        // Dropping multiple files only attaches one file
+        frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                dropped_files: vec![pdf(), pdf()],
+                ..Default::default()
+            },
+        );
+        let chips = palette.commands.chips();
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].caption, "报告.PdF");
+
+        // Backspace with empty query pops the attachment
+        assert!(palette.query.is_empty());
+        frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![key(Key::Backspace)],
+                ..Default::default()
+            },
+        );
+        assert_eq!(palette.commands.chips().len(), 0);
+    }
+
+    #[test]
+    fn attachment_without_matching_candidate_stays_compact_without_empty_card() {
+        let registry = registry();
+        let mut palette = Palette::default();
+        let ctx = Context::default();
+
+        let txt_file = egui::DroppedFile {
+            path: Some(std::path::PathBuf::from(r"D:\notes\details.txt")),
+            ..Default::default()
+        };
+        frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                dropped_files: vec![txt_file],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(palette.commands.chips().len(), 1);
+        assert!(palette.results(&registry, &[]).is_empty());
+        assert!(!palette.should_show_list(false));
+        // Stays at compact height (110.0 + 20.0 padding), not expanded empty card height
+        let expected_viewport = Palette::target_height(false, 0) + 20.0;
+        assert_eq!(palette.viewport_height(), expected_viewport);
     }
 }

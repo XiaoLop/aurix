@@ -1,12 +1,15 @@
-use eframe::egui::{self, Context, TextureHandle, Ui, Vec2, vec2};
+use eframe::egui::{self, Context, TextureHandle, Ui};
 
-use crate::{
-    platform,
-    plugins::{Attachment, CommandId, Registry, Task, TaskEvent},
-};
+use crate::plugins::{Attachment, CommandId, Registry, Task, TaskEvent};
 
-pub const ATTACHMENT_HEIGHT: f32 = 44.0;
 pub const TASK_HEIGHT: f32 = 146.0;
+
+pub struct AttachmentChip {
+    pub index: usize,
+    pub caption: String,
+    pub detail: String,
+    pub thumbnail: Option<egui::TextureId>,
+}
 
 #[derive(Default)]
 pub struct Commands {
@@ -44,14 +47,34 @@ impl Commands {
         !self.attachments.is_empty()
     }
 
-    pub fn attachment_height(&self) -> f32 {
-        let attachments = if self.has_attachments() {
-            ATTACHMENT_HEIGHT
+    pub fn chips(&self) -> Vec<AttachmentChip> {
+        self.attachments
+            .iter()
+            .enumerate()
+            .map(|(index, item)| AttachmentChip {
+                index,
+                caption: item.caption(),
+                detail: item.detail(),
+                thumbnail: item.thumbnail.as_ref().map(|t| t.id()),
+            })
+            .collect()
+    }
+
+    pub fn remove_attachment(&mut self, index: usize) -> bool {
+        if index < self.attachments.len() {
+            self.attachments.remove(index);
+            true
         } else {
-            0.0
-        };
-        let notice = if self.notice.is_some() { 22.0 } else { 0.0 };
-        attachments + notice
+            false
+        }
+    }
+
+    pub fn pop_attachment(&mut self) -> bool {
+        self.attachments.pop().is_some()
+    }
+
+    pub fn attachment_height(&self) -> f32 {
+        if self.notice.is_some() { 22.0 } else { 0.0 }
     }
 
     pub fn task_height(&self) -> f32 {
@@ -93,6 +116,7 @@ impl Commands {
             None
         };
         self.notice = None;
+        self.attachments.clear();
         self.attachments.push(Preview {
             attachment,
             thumbnail,
@@ -102,7 +126,6 @@ impl Commands {
     }
 
     pub fn draw_attachments(&mut self, ui: &mut Ui) -> bool {
-        let mut remove = None;
         if let Some(notice) = &self.notice {
             let dismiss = ui
                 .horizontal(|ui| {
@@ -114,39 +137,8 @@ impl Commands {
                 .inner;
             if dismiss {
                 self.notice = None;
+                return true;
             }
-        }
-        if self.attachments.is_empty() {
-            return false;
-        }
-        egui::ScrollArea::horizontal()
-            .id_salt("palette-attachments")
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (index, item) in self.attachments.iter().enumerate() {
-                        egui::Frame::new()
-                            .fill(super::ISLAND_FIELD)
-                            .corner_radius(6)
-                            .inner_margin(3)
-                            .show(ui, |ui| {
-                                if let Some(thumbnail) = &item.thumbnail {
-                                    ui.add(egui::Image::new(thumbnail).fit_to_exact_size(
-                                        resized_thumbnail(thumbnail.size_vec2()),
-                                    ))
-                                    .on_hover_text(item.detail());
-                                }
-                                ui.label(item.caption()).on_hover_text(item.detail());
-                                if ui.small_button("×").on_hover_text("移除附件").clicked() {
-                                    remove = Some(index);
-                                }
-                            });
-                    }
-                });
-            });
-        if let Some(index) = remove {
-            self.attachments.remove(index);
-            return true;
         }
         false
     }
@@ -244,10 +236,6 @@ impl Commands {
             self.status = None;
         }
     }
-
-    pub fn attach_clipboard_text(&mut self, ctx: &Context) -> bool {
-        self.attach(ctx, platform::read_clipboard_text())
-    }
 }
 
 impl Preview {
@@ -284,9 +272,4 @@ impl Preview {
             Attachment::Image(image) => format!("{} × {} 像素", image.width(), image.height()),
         }
     }
-}
-
-fn resized_thumbnail(size: Vec2) -> Vec2 {
-    let scale = (25.0 / size.y).min(1.0);
-    vec2(size.x * scale, size.y * scale)
 }
