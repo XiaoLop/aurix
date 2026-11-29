@@ -40,13 +40,7 @@ pub struct ImportReport {
 
 impl Catalog {
     pub fn load() -> (Self, Option<String>) {
-        let data_dir = std::env::var_os("XL_TOOLS_DATA_DIR")
-            .filter(|directory| !directory.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("LOCALAPPDATA").map(|root| PathBuf::from(root).join("XL Tools"))
-            });
-        let path = data_dir.map(|directory| directory.join("apps.json"));
+        let path = crate::platform::data_dir().map(|directory| directory.join("apps.json"));
         let loaded = path
             .as_deref()
             .map_or_else(|| Err(io::Error::other("找不到 LOCALAPPDATA")), Self::read);

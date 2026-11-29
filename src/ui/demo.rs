@@ -42,8 +42,6 @@ pub(super) const SPEC: Item = Item {
     color: CYAN,
 };
 
-pub(super) const ITEMS: &[&Item] = &[&PROJECTS, &SOURCE, &SPEC, &DESKTOP, &DOWNLOADS, &README];
-
 pub(super) fn tile(painter: &Painter, item: &Item, center: Pos2, size: f32) {
     let fill = ISLAND_BG.lerp_to_gamma(item.color, 0.16);
     painter.rect_filled(

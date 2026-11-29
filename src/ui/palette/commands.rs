@@ -1,0 +1,292 @@
+use eframe::egui::{self, Context, TextureHandle, Ui, Vec2, vec2};
+
+use crate::{
+    platform,
+    plugins::{Attachment, CommandId, Registry, Task, TaskEvent},
+};
+
+pub const ATTACHMENT_HEIGHT: f32 = 44.0;
+pub const TASK_HEIGHT: f32 = 146.0;
+
+#[derive(Default)]
+pub struct Commands {
+    attachments: Vec<Preview>,
+    notice: Option<String>,
+    task: Option<Task>,
+    status: Option<Status>,
+}
+
+struct Preview {
+    attachment: Attachment,
+    thumbnail: Option<TextureHandle>,
+}
+
+enum Status {
+    Running(String),
+    Result(String),
+    Notice(String),
+    Error(String),
+}
+
+impl Commands {
+    pub(super) fn set_notice(&mut self, text: String) {
+        self.notice = Some(text);
+    }
+
+    pub fn attachments(&self) -> Vec<&Attachment> {
+        self.attachments
+            .iter()
+            .map(|item| &item.attachment)
+            .collect()
+    }
+
+    pub fn has_attachments(&self) -> bool {
+        !self.attachments.is_empty()
+    }
+
+    pub fn attachment_height(&self) -> f32 {
+        let attachments = if self.has_attachments() {
+            ATTACHMENT_HEIGHT
+        } else {
+            0.0
+        };
+        let notice = if self.notice.is_some() { 22.0 } else { 0.0 };
+        attachments + notice
+    }
+
+    pub fn task_height(&self) -> f32 {
+        match &self.status {
+            None => 0.0,
+            Some(Status::Running(_) | Status::Notice(_)) => 64.0,
+            Some(Status::Result(text))
+                if !text.contains('\n') && text.chars().take(70).count() < 70 =>
+            {
+                64.0
+            }
+            Some(Status::Error(_)) => 100.0,
+            Some(Status::Result(_)) => TASK_HEIGHT,
+        }
+    }
+
+    pub fn attach(&mut self, ctx: &Context, attachment: Result<Attachment, String>) -> bool {
+        let attachment = match attachment {
+            Ok(attachment) => attachment,
+            Err(error) => {
+                self.notice = Some(error);
+                ctx.request_repaint();
+                return false;
+            }
+        };
+        let thumbnail = if let Attachment::Image(image) = &attachment {
+            let scale = (46.0 / image.width() as f32)
+                .min(28.0 / image.height() as f32)
+                .min(1.0);
+            let width = (image.width() as f32 * scale).round().max(1.0) as u32;
+            let height = (image.height() as f32 * scale).round().max(1.0) as u32;
+            let image = image::imageops::thumbnail(&**image, width, height);
+            let color = egui::ColorImage::from_rgba_unmultiplied(
+                [image.width() as usize, image.height() as usize],
+                image.as_raw(),
+            );
+            Some(ctx.load_texture("附件缩略图", color, egui::TextureOptions::LINEAR))
+        } else {
+            None
+        };
+        self.notice = None;
+        self.attachments.push(Preview {
+            attachment,
+            thumbnail,
+        });
+        ctx.request_repaint();
+        true
+    }
+
+    pub fn draw_attachments(&mut self, ui: &mut Ui) -> bool {
+        let mut remove = None;
+        if let Some(notice) = &self.notice {
+            let dismiss = ui
+                .horizontal(|ui| {
+                    let dismiss = ui.small_button("×").on_hover_text("关闭提示").clicked();
+                    ui.add(egui::Label::new(notice).truncate())
+                        .on_hover_text(notice);
+                    dismiss
+                })
+                .inner;
+            if dismiss {
+                self.notice = None;
+            }
+        }
+        if self.attachments.is_empty() {
+            return false;
+        }
+        egui::ScrollArea::horizontal()
+            .id_salt("palette-attachments")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (index, item) in self.attachments.iter().enumerate() {
+                        egui::Frame::new()
+                            .fill(super::ISLAND_FIELD)
+                            .corner_radius(6)
+                            .inner_margin(3)
+                            .show(ui, |ui| {
+                                if let Some(thumbnail) = &item.thumbnail {
+                                    ui.add(egui::Image::new(thumbnail).fit_to_exact_size(
+                                        resized_thumbnail(thumbnail.size_vec2()),
+                                    ))
+                                    .on_hover_text(item.detail());
+                                }
+                                ui.label(item.caption()).on_hover_text(item.detail());
+                                if ui.small_button("×").on_hover_text("移除附件").clicked() {
+                                    remove = Some(index);
+                                }
+                            });
+                    }
+                });
+            });
+        if let Some(index) = remove {
+            self.attachments.remove(index);
+            return true;
+        }
+        false
+    }
+
+    pub fn start(&mut self, registry: &Registry, id: CommandId, query: String, ctx: &Context) {
+        if self.task.is_some() {
+            return;
+        }
+        let attachments = self
+            .attachments
+            .iter()
+            .map(|item| item.attachment.clone())
+            .collect();
+        match registry.start(id, query, attachments, ctx.clone()) {
+            Ok(task) => {
+                self.task = Some(task);
+                self.status = Some(Status::Running("正在启动命令…".into()));
+            }
+            Err(error) => self.status = Some(Status::Error(error)),
+        }
+        ctx.request_repaint();
+    }
+
+    pub fn poll(&mut self) {
+        let Some(task) = self.task.as_ref() else {
+            return;
+        };
+        loop {
+            let status = match task.events.try_recv() {
+                Ok(TaskEvent::Progress(message)) => {
+                    self.status = Some(Status::Running(message));
+                    continue;
+                }
+                Ok(TaskEvent::Result(text)) => Status::Result(text),
+                Ok(TaskEvent::Error(message)) => Status::Error(message),
+                Ok(TaskEvent::Cancelled) => Status::Notice("任务已取消。".into()),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Status::Error("命令执行已意外停止。".into())
+                }
+            };
+            self.task = None;
+            self.status = Some(status);
+            return;
+        }
+    }
+
+    pub fn draw_task(&mut self, ui: &mut Ui) {
+        let height = self.task_height();
+        let Some(status) = &self.status else {
+            return;
+        };
+        let mut dismiss = false;
+        ui.horizontal(|ui| {
+            match status {
+                Status::Running(_) => {
+                    ui.spinner();
+                    ui.label("正在执行");
+                    if ui.small_button("取消").clicked()
+                        && let Some(task) = &self.task
+                    {
+                        task.cancel();
+                    }
+                }
+                Status::Result(text) => {
+                    ui.label("执行结果");
+                    if ui.small_button("复制结果").clicked() {
+                        ui.ctx().copy_text(text.clone());
+                    }
+                }
+                Status::Notice(_) => {
+                    ui.label("已取消");
+                }
+                Status::Error(_) => {
+                    ui.label("执行失败");
+                }
+            }
+            if self.task.is_none() && ui.small_button("关闭").clicked() {
+                dismiss = true;
+            }
+        });
+        let text = match status {
+            Status::Running(text)
+            | Status::Result(text)
+            | Status::Notice(text)
+            | Status::Error(text) => text,
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("palette-task")
+            .max_height(height - 38.0)
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(text).wrap().selectable(true));
+            });
+        if dismiss {
+            self.status = None;
+        }
+    }
+
+    pub fn attach_clipboard_text(&mut self, ctx: &Context) -> bool {
+        self.attach(ctx, platform::read_clipboard_text())
+    }
+}
+
+impl Preview {
+    fn caption(&self) -> String {
+        let text = match &self.attachment {
+            Attachment::Text(text) => text
+                .trim_start()
+                .chars()
+                .take(27)
+                .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
+                .collect(),
+            Attachment::File(path) => path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+            Attachment::Image(_) => return "图片".into(),
+        };
+        let mut chars = text.chars();
+        let label: String = chars.by_ref().take(26).collect();
+        if chars.next().is_some() {
+            format!("{label}…")
+        } else if label.is_empty() {
+            "文本".into()
+        } else {
+            label
+        }
+    }
+
+    fn detail(&self) -> String {
+        match &self.attachment {
+            Attachment::File(path) => path.display().to_string(),
+            Attachment::Text(text) => text.chars().take(240).collect(),
+            Attachment::Image(image) => format!("{} × {} 像素", image.width(), image.height()),
+        }
+    }
+}
+
+fn resized_thumbnail(size: Vec2) -> Vec2 {
+    let scale = (25.0 / size.y).min(1.0);
+    vec2(size.x * scale, size.y * scale)
+}

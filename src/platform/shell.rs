@@ -92,15 +92,23 @@ pub fn same_path(left: &Path, right: &Path) -> bool {
 
 pub fn open_path(path: &Path) -> io::Result<()> {
     std::fs::metadata(path)?;
-    execute_shell_wide(&wide_path(path), None)
+    execute_shell_wide(&wide_path(path), None, None)
 }
 
-fn execute_shell_wide(path: &[u16], directory: Option<&Path>) -> io::Result<()> {
+fn execute_shell_wide(
+    path: &[u16],
+    parameters: Option<&str>,
+    directory: Option<&Path>,
+) -> io::Result<()> {
     let directory = directory.map(wide_path);
+    let parameters = parameters.map(wide_str);
     let mut request = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
         lpFile: path.as_ptr(),
+        lpParameters: parameters
+            .as_ref()
+            .map_or(ptr::null(), |value| value.as_ptr()),
         lpDirectory: directory
             .as_ref()
             .map_or(ptr::null(), |value| value.as_ptr()),
@@ -115,13 +123,19 @@ fn execute_shell_wide(path: &[u16], directory: Option<&Path>) -> io::Result<()> 
     }
 }
 
-fn execute_from_explorer(target: &BSTR, directory: Option<&Path>) -> windows::core::Result<()> {
+fn execute_from_explorer(
+    target: &BSTR,
+    parameters: Option<&str>,
+    directory: Option<&Path>,
+) -> windows::core::Result<()> {
     fn at(stage: &str) -> impl FnOnce(windows::core::Error) -> windows::core::Error + '_ {
         move |error| {
             windows::core::Error::new(error.code(), format!("{stage}：{}", error.message()))
         }
     }
     let empty = VARIANT::default();
+    let parameters =
+        parameters.map_or_else(VARIANT::default, |args| VARIANT::from(BSTR::from(args)));
     let directory = directory.map_or_else(VARIANT::default, |path| {
         VARIANT::from(BSTR::from_wide(
             &path.as_os_str().encode_wide().collect::<Vec<_>>(),
@@ -161,7 +175,7 @@ fn execute_from_explorer(target: &BSTR, directory: Option<&Path>) -> windows::co
         shell
             .ShellExecute(
                 target,
-                &empty,
+                &parameters,
                 &directory,
                 &empty,
                 &VARIANT::from(SW_SHOWNORMAL),
@@ -187,16 +201,15 @@ fn launch_target(
     display_target: &str,
     explorer_target: &BSTR,
     shell_target: &[u16],
+    parameters: Option<&str>,
     directory: Option<&Path>,
 ) -> Result<LaunchOutcome, LaunchError> {
-    let explorer_error = match execute_from_explorer(explorer_target, directory) {
+    let explorer_error = match execute_from_explorer(explorer_target, parameters, directory) {
         Ok(()) => return Ok(LaunchOutcome::ExplorerAccepted),
         Err(error) => error,
     };
-    eprintln!(
-        "[启动] {display_target}：Explorer 委托失败，回退 Windows Shell：{explorer_error}"
-    );
-    execute_shell_wide(shell_target, directory).map_err(|source| LaunchError {
+    eprintln!("[启动] {display_target}：Explorer 委托失败，回退 Windows Shell：{explorer_error}");
+    execute_shell_wide(shell_target, parameters, directory).map_err(|source| LaunchError {
         stage: "Windows Shell（ShellExecuteExW）",
         source,
         explorer_error: Some(explorer_error),
@@ -223,7 +236,26 @@ pub fn launch_app(path: &Path) -> Result<LaunchOutcome, LaunchError> {
         &path.display().to_string(),
         &explorer_target,
         &shell_target,
+        None,
         directory,
+    )
+}
+
+pub(super) fn launch_shell_entry(target: &str) -> Result<LaunchOutcome, LaunchError> {
+    launch_target(target, &BSTR::from(target), &wide_str(target), None, None)
+}
+
+pub(super) fn launch_system_tool(
+    path: &Path,
+    parameters: Option<&str>,
+) -> Result<LaunchOutcome, LaunchError> {
+    let wide = wide_path(path);
+    launch_target(
+        &path.display().to_string(),
+        &BSTR::from_wide(&wide[..wide.len() - 1]),
+        &wide,
+        parameters,
+        path.parent(),
     )
 }
 
@@ -233,7 +265,7 @@ pub fn launch_builtin(builtin: BuiltinApp) -> Result<LaunchOutcome, LaunchError>
             const THIS_PC_TARGET: &str = "shell:MyComputerFolder";
             let explorer_target = BSTR::from(THIS_PC_TARGET);
             let shell_target = wide_str(THIS_PC_TARGET);
-            launch_target(THIS_PC_TARGET, &explorer_target, &shell_target, None)
+            launch_target(THIS_PC_TARGET, &explorer_target, &shell_target, None, None)
         }
         BuiltinApp::Cmd => {
             let cmd = cmd_path();
@@ -250,6 +282,7 @@ pub fn launch_builtin(builtin: BuiltinApp) -> Result<LaunchOutcome, LaunchError>
                 &cmd.display().to_string(),
                 &explorer_target,
                 &shell_target,
+                None,
                 directory.as_deref(),
             )
         }
@@ -258,10 +291,10 @@ pub fn launch_builtin(builtin: BuiltinApp) -> Result<LaunchOutcome, LaunchError>
 
 static ICON_LOCK: Mutex<()> = Mutex::new(());
 
-struct ComGuard(bool);
+pub(super) struct ComGuard(bool);
 
 impl ComGuard {
-    fn enter() -> Self {
+    pub(super) fn enter() -> Self {
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         Self(hr.is_ok())
     }
@@ -290,19 +323,29 @@ pub fn builtin_icon(builtin: BuiltinApp) -> Option<ColorImage> {
             .or_else(|| extract_icon(&wide_str("shell32.dll"), 15, SOURCE_PIXELS)),
         BuiltinApp::Cmd => {
             let cmd = cmd_path();
-            extract_app_icon(&cmd).or_else(|| extract_icon(&wide_str("cmd.exe"), 0, SOURCE_PIXELS))
+            extract_app_icon(&cmd, SOURCE_PIXELS)
+                .or_else(|| extract_icon(&wide_str("cmd.exe"), 0, SOURCE_PIXELS))
         }
     }
 }
 
-pub fn app_icon(path: &Path) -> Option<ColorImage> {
+pub(super) fn shell_entry_icon(target: &str, pixels: u32) -> Option<ColorImage> {
     let _lock = ICON_LOCK.lock().ok()?;
     let _com = ComGuard::enter();
-    extract_app_icon(path)
+    shell_icon(&wide_str(target), pixels)
 }
 
-fn extract_app_icon(path: &Path) -> Option<ColorImage> {
-    const SOURCE_PIXELS: u32 = 256;
+pub fn app_icon(path: &Path) -> Option<ColorImage> {
+    app_icon_at_size(path, 256)
+}
+
+pub fn app_icon_at_size(path: &Path, pixels: u32) -> Option<ColorImage> {
+    let _lock = ICON_LOCK.lock().ok()?;
+    let _com = ComGuard::enter();
+    extract_app_icon(path, pixels)
+}
+
+fn extract_app_icon(path: &Path, pixels: u32) -> Option<ColorImage> {
     let wide = wide_path(path);
     let extension = path.extension()?;
     let resource = if extension.eq_ignore_ascii_case("lnk") {
@@ -313,8 +356,8 @@ fn extract_app_icon(path: &Path) -> Option<ColorImage> {
         None
     };
     resource
-        .and_then(|(file, index)| extract_icon(&file, index, SOURCE_PIXELS))
-        .or_else(|| shell_icon(&wide, SOURCE_PIXELS))
+        .and_then(|(file, index)| extract_icon(&file, index, pixels))
+        .or_else(|| shell_icon(&wide, pixels))
         .or_else(|| legacy_icon(&wide))
 }
 
@@ -334,6 +377,16 @@ fn shortcut_target(link: &IShellLinkW) -> Option<PathBuf> {
     unsafe { link.GetPath(&mut file, ptr::null_mut(), 0).ok()? };
     let end = file.iter().position(|&part| part == 0)?;
     (end != 0).then(|| PathBuf::from(OsString::from_wide(&file[..end])))
+}
+
+pub(super) fn shortcut_executable(path: &Path) -> bool {
+    load_shortcut(&wide_path(path))
+        .and_then(|link| shortcut_target(&link))
+        .is_some_and(|target| {
+            target
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        })
 }
 
 fn shortcut_icon_location(path: &[u16]) -> Option<(Vec<u16>, i32)> {
@@ -530,6 +583,7 @@ mod tests {
                 .Save(PCWSTR(wide_path(&shortcut).as_ptr()), false)
                 .unwrap();
         }
+        assert!(shortcut_executable(&shortcut));
         let (resource, index) = shortcut_icon_location(&wide_path(&shortcut)).unwrap();
         assert_eq!(resource, wide_path(&explorer));
         assert_eq!(index, 0);
@@ -537,6 +591,8 @@ mod tests {
         assert_eq!(shortcut_target(&link).as_deref(), Some(explorer.as_path()));
         drop(link);
         let image = app_icon(&shortcut);
+        let search_icon = app_icon_at_size(&shortcut, 48).expect("shortcut has a search icon");
+        assert_eq!(search_icon.size, [48, 48]);
         unsafe { OleUninitialize() };
         std::fs::remove_file(shortcut).unwrap();
         let image = image.expect("Explorer has a high-resolution Shell icon");

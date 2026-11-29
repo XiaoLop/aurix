@@ -1,0 +1,478 @@
+#[cfg(test)]
+mod tests;
+
+use std::{
+    env, fs,
+    io::{self, BufRead, BufReader, Read, Write},
+    os::windows::{
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use eframe::egui::Context;
+use serde::{Deserialize, Serialize};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
+    System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+        },
+        JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        },
+        Threading::{
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+        },
+    },
+};
+
+use super::Attachment;
+
+const VERSION: u32 = 1;
+const TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_LINE: u64 = 8 * 1024 * 1024;
+static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+
+pub enum TaskEvent {
+    Progress(String),
+    Result(String),
+    Error(String),
+    Cancelled,
+}
+
+pub struct Task {
+    cancel: Arc<AtomicBool>,
+    pub events: Receiver<TaskEvent>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Task {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.cancel();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Request {
+    version: u32,
+    request_id: String,
+    command_id: String,
+    attachments: Vec<Input>,
+    query: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum Input {
+    Text { text: String },
+    File { path: PathBuf },
+    Image { path: PathBuf },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Response {
+    request_id: String,
+    #[serde(flatten)]
+    message: Message,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Message {
+    Progress { message: String },
+    Result { text: String },
+    Error { message: String },
+}
+
+pub fn start(
+    entry: PathBuf,
+    command_id: String,
+    query: String,
+    attachments: Vec<Attachment>,
+    ctx: Context,
+) -> Result<Task, String> {
+    let interpreter = interpreter();
+    if !interpreter.is_absolute() || !interpreter.is_file() {
+        return Err(format!(
+            "找不到 Python 解释器：{}。请按 README 设置项目虚拟环境，或将 XL_TOOLS_PYTHON 设为解释器的绝对路径。",
+            interpreter.display()
+        ));
+    }
+
+    let (sender, events) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = Arc::clone(&cancel);
+    let worker = thread::Builder::new()
+        .name("python-plugin".into())
+        .spawn(move || {
+            let timeout = Instant::now() + TIMEOUT;
+            let notify = |event| {
+                let _ = sender.send(event);
+                ctx.request_repaint();
+            };
+            let execution = Execution {
+                interpreter,
+                entry,
+                command_id,
+                query,
+                attachments,
+            };
+            let event = match execute(execution, &worker_cancel, timeout, &notify) {
+                Ok(event) => event,
+                Err(error) => TaskEvent::Error(error),
+            };
+            notify(event);
+        })
+        .map_err(|error| format!("无法启动任务：{error}"))?;
+    Ok(Task {
+        cancel,
+        events,
+        worker: Some(worker),
+    })
+}
+
+fn interpreter() -> PathBuf {
+    env::var_os("XL_TOOLS_PYTHON")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".venv/Scripts/python.exe"))
+}
+
+struct Execution {
+    interpreter: PathBuf,
+    entry: PathBuf,
+    command_id: String,
+    query: String,
+    attachments: Vec<Attachment>,
+}
+
+fn execute(
+    execution: Execution,
+    cancel: &AtomicBool,
+    deadline: Instant,
+    notify: &impl Fn(TaskEvent),
+) -> Result<TaskEvent, String> {
+    let number = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+    let mut files = None;
+    let mut inputs = Vec::with_capacity(execution.attachments.len());
+    for (index, attachment) in execution.attachments.into_iter().enumerate() {
+        if let Some(event) = stop_requested(cancel, deadline) {
+            return Ok(event);
+        }
+        inputs.push(match attachment {
+            Attachment::Text(text) => Input::Text { text },
+            Attachment::File(path) => Input::File { path },
+            Attachment::Image(image) => {
+                if files.is_none() {
+                    files = Some(
+                        TaskFiles::create(number)
+                            .map_err(|error| format!("无法创建任务目录：{error}"))?,
+                    );
+                }
+                let path = files.as_ref().unwrap().0.join(format!("image-{index}.png"));
+                image
+                    .save_with_format(&path, image::ImageFormat::Png)
+                    .map_err(|error| format!("无法写入图片附件：{error}"))?;
+                Input::Image { path }
+            }
+        });
+    }
+
+    let request_id = number.to_string();
+    let request = Request {
+        version: VERSION,
+        request_id: request_id.clone(),
+        command_id: execution.command_id,
+        attachments: inputs,
+        query: execution.query,
+    };
+
+    let job = ProcessJob::create().map_err(|error| format!("无法创建 Python 任务：{error}"))?;
+    let mut child = Command::new(execution.interpreter)
+        .args(["-X", "utf8", "-u", "-m", "xl_tools_runtime", "--entry"])
+        .arg(execution.entry)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("无法启动 Python：{error}"))?;
+    // A virtual environment can spawn the real interpreter from its launcher.
+    // Place the launcher in the job before it runs so its descendants inherit the job.
+    if let Err(error) = job
+        .assign(&child)
+        .and_then(|()| resume_initial_thread(&child))
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("无法管理 Python 子进程：{error}"));
+    }
+
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let (sender, responses) = mpsc::sync_channel(32);
+    let writer = thread::spawn(move || -> io::Result<()> {
+        serde_json::to_writer(&mut stdin, &request).map_err(io::Error::other)?;
+        stdin.write_all(b"\n")
+    });
+    let reader = thread::spawn(move || read_responses(stdout, sender));
+    let logger = thread::spawn(move || read_log(stderr));
+    let outcome = supervise(
+        &mut child,
+        &responses,
+        &request_id,
+        cancel,
+        deadline,
+        notify,
+    );
+    drop(responses);
+    drop(job);
+    let status = child
+        .wait()
+        .map_err(|error| format!("无法回收 Python 进程：{error}"));
+    let _ = reader.join();
+    let written = writer.join().ok().and_then(Result::err);
+    let log = logger.join().unwrap_or_default();
+    if !log.trim().is_empty() {
+        super::log_diagnostics(&[format!("Python ({request_id}): {}", log.trim_end())]);
+    }
+    match outcome {
+        Ok(Some(event)) => Ok(event),
+        Err(error) => Err(error),
+        Ok(None) => {
+            let status = status?;
+            if log.contains("No module named xl_tools_runtime") {
+                return Err(
+                    "找不到 Python 运行包。请按 README 将 ./python 安装到项目虚拟环境。".into(),
+                );
+            }
+            let detail = log
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| written.map(|error| error.to_string()));
+            Err(match detail {
+                Some(detail) => format!("Python 未完成命令（{status}）：{detail}"),
+                None => format!("Python 未返回结果（{status}）。"),
+            })
+        }
+    }
+}
+
+fn stop_requested(cancel: &AtomicBool, deadline: Instant) -> Option<TaskEvent> {
+    if cancel.load(Ordering::Relaxed) {
+        Some(TaskEvent::Cancelled)
+    } else if Instant::now() >= deadline {
+        Some(TaskEvent::Error(
+            "命令在 60 秒内未完成，任务已超时。".into(),
+        ))
+    } else {
+        None
+    }
+}
+
+fn supervise(
+    child: &mut Child,
+    responses: &Receiver<Result<Response, String>>,
+    request_id: &str,
+    cancel: &AtomicBool,
+    deadline: Instant,
+    notify: &impl Fn(TaskEvent),
+) -> Result<Option<TaskEvent>, String> {
+    let mut terminal = None;
+    let mut eof = false;
+    loop {
+        if let Some(event) = stop_requested(cancel, deadline) {
+            return Ok(Some(event));
+        }
+        if eof {
+            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+                return Ok(if status.success() { terminal } else { None });
+            }
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        match responses.recv_timeout(Duration::from_millis(20)) {
+            Ok(response) => {
+                let response = response?;
+                if response.request_id != request_id || terminal.is_some() {
+                    return Err("Python 响应的请求 ID 或消息顺序无效。".into());
+                }
+                match response.message {
+                    Message::Progress { message } => notify(TaskEvent::Progress(message)),
+                    Message::Result { text } => terminal = Some(TaskEvent::Result(text)),
+                    Message::Error { message } => terminal = Some(TaskEvent::Error(message)),
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => eof = true,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+fn read_responses(stdout: impl Read, sender: mpsc::SyncSender<Result<Response, String>>) {
+    let mut stdout = BufReader::new(stdout);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let response = match (&mut stdout)
+            .take(MAX_LINE + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) => return,
+            Ok(n) if n as u64 > MAX_LINE || !line.ends_with(b"\n") => {
+                Err("Python 响应超过大小限制或缺少换行。".into())
+            }
+            Ok(_) => serde_json::from_slice(&line)
+                .map_err(|error| format!("无法解析 Python 响应：{error}")),
+            Err(error) => Err(format!("无法读取 Python 响应：{error}")),
+        };
+        let invalid = response.is_err();
+        if sender.send(response).is_err() || invalid {
+            return;
+        }
+    }
+}
+
+fn read_log(mut stderr: impl Read) -> String {
+    let mut tail = Vec::new();
+    let mut buffer = [0; 4096];
+    while let Ok(count @ 1..=4096) = stderr.read(&mut buffer) {
+        tail.extend_from_slice(&buffer[..count]);
+        if tail.len() > 8192 {
+            tail.drain(..tail.len() - 8192);
+        }
+    }
+    String::from_utf8_lossy(&tail).into_owned()
+}
+
+pub(super) struct TaskFiles(PathBuf);
+
+impl TaskFiles {
+    #[cfg(test)]
+    pub(super) fn for_test() -> Self {
+        Self::create(NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)).unwrap()
+    }
+
+    #[cfg(test)]
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn create(request: u64) -> io::Result<Self> {
+        let base = env::temp_dir();
+        let prefix = format!("xl-tools-{}-{request}", std::process::id());
+        for suffix in 0..100 {
+            let path = base.join(format!("{prefix}-{suffix}"));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "任务目录重名"))
+    }
+}
+
+impl Drop for TaskFiles {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            eprintln!("{}: {error}", self.0.display());
+        }
+    }
+}
+
+fn resume_initial_thread(child: &Child) -> io::Result<()> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // The new process has exactly one thread until it is resumed.
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+    let mut entry = THREADENTRY32 {
+        dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut available = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
+    while available != 0 {
+        if entry.th32OwnerProcessID == child.id() {
+            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            if thread.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+            if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+                return Err(io::Error::last_os_error());
+            }
+            return Ok(());
+        }
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        available = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) };
+    }
+    Err(io::Error::other("没有找到 Python 进程的初始线程"))
+}
+
+struct ProcessJob(HANDLE);
+
+impl ProcessJob {
+    fn create() -> io::Result<Self> {
+        // Close the job before joining pipe readers so inherited pipe handles close too.
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = Self(handle);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let success = unsafe {
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            )
+        };
+        if success == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+
+    fn assign(&self, child: &Child) -> io::Result<()> {
+        if unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ProcessJob {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}

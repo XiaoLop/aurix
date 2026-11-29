@@ -14,22 +14,28 @@ use windows_sys::Win32::{
     },
     UI::{
         HiDpi::{GetDpiForSystem, GetDpiForWindow},
-        Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey},
+        Input::KeyboardAndMouse::{
+            GetKeyState, MOD_ALT, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_CONTROL,
+            VK_MENU, VK_SHIFT,
+        },
         WindowsAndMessaging::{
             FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
             MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW, SPI_GETCLIENTAREAANIMATION,
-            SPI_GETWORKAREA, SystemParametersInfoW, WM_HOTKEY, WM_PAINT,
+            SPI_GETWORKAREA, SystemParametersInfoW, WM_HOTKEY, WM_KEYDOWN, WM_PAINT,
         },
     },
 };
 use winit::{event_loop::EventLoopBuilder, platform::windows::EventLoopBuilderExtWindows};
 
-use crate::{Edge, SIDE_RADIUS};
+use crate::{Edge, SIDE_RADIUS, plugins::Attachment};
 
 mod app_drop;
+mod app_index;
 mod shell;
+mod windows_entries;
 use app_drop::AppDropTarget;
 pub use app_drop::AppDrops;
+pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget, matching_apps};
 pub use shell::{
     BuiltinApp, LaunchError, LaunchOutcome, app_icon, builtin_icon, launch_app, launch_builtin,
     open_path, same_path,
@@ -42,6 +48,7 @@ const DWMWA_REDIRECTIONBITMAP_ALPHA: u32 = 39;
 #[derive(Default)]
 pub struct HotkeyEvents {
     toggle: Cell<bool>,
+    clipboard: RefCell<Vec<Result<Attachment, String>>>,
     target: RefCell<Option<(HWND, egui::Context)>>,
 }
 
@@ -64,9 +71,68 @@ impl HotkeyEvents {
                 }
                 return true;
             }
-            false
+            self.clipboard_shortcut(message)
         });
     }
+
+    fn clipboard_shortcut(&self, message: &MSG) -> bool {
+        if message.message != WM_KEYDOWN
+            || message.wParam != usize::from(b'V')
+            || unsafe { GetKeyState(i32::from(VK_CONTROL)) } >= 0
+            || unsafe { GetKeyState(i32::from(VK_MENU)) } < 0
+        {
+            return false;
+        }
+        let target = self.target.borrow();
+        let Some((window, ctx)) = target.as_ref() else {
+            return false;
+        };
+        if message.hwnd != *window || unsafe { IsWindowVisible(*window) } == 0 {
+            return false;
+        }
+
+        let attachment = if unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0 {
+            read_clipboard_text()
+        } else {
+            // Let egui handle text paste and its normal caret/selection behavior.
+            match read_clipboard_image() {
+                Ok(None) => return false,
+                Ok(Some(image)) => Ok(image),
+                Err(error) => Err(error),
+            }
+        };
+        self.clipboard.borrow_mut().push(attachment);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        true
+    }
+}
+
+pub fn read_clipboard_text() -> Result<Attachment, String> {
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|error| format!("无法打开剪贴板：{error}"))?;
+    match clipboard.get_text() {
+        Ok(text) if !text.is_empty() => Ok(Attachment::Text(text)),
+        Ok(_) | Err(arboard::Error::ContentNotAvailable) => Err("剪贴板中没有文字。".into()),
+        Err(error) => Err(format!("无法读取剪贴板文字：{error}")),
+    }
+}
+
+fn read_clipboard_image() -> Result<Option<Attachment>, String> {
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|error| format!("无法打开剪贴板：{error}"))?;
+    let image = match clipboard.get_image() {
+        Ok(image) => image,
+        Err(arboard::Error::ContentNotAvailable) => return Ok(None),
+        Err(error) => return Err(format!("无法读取剪贴板图片：{error}")),
+    };
+    let width = u32::try_from(image.width).map_err(|_| "图片宽度超出范围。")?;
+    let height = u32::try_from(image.height).map_err(|_| "图片高度超出范围。")?;
+    if width == 0 || height == 0 {
+        return Err("剪贴板图片尺寸无效。".into());
+    }
+    let rgba = image::RgbaImage::from_raw(width, height, image.bytes.into_owned())
+        .ok_or("剪贴板图片像素格式无效。")?;
+    Ok(Some(Attachment::Image(std::sync::Arc::new(rgba))))
 }
 
 pub struct Hotkey {
@@ -99,6 +165,10 @@ impl Hotkey {
     pub fn take_toggle(&self) -> bool {
         self.events.toggle.replace(false)
     }
+
+    pub fn take_clipboard(&self) -> Vec<Result<Attachment, String>> {
+        std::mem::take(&mut *self.events.clipboard.borrow_mut())
+    }
 }
 
 impl Drop for Hotkey {
@@ -106,6 +176,16 @@ impl Drop for Hotkey {
         unsafe { UnregisterHotKey(self.window, HOTKEY_ID) };
         self.events.target.replace(None);
     }
+}
+
+pub fn data_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("XL_TOOLS_DATA_DIR")
+        .filter(|directory| !directory.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .map(|root| std::path::PathBuf::from(root).join("XL Tools"))
+        })
 }
 
 pub fn work_area() -> Rect {

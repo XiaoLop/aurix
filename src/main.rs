@@ -2,6 +2,8 @@
 
 mod catalog;
 mod platform;
+mod plugins;
+mod search;
 mod ui;
 
 use std::{
@@ -32,7 +34,9 @@ fn main() {
     let events = Rc::new(platform::HotkeyEvents::default());
     let hook_events = Rc::clone(&events);
     let options = eframe::NativeOptions {
-        viewport: window("XL Tools", PALETTE).with_transparent(true),
+        viewport: window("XL Tools", PALETTE)
+            .with_transparent(true)
+            .with_drag_and_drop(true),
         event_loop_builder: Some(Box::new(move |builder| hook_events.install(builder))),
         ..Default::default()
     };
@@ -60,12 +64,15 @@ struct Launcher {
     motion: Motion,
     layout: Layout,
     palette: ui::Palette,
+    plugins: plugins::Registry,
+    app_index: platform::AppIndex,
     catalog: catalog::Catalog,
     dock: ui::Dock,
     windows_visible: bool,
     focus_palette_frames: u8,
     quitting: bool,
     last_palette_position: Option<Pos2>,
+    palette_height: f32,
     dock_window: platform::SideWindow,
     shelf_window: platform::SideWindow,
     started_at: Instant,
@@ -80,21 +87,29 @@ impl Launcher {
         let now = Instant::now();
         let hotkey = platform::Hotkey::register(cc, events)?;
         let (catalog, error) = catalog::Catalog::load();
+        let plugin_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
+        let (plugins, diagnostics) = plugins::Registry::load(&plugin_root);
+        plugins::log_diagnostics(&diagnostics);
         let mut dock = ui::Dock::default();
         if let Some(error) = error {
             dock.set_notice("无法读取应用列表", error);
         }
+        let mut app_index = platform::AppIndex::default();
+        app_index.refresh(&cc.egui_ctx);
         Ok(Self {
             hotkey,
             motion: Motion::new(now),
             layout: Layout::for_area(platform::work_area()),
             palette: ui::Palette::default(),
+            plugins,
+            app_index,
             catalog,
             dock,
             windows_visible: true,
             focus_palette_frames: FOCUS_ATTEMPTS,
             quitting: false,
             last_palette_position: None,
+            palette_height: PALETTE.y,
             dock_window: platform::SideWindow::new(DOCK_TITLE, Edge::Left),
             shelf_window: platform::SideWindow::new(SHELF_TITLE, Edge::Right),
             started_at: now,
@@ -128,6 +143,9 @@ impl eframe::App for Launcher {
         }
         let now = Instant::now();
         if self.hotkey.take_toggle() {
+            if !self.motion.open {
+                self.app_index.refresh(ctx);
+            }
             self.change_visibility(!self.motion.open, now);
         }
         if ctx.input(|input| input.viewport().close_requested()) {
@@ -184,9 +202,15 @@ impl eframe::App for Launcher {
                 ctx.request_repaint();
             }
         }
+        let clipboard = self.hotkey.take_clipboard();
+        if self.motion.open && self.palette.accept_input(ctx, clipboard) {
+            self.focus_palette_frames = FOCUS_ATTEMPTS;
+            ctx.request_repaint();
+        }
         let mut action = self.palette.draw(
             ctx,
-            self.catalog.apps(),
+            &self.plugins,
+            self.app_index.apps(),
             palette_opacity,
             palette_morph,
             time,
@@ -194,6 +218,11 @@ impl eframe::App for Launcher {
             focus,
             self.motion.reduce_motion,
         );
+        let palette_height = self.palette.viewport_height();
+        if self.palette_height != palette_height {
+            ctx.send_viewport_cmd(WindowCommand::InnerSize(vec2(PALETTE.x, palette_height)));
+            self.palette_height = palette_height;
+        }
 
         let dock_slide = self.motion.slide(0.04);
         let dock_position = self.layout.dock - vec2((1.0 - dock_slide) * DOCK.x, 0.0);
@@ -233,7 +262,7 @@ impl eframe::App for Launcher {
                 .with_active(false),
             |ctx, _| {
                 let alpha = self.shelf_window.prepare();
-                ui::shelf(ctx, shelf_slide, time, self.motion.open, alpha)
+                ui::shelf(ctx, shelf_slide, time, alpha)
             },
         );
         let panel_action = self.dock.draw_panel(
@@ -242,27 +271,29 @@ impl eframe::App for Launcher {
             self.layout.dock + vec2(DOCK.x + 8.0, 12.0),
             self.motion.open,
         );
-        let launch_from_dock = matches!(
-            panel_action.as_ref().or(dock_action.as_ref()),
-            Some(ui::Action::OpenApp(_) | ui::Action::OpenBuiltin(_))
-        );
         action = panel_action.or(dock_action).or(shelf_action).or(action);
         match action {
+            Some(ui::Action::RunCommand(id, query)) => {
+                self.palette.run_command(&self.plugins, id, query, ctx);
+            }
+            Some(ui::Action::OpenIndexedApp(target, name)) => {
+                match target.launch() {
+                    Ok(true) => self.change_visibility(false, now),
+                    Ok(false) => {}
+                    Err(error) => self.palette.show_app_launch_error(&name, &error),
+                }
+                ctx.request_repaint();
+            }
             Some(ui::Action::OpenApp(id)) => {
-                if self.dock.launch(&self.catalog, id) && launch_from_dock {
+                if self.dock.launch(&self.catalog, id) {
                     self.change_visibility(false, Instant::now());
                 }
                 ctx.request_repaint();
             }
             Some(ui::Action::OpenBuiltin(builtin)) => {
-                if self.dock.launch_builtin(builtin) && launch_from_dock {
+                if self.dock.launch_builtin(builtin) {
                     self.change_visibility(false, Instant::now());
                 }
-                ctx.request_repaint();
-            }
-            Some(ui::Action::Search(query)) => {
-                self.palette.search(query);
-                self.focus_palette_frames = FOCUS_ATTEMPTS;
                 ctx.request_repaint();
             }
             Some(ui::Action::Hide) => {

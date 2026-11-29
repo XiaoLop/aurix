@@ -1,4 +1,6 @@
-use super::demo::{ITEMS, Item, tile};
+mod app_icons;
+mod commands;
+
 use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, pill_button};
 use super::{
     Action, CYAN, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED, RIM, RIM_SOFT, TEXT,
@@ -9,7 +11,16 @@ use eframe::egui::{
     StrokeKind, UiBuilder, Vec2, pos2, vec2,
 };
 
-use crate::catalog::App;
+#[cfg(test)]
+use std::path::PathBuf;
+
+use crate::{
+    platform::{IndexedApp, LaunchError, PowerAction, SearchTarget, matching_apps},
+    plugins::{Attachment, Command, CommandId, Registry},
+};
+
+use app_icons::AppIcons;
+use commands::Commands;
 
 const PILL_WIDTH: f32 = 228.0;
 const PILL_HEIGHT: f32 = 44.0;
@@ -23,24 +34,81 @@ const ROW_STEP: f32 = 48.0;
 const VISIBLE_RESULTS: usize = 4;
 const SEARCH_INPUT_ID: &str = "palette-search";
 
-#[derive(Clone, Copy)]
-enum SearchResult<'a> {
-    App(&'a App),
-    Sample(&'static Item),
+#[derive(Hash, PartialEq, Eq)]
+enum ResultKey {
+    App(SearchTarget, String),
+    Command(CommandId),
+}
+
+enum Candidate<'a> {
+    App(&'a IndexedApp),
+    Command(Command<'a>),
+}
+
+impl Candidate<'_> {
+    fn key(&self) -> ResultKey {
+        match self {
+            Self::App(app) => ResultKey::App(app.target.clone(), app.name.clone()),
+            Self::Command(command) => ResultKey::Command(command.id.clone()),
+        }
+    }
+
+    fn has_key(&self, key: &ResultKey) -> bool {
+        match (self, key) {
+            (Self::App(app), ResultKey::App(target, name)) => {
+                &app.target == target && &app.name == name
+            }
+            (Self::Command(command), ResultKey::Command(id)) => &command.id == id,
+            _ => false,
+        }
+    }
+
+    fn action(&self, query: &str) -> Action {
+        match self.key() {
+            ResultKey::App(target, name) => Action::OpenIndexedApp(target, name),
+            ResultKey::Command(id) => Action::RunCommand(id, query.to_owned()),
+        }
+    }
+
+    fn row(&self) -> (&str, &str, Icon, &str, Color32) {
+        match self {
+            Self::App(app) => (
+                &app.name,
+                &app.description,
+                match &app.target {
+                    SearchTarget::Power(PowerAction::Shutdown) => Icon::Power,
+                    SearchTarget::Power(PowerAction::Restart) => Icon::Restart,
+                    SearchTarget::Shell(uri) if uri.starts_with("ms-settings") => Icon::Settings,
+                    _ => Icon::Computer,
+                },
+                if app.is_system { "系统" } else { "应用" },
+                MINT,
+            ),
+            Self::Command(command) => (
+                command.title,
+                command.description,
+                Icon::Terminal,
+                "命令",
+                CYAN,
+            ),
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Palette {
     query: String,
     selected: usize,
-    preview: Option<&'static str>,
+    selected_key: Option<ResultKey>,
+    composing: bool,
+    viewport_height: f32,
+    commands: Commands,
+    app_icons: AppIcons,
 }
 
 impl Palette {
-    pub fn search(&mut self, query: &str) {
-        self.query = query.into();
-        self.selected = 0;
-        self.preview = None;
+    pub fn viewport_height(&self) -> f32 {
+        self.viewport_height
     }
 
     pub fn is_focused(&self, ctx: &Context) -> bool {
@@ -48,7 +116,67 @@ impl Palette {
     }
 
     fn should_show_list(&self) -> bool {
-        !self.query.trim().is_empty()
+        !self.query.trim().is_empty() || self.commands.has_attachments()
+    }
+
+    pub fn accept_input(
+        &mut self,
+        ctx: &Context,
+        clipboard: Vec<Result<Attachment, String>>,
+    ) -> bool {
+        let mut changed = false;
+        for attachment in clipboard {
+            changed |= self.commands.attach(ctx, attachment);
+        }
+        let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
+        for path in dropped.into_iter().filter_map(|file| file.path) {
+            let attachment = std::path::absolute(path)
+                .map(Attachment::File)
+                .map_err(|error| format!("无法读取拖入的文件路径：{error}"));
+            changed |= self.commands.attach(ctx, attachment);
+        }
+        changed
+    }
+
+    pub fn run_command(
+        &mut self,
+        registry: &Registry,
+        id: CommandId,
+        query: String,
+        ctx: &Context,
+    ) {
+        self.commands.start(registry, id, query, ctx);
+    }
+
+    pub fn show_app_launch_error(&mut self, name: &str, error: &LaunchError) {
+        self.commands
+            .set_notice(format!("无法启动 {name}：{}", error.source));
+    }
+
+    fn ime_blocks_navigation(&mut self, ctx: &Context, enabled: bool) -> bool {
+        if !enabled {
+            self.composing = false;
+            return false;
+        }
+        ctx.input(|input| {
+            if !input.focused {
+                self.composing = false;
+            }
+            let mut blocked = self.composing;
+            for event in &input.events {
+                if let egui::Event::Ime(event) = event {
+                    blocked = true;
+                    match event {
+                        egui::ImeEvent::Enabled => self.composing = true,
+                        egui::ImeEvent::Preedit(text) => self.composing = !text.is_empty(),
+                        egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
+                            self.composing = false
+                        }
+                    }
+                }
+            }
+            blocked
+        })
     }
 
     fn target_height(show_list: bool, result_count: usize) -> f32 {
@@ -66,7 +194,8 @@ impl Palette {
     pub fn draw(
         &mut self,
         ctx: &Context,
-        apps: &[App],
+        registry: &Registry,
+        apps: &[IndexedApp],
         opacity: f32,
         morph: f32,
         time: f32,
@@ -74,26 +203,34 @@ impl Palette {
         focus: bool,
         reduce_motion: bool,
     ) -> Option<Action> {
+        self.commands.poll();
+        self.app_icons.poll(ctx);
+        let ime_blocks_navigation = self.ime_blocks_navigation(ctx, enabled);
         let mut action = None;
-        egui::CentralPanel::default()
+        let action = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
                 let bounds = ui.max_rect();
 
-                let show_list = self.should_show_list();
-                let results = if show_list {
-                    self.results(apps)
-                } else {
-                    self.selected = 0;
-                    self.preview = None;
-                    Vec::new()
-                };
+                let results = self.results(registry, apps);
+                let show_list = self.should_show_list() || !results.is_empty();
+                self.selected = self
+                    .selected_key
+                    .as_ref()
+                    .and_then(|key| results.iter().position(|result| result.has_key(key)))
+                    .unwrap_or(0);
+                self.selected_key = results.get(self.selected).map(Candidate::key);
+                let attachment_height = self.commands.attachment_height();
+                let task_height = self.commands.task_height();
+                let base_height = Self::target_height(show_list, results.len());
 
                 let anim_time = if reduce_motion { 0.0 } else { 0.16 };
-                let target_h = Self::target_height(show_list, results.len());
+                let target_h = base_height + attachment_height + task_height;
                 let panel_h =
                     ctx.animate_value_with_time(Id::new("palette-height"), target_h, anim_time);
+                // Keep transparent space outside the island from covering windows behind it.
+                self.viewport_height = (target_h.max(panel_h) + 20.0).ceil();
                 let list_alpha =
                     ctx.animate_bool_with_time(Id::new("palette-list-alpha"), show_list, anim_time);
 
@@ -125,7 +262,7 @@ impl Palette {
                 );
 
                 let input_id = Id::new(SEARCH_INPUT_ID);
-                let keys = if enabled && show_list {
+                let keys = if enabled && show_list && !ime_blocks_navigation {
                     ctx.input_mut(|input| {
                         (
                             input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp),
@@ -187,7 +324,11 @@ impl Palette {
                         .scope_builder(UiBuilder::new().max_rect(body_rect), |body_ui| {
                             body_ui.set_clip_rect(body_rect);
                             // Keep opacity non-zero while open so egui treats TextEdit as visible and focusable on Frame 1.
-                            body_ui.multiply_opacity(if body_alpha > 0.02 { body_alpha } else { 0.01 });
+                            body_ui.multiply_opacity(if body_alpha > 0.02 {
+                                body_alpha
+                            } else {
+                                0.01
+                            });
 
                             let visible_body = body_alpha > 0.02;
                             let mut hide_now = false;
@@ -196,7 +337,7 @@ impl Palette {
                                 vec2((island.width() - 32.0).max(80.0), 44.0),
                             );
                             let has_query = !self.query.is_empty();
-                            let input_right_inset = if has_query { 38.0 } else { 14.0 };
+                            let input_right_inset = if has_query { 104.0 } else { 76.0 };
 
                             if visible_body {
                                 let bp = body_ui.painter().clone();
@@ -268,41 +409,75 @@ impl Palette {
                                     .font(FontId::proportional(16.5))
                                     .text_color(TEXT)
                                     .hint_text(
-                                        egui::RichText::new("Search apps, files, commands…")
-                                            .color(DIM),
+                                        egui::RichText::new("搜索应用或输入命令…").color(DIM),
                                     ),
                             );
                             if focus && enabled {
                                 input.request_focus();
                             }
-                            if input.changed() {
-                                self.selected = 0;
-                                self.preview = None;
+                            let mut inputs_changed = input.changed();
+                            if inputs_changed {
+                                ctx.request_repaint();
+                            }
+
+                            if visible_body {
+                                let attach_rect = Rect::from_center_size(
+                                    search.right_center() - vec2(40.0, 0.0),
+                                    vec2(64.0, 26.0),
+                                );
+                                if body_ui
+                                    .put(attach_rect, egui::Button::new("附件 +"))
+                                    .on_hover_text(
+                                        "从剪贴板添加文字 (Ctrl+Shift+V)\n也可将文件拖入此面板",
+                                    )
+                                    .clicked()
+                                    && enabled
+                                {
+                                    inputs_changed |= self.commands.attach_clipboard_text(ctx);
+                                    body_ui.memory_mut(|memory| memory.request_focus(input_id));
+                                }
+                                if attachment_height > 0.0 {
+                                    let rect = Rect::from_min_size(
+                                        pos2(island.left() + 16.0, island.top() + 99.0),
+                                        vec2((island.width() - 32.0).max(80.0), attachment_height),
+                                    );
+                                    inputs_changed |= body_ui
+                                        .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                                            ui.set_clip_rect(rect.intersect(body_rect));
+                                            self.commands.draw_attachments(ui)
+                                        })
+                                        .inner;
+                                    if inputs_changed {
+                                        ctx.request_repaint();
+                                    }
+                                }
                             }
                             if visible_body && has_query {
                                 let bp = body_ui.painter().clone();
                                 let clear_rect = Rect::from_center_size(
-                                    search.right_center() - vec2(20.0, 0.0),
+                                    search.right_center() - vec2(88.0, 0.0),
                                     vec2(24.0, 24.0),
                                 );
                                 let clear = pill_button(
                                     body_ui,
                                     clear_rect,
-                                    "Clear search",
+                                    "清空输入",
                                     enabled && body_alpha > 0.6,
                                     false,
                                     12,
                                 );
                                 icon(&bp, Icon::Close, clear_rect.center(), 11.0, MUTED);
                                 if clear.clicked() {
-                                    self.search("");
+                                    self.query.clear();
+                                    inputs_changed = true;
+                                    ctx.request_repaint();
                                     body_ui.memory_mut(|memory| memory.request_focus(input_id));
                                 }
                             }
 
                             if visible_body && show_list && list_alpha > 0.02 {
-                                let footer_y = (island.bottom() - FOOTER_HEIGHT)
-                                    .max(island.top() + target_h - FOOTER_HEIGHT);
+                                let footer_y =
+                                    island.top() + base_height + attachment_height - FOOTER_HEIGHT;
                                 let list_clip = Rect::from_min_max(
                                     body_rect.min,
                                     pos2(body_rect.right(), footer_y.min(body_rect.bottom())),
@@ -322,7 +497,9 @@ impl Palette {
                                                     let empty = Rect::from_min_size(
                                                         pos2(
                                                             island.left() + 16.0,
-                                                            island.top() + ROW_TOP_OFFSET,
+                                                            island.top()
+                                                                + ROW_TOP_OFFSET
+                                                                + attachment_height,
                                                         ),
                                                         vec2(
                                                             (island.width() - 32.0).max(80.0),
@@ -340,7 +517,7 @@ impl Palette {
                                                         &rp,
                                                         empty.center() - vec2(0.0, 10.0),
                                                         Align2::CENTER_CENTER,
-                                                        "No matching items",
+                                                        "没有匹配的结果",
                                                         15.0,
                                                         TEXT,
                                                     );
@@ -348,44 +525,49 @@ impl Palette {
                                                         &rp,
                                                         empty.center() + vec2(0.0, 14.0),
                                                         Align2::CENTER_CENTER,
-                                                        "Try another keyword or clear your query.",
+                                                        "添加附件或调整输入内容。",
                                                         12.5,
                                                         MUTED,
                                                     );
                                                 } else {
                                                     let count = results.len();
-                                                    self.selected = (self.selected
-                                                        + count
-                                                        + keys.1 % count
-                                                        - keys.0 % count)
-                                                        % count;
-                                                    if keys.2 {
-                                                        action =
-                                                            self.activate(results[self.selected]);
+                                                    self.selected =
+                                                        (self.selected + count + keys.1 % count
+                                                            - keys.0 % count)
+                                                            % count;
+                                                    if !inputs_changed {
+                                                        self.selected_key =
+                                                            Some(results[self.selected].key());
+                                                        if keys.2 {
+                                                            action = Some(
+                                                                results[self.selected]
+                                                                    .action(&self.query),
+                                                            );
+                                                        }
                                                     }
                                                     let first_visible = self
                                                         .selected
                                                         .saturating_sub(VISIBLE_RESULTS - 1);
                                                     for (row_index, result) in results
-                                                        .into_iter()
+                                                        .iter()
                                                         .skip(first_visible)
                                                         .take(VISIBLE_RESULTS)
                                                         .enumerate()
                                                     {
                                                         let index = first_visible + row_index;
-                                                        let (name, kind, color) = match result {
-                                                            SearchResult::App(app) => {
-                                                                (app.name.as_str(), "App", MINT)
-                                                            }
-                                                            SearchResult::Sample(item) => {
-                                                                (item.name, item.kind, item.color)
-                                                            }
-                                                        };
+                                                        let (
+                                                            name,
+                                                            description,
+                                                            row_icon,
+                                                            kind,
+                                                            tint,
+                                                        ) = result.row();
                                                         let row = Rect::from_min_size(
                                                             pos2(
                                                                 island.left() + 16.0,
                                                                 island.top()
                                                                     + ROW_TOP_OFFSET
+                                                                    + attachment_height
                                                                     + row_index as f32 * ROW_STEP,
                                                             ),
                                                             vec2(
@@ -394,18 +576,24 @@ impl Palette {
                                                             ),
                                                         );
                                                         let selected = self.selected == index;
-                                                        let mut response = pill_button(
-                                                            rows_ui, row, name, enabled, selected,
-                                                            14,
-                                                        );
-                                                        if let SearchResult::App(app) = result {
-                                                            response = response.on_hover_text(
-                                                                app.path.display().to_string(),
-                                                            );
-                                                        }
+                                                        let response = rows_ui
+                                                            .push_id(result.key(), |ui| {
+                                                                pill_button(
+                                                                    ui,
+                                                                    row,
+                                                                    name,
+                                                                    enabled && !inputs_changed,
+                                                                    selected,
+                                                                    14,
+                                                                )
+                                                                .on_hover_text(description)
+                                                            })
+                                                            .inner;
                                                         if response.clicked() {
                                                             self.selected = index;
-                                                            action = self.activate(result);
+                                                            self.selected_key = Some(result.key());
+                                                            action =
+                                                                Some(result.action(&self.query));
                                                         }
                                                         if selected {
                                                             rp.rect_filled(
@@ -420,17 +608,30 @@ impl Palette {
                                                         }
                                                         let icon_center =
                                                             row.left_center() + vec2(26.0, 0.0);
-                                                        match result {
-                                                            SearchResult::App(_) => icon(
+                                                        if let Candidate::App(app) = result
+                                                            && let Some(texture) =
+                                                                self.app_icons.get(&app.target)
+                                                        {
+                                                            rp.image(
+                                                                texture,
+                                                                Rect::from_center_size(
+                                                                    icon_center,
+                                                                    Vec2::splat(22.0),
+                                                                ),
+                                                                Rect::from_min_max(
+                                                                    Pos2::ZERO,
+                                                                    pos2(1.0, 1.0),
+                                                                ),
+                                                                Color32::WHITE,
+                                                            );
+                                                        } else {
+                                                            icon(
                                                                 &rp,
-                                                                Icon::Terminal,
+                                                                row_icon,
                                                                 icon_center,
                                                                 20.0,
-                                                                MINT,
-                                                            ),
-                                                            SearchResult::Sample(item) => {
-                                                                tile(&rp, item, icon_center, 28.0)
-                                                            }
+                                                                tint,
+                                                            );
                                                         }
                                                         let name_painter =
                                                             rp.with_clip_rect(Rect::from_min_max(
@@ -455,7 +656,7 @@ impl Palette {
                                                                 row.center().y,
                                                             ),
                                                             kind,
-                                                            color,
+                                                            tint,
                                                         );
                                                     }
                                                 }
@@ -469,36 +670,14 @@ impl Palette {
                                             footer_y,
                                             Stroke::new(1.0_f32, RIM_SOFT),
                                         );
-                                        if let Some(preview) = self.preview {
-                                            let badge = Rect::from_min_size(
-                                                pos2(island.left() + 16.0, footer_y + 9.0),
-                                                vec2(170.0, 22.0),
-                                            );
-                                            lp.rect(
-                                                badge,
-                                                11,
-                                                MINT.gamma_multiply(0.14),
-                                                Stroke::new(1.0_f32, MINT.gamma_multiply(0.45)),
-                                                StrokeKind::Inside,
-                                            );
-                                            label(
-                                                &lp,
-                                                badge.center(),
-                                                Align2::CENTER_CENTER,
-                                                &format!("Selected: {preview}"),
-                                                11.5,
-                                                MINT,
-                                            );
-                                        } else {
-                                            label(
-                                                &lp,
-                                                pos2(island.left() + 20.0, footer_y + 20.0),
-                                                Align2::LEFT_CENTER,
-                                                "↑ ↓  Navigate    ·    Enter  Select",
-                                                11.5,
-                                                MUTED,
-                                            );
-                                        }
+                                        label(
+                                            &lp,
+                                            pos2(island.left() + 20.0, footer_y + 20.0),
+                                            Align2::LEFT_CENTER,
+                                            "↑ ↓  Navigate    ·    Enter  Select",
+                                            11.5,
+                                            MUTED,
+                                        );
                                         label(
                                             &lp,
                                             pos2(island.right() - 20.0, footer_y + 20.0),
@@ -510,6 +689,19 @@ impl Palette {
                                     },
                                 );
                             }
+                            if visible_body && task_height > 0.0 {
+                                let rect = Rect::from_min_size(
+                                    pos2(
+                                        island.left() + 16.0,
+                                        island.top() + base_height + attachment_height,
+                                    ),
+                                    vec2((island.width() - 32.0).max(80.0), task_height),
+                                );
+                                body_ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                                    ui.set_clip_rect(rect.intersect(body_rect));
+                                    self.commands.draw_task(ui);
+                                });
+                            }
                             hide_now
                         })
                         .inner;
@@ -517,57 +709,33 @@ impl Palette {
 
                 hide_clicked.then_some(Action::Hide).or(action)
             })
-            .inner
+            .inner;
+        self.app_icons.load_requested(ctx);
+        if matches!(
+            action,
+            Some(Action::OpenIndexedApp(..) | Action::RunCommand(..))
+        ) {
+            self.query.clear();
+            self.selected = 0;
+            self.selected_key = None;
+            ctx.request_repaint();
+        }
+        action
     }
 
-    fn results<'a>(&self, apps: &'a [App]) -> Vec<SearchResult<'a>> {
-        let needle = self.query.trim().to_lowercase();
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        let mut apps: Vec<_> = apps
-            .iter()
-            .filter_map(|app| {
-                let name = app.name.to_lowercase();
-                let rank = if name == needle {
-                    0
-                } else if name.starts_with(&needle) {
-                    1
-                } else if name.contains(&needle) {
-                    2
-                } else {
-                    return None;
-                };
-                Some((rank, app))
-            })
-            .collect();
-        apps.sort_by_key(|(rank, _)| *rank);
-        apps.into_iter()
-            .map(|(_, app)| SearchResult::App(app))
-            .chain(
-                ITEMS
-                    .iter()
-                    .copied()
-                    .filter(|item| {
-                        item.name.to_lowercase().contains(&needle)
-                            || item.kind.to_lowercase().contains(&needle)
-                    })
-                    .map(SearchResult::Sample),
-            )
+    fn results<'a>(&self, registry: &'a Registry, apps: &'a [IndexedApp]) -> Vec<Candidate<'a>> {
+        let attachments = self.commands.attachments();
+        let commands = registry.matching(&self.query, &attachments);
+        let apps = if attachments.is_empty() {
+            matching_apps(apps, &self.query)
+        } else {
+            Vec::new()
+        };
+        commands
+            .into_iter()
+            .map(Candidate::Command)
+            .chain(apps.into_iter().map(Candidate::App))
             .collect()
-    }
-
-    fn activate(&mut self, result: SearchResult<'_>) -> Option<Action> {
-        match result {
-            SearchResult::App(app) => {
-                self.preview = None;
-                Some(Action::OpenApp(app.id))
-            }
-            SearchResult::Sample(item) => {
-                self.preview = Some(item.name);
-                None
-            }
-        }
     }
 }
 
@@ -618,169 +786,257 @@ fn keycap(painter: &Painter, rect: Rect, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
-    fn sample_apps() -> Vec<App> {
-        vec![
-            App {
-                id: 1,
-                path: PathBuf::from("C:/Apps/Notepad.exe"),
-                name: "Notepad".into(),
-            },
-            App {
-                id: 2,
-                path: PathBuf::from("C:/Apps/Notes.exe"),
-                name: "Notes".into(),
-            },
-            App {
-                id: 3,
-                path: PathBuf::from("C:/Apps/Code.exe"),
-                name: "VS Code".into(),
-            },
-        ]
+    fn registry() -> Registry {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
+        let (registry, errors) = Registry::load(&root);
+        assert!(errors.is_empty(), "{errors:?}");
+        registry
     }
 
-    fn draw_frame(
+    fn frame(
         ctx: &Context,
         palette: &mut Palette,
-        apps: &[App],
-        events: Vec<egui::Event>,
+        registry: &Registry,
+        input: egui::RawInput,
+    ) -> Option<Action> {
+        app_frame(ctx, palette, registry, &[], input)
+    }
+
+    fn app_frame(
+        ctx: &Context,
+        palette: &mut Palette,
+        registry: &Registry,
+        apps: &[IndexedApp],
+        input: egui::RawInput,
     ) -> Option<Action> {
         let mut action = None;
         let _ = ctx.run(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 384.0))),
-                events,
-                ..Default::default()
+                ..input
             },
             |ctx| {
-                action = palette.draw(ctx, apps, 1.0, 1.0, 0.0, true, true, true);
+                palette.accept_input(ctx, Vec::new());
+                action = palette.draw(ctx, registry, apps, 1.0, 1.0, 0.0, true, true, true);
             },
         );
         action
     }
 
-    #[test]
-    fn default_empty_query_hides_list_and_uses_compact_height() {
-        let apps = sample_apps();
-        let mut palette = Palette::default();
-
-        assert!(!palette.should_show_list());
-        assert!(palette.results(&apps).is_empty());
-        assert_eq!(Palette::target_height(false, 0), COMPACT_HEIGHT);
-
-        palette.search("   ");
-        assert!(!palette.should_show_list());
-        assert!(palette.results(&apps).is_empty());
-        assert_eq!(Palette::target_height(false, 3), COMPACT_HEIGHT);
-    }
-
-    #[test]
-    fn non_empty_query_returns_ranked_results_and_expands_height() {
-        let apps = sample_apps();
-        let mut palette = Palette::default();
-
-        palette.search("note");
-        assert!(palette.should_show_list());
-        let results = palette.results(&apps);
-        assert_eq!(results.len(), 2);
-        assert!(matches!(results[0], SearchResult::App(app) if app.id == 1));
-        assert!(matches!(results[1], SearchResult::App(app) if app.id == 2));
-
-        let h1 = Palette::target_height(true, 1);
-        let h2 = Palette::target_height(true, 2);
-        let h4 = Palette::target_height(true, 4);
-        let h6 = Palette::target_height(true, 6);
-        assert!(h1 > COMPACT_HEIGHT);
-        assert_eq!(h2 - h1, ROW_STEP);
-        assert_eq!(h6, h4);
-
-        palette.search("not-found-keyword");
-        assert!(palette.should_show_list());
-        assert!(palette.results(&apps).is_empty());
-        assert!(Palette::target_height(true, 0) > COMPACT_HEIGHT);
-    }
-
-    #[test]
-    fn enter_does_nothing_when_list_is_hidden_and_launches_when_searching() {
-        let apps = sample_apps();
-        let mut palette = Palette::default();
-        let ctx = Context::default();
-
-        let enter = egui::Event::Key {
-            key: Key::Enter,
+    fn key(key: Key) -> egui::Event {
+        egui::Event::Key {
+            key,
             physical_key: None,
             pressed: true,
             repeat: false,
             modifiers: Modifiers::NONE,
-        };
+        }
+    }
 
-        // Default empty query: list is hidden, so Enter must not trigger an app launch.
-        let action = draw_frame(&ctx, &mut palette, &apps, vec![enter.clone()]);
-        assert!(action.is_none());
-
-        // Non-matching query: empty state is shown, so Enter must not trigger an app launch.
-        palette.search("zzzzzz");
-        let action = draw_frame(&ctx, &mut palette, &apps, vec![enter.clone()]);
-        assert!(action.is_none());
-
-        // Matching query: Enter launches the selected matching app.
-        palette.search("code");
-        let action = draw_frame(&ctx, &mut palette, &apps, vec![enter]);
-        assert!(matches!(action, Some(Action::OpenApp(3))));
+    fn pdf() -> egui::DroppedFile {
+        egui::DroppedFile {
+            path: Some(std::path::PathBuf::from(r"D:\资料 备份\报告.PdF")),
+            ..Default::default()
+        }
     }
 
     #[test]
-    fn focus_succeeds_on_first_opening_frame_before_unfold_completes() {
-        let apps = sample_apps();
+    fn empty_input_stays_compact_and_unmatched_names_do_not_execute() {
+        let registry = registry();
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        for query in ["", "   ", "Notepad", "Projects", "README.md", "spec.pdf"] {
+            palette.query = query.into();
+            assert!(palette.results(&registry, &[]).is_empty(), "{query}");
+            assert!(
+                frame(
+                    &ctx,
+                    &mut palette,
+                    &registry,
+                    egui::RawInput {
+                        events: vec![key(Key::Enter)],
+                        ..Default::default()
+                    }
+                )
+                .is_none(),
+                "{query}"
+            );
+            let expected = Palette::target_height(!query.trim().is_empty(), 0) + 20.0;
+            assert_eq!(palette.viewport_height(), expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn app_search_ranks_names_and_dispatches_the_selected_shortcut() {
+        let registry = registry();
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        let apps = [
+            IndexedApp::new("Visual Studio Code".into(), PathBuf::from("VS Code.lnk")),
+            IndexedApp::new("Code Editor".into(), PathBuf::from("Code Editor.lnk")),
+            IndexedApp::new("Code".into(), PathBuf::from("Code.lnk")),
+        ];
+        app_frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            &apps,
+            egui::RawInput::default(),
+        );
+        assert!(
+            app_frame(
+                &ctx,
+                &mut palette,
+                &registry,
+                &apps,
+                egui::RawInput {
+                    events: vec![egui::Event::Text("CODE".into())],
+                    ..Default::default()
+                }
+            )
+            .is_none()
+        );
+        let results = palette.results(&registry, &apps);
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| result.row().0)
+                .collect::<Vec<_>>(),
+            ["Code", "Code Editor", "Visual Studio Code"]
+        );
+        let action = app_frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            &apps,
+            egui::RawInput {
+                events: vec![key(Key::ArrowDown), key(Key::Enter)],
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(action, Some(Action::OpenIndexedApp(target, _)) if target == apps[1].target)
+        );
+        assert!(palette.query.is_empty());
+        app_frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            &apps,
+            egui::RawInput {
+                dropped_files: vec![pdf()],
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            palette.results(&registry, &apps).as_slice(),
+            [Candidate::Command(_)]
+        ));
+    }
+
+    #[test]
+    fn ime_commit_and_composition_keys_do_not_run_a_plugin_command() {
+        let registry = registry();
         let mut palette = Palette::default();
         let ctx = Context::default();
-
-        // Frame 1 of open animation: morph = 0.0 (body_alpha = 0.0), focus requested.
-        let _ = ctx.run(
+        frame(
+            &ctx,
+            &mut palette,
+            &registry,
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 384.0))),
+                dropped_files: vec![pdf()],
                 ..Default::default()
             },
-            |ctx| {
-                let _ = palette.draw(ctx, &apps, 0.2, 0.0, 0.0, true, true, false);
-            },
         );
-        assert!(palette.is_focused(&ctx));
+        for events in [
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Enabled),
+                egui::Event::Ime(egui::ImeEvent::Preedit("zhong".into())),
+                key(Key::ArrowDown),
+            ],
+            vec![key(Key::Enter)],
+            vec![
+                key(Key::Enter),
+                egui::Event::Ime(egui::ImeEvent::Commit("中".into())),
+                egui::Event::Ime(egui::ImeEvent::Disabled),
+            ],
+        ] {
+            assert!(
+                frame(
+                    &ctx,
+                    &mut palette,
+                    &registry,
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    }
+                )
+                .is_none()
+            );
+        }
+        assert!(matches!(
+            frame(
+                &ctx,
+                &mut palette,
+                &registry,
+                egui::RawInput {
+                    events: vec![key(Key::Enter)],
+                    ..Default::default()
+                }
+            ),
+            Some(Action::RunCommand(..))
+        ));
+    }
 
-        // Frame 2: focus flag is already consumed, user types immediately while unfolding.
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 384.0))),
-                events: vec![egui::Event::Text("code".into())],
+    #[test]
+    fn dropping_a_pdf_matches_the_command_with_or_without_input_text() {
+        let registry = registry();
+        let ctx = Context::default();
+        for query in ["", "保留原始输入"] {
+            let mut palette = Palette {
+                query: query.into(),
                 ..Default::default()
-            },
-            |ctx| {
-                let _ = palette.draw(ctx, &apps, 1.0, 0.5, 0.1, true, false, false);
-            },
-        );
-        assert!(palette.is_focused(&ctx));
-        assert_eq!(palette.query, "code");
+            };
+            let action = frame(
+                &ctx,
+                &mut palette,
+                &registry,
+                egui::RawInput {
+                    dropped_files: vec![pdf()],
+                    events: vec![key(Key::Enter)],
+                    ..Default::default()
+                },
+            );
+            assert!(matches!(action, Some(Action::RunCommand(id, submitted))
+                if submitted == query && matches!(palette.results(&registry, &[]).as_slice(),
+                    [Candidate::Command(expected)] if expected.id == id)));
+            assert_eq!(palette.commands.attachments().len(), 1);
+            assert!(palette.query.is_empty());
+        }
+    }
 
-        // Frame 3: pressing Enter launches the matching item while keeping input focused.
-        let mut action = None;
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 384.0))),
-                events: vec![egui::Event::Key {
-                    key: Key::Enter,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Modifiers::NONE,
-                }],
-                ..Default::default()
-            },
-            |ctx| {
-                action = palette.draw(ctx, &apps, 1.0, 1.0, 0.2, true, false, false);
-            },
-        );
-        assert!(palette.is_focused(&ctx));
-        assert!(matches!(action, Some(Action::OpenApp(3))));
+    #[test]
+    fn input_is_focused_and_accepts_text_during_unfold() {
+        let registry = Registry::default();
+        let mut palette = Palette::default();
+        let ctx = Context::default();
+        for (morph, focus, events) in [
+            (0.0, true, vec![]),
+            (0.5, false, vec![egui::Event::Text("提取正文".into())]),
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 384.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    palette.draw(ctx, &registry, &[], 1.0, morph, 0.0, true, focus, false);
+                },
+            );
+            assert!(palette.is_focused(&ctx));
+        }
+        assert_eq!(palette.query, "提取正文");
     }
 }

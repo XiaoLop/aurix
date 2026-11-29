@@ -64,8 +64,9 @@ pub fn configure(ctx: &Context) {
 }
 
 pub enum Action {
-    Search(&'static str),
     OpenApp(crate::catalog::AppId),
+    OpenIndexedApp(crate::platform::SearchTarget, String),
+    RunCommand(crate::plugins::CommandId, String),
     OpenBuiltin(crate::platform::BuiltinApp),
     Hide,
     Quit,

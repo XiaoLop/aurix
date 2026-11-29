@@ -1,18 +1,16 @@
 use super::demo::{DESKTOP, DOWNLOADS, PROJECTS, README, SOURCE, SPEC, tile};
-use super::widgets::{
-    Icon, area, draw_spectrum, edge_surface, icon, kind_badge, label, pill_button,
-};
+use super::widgets::{Icon, area, draw_spectrum, edge_surface, icon, kind_badge, label};
 use super::{
     Action, CYAN, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED, RIM_SOFT, TEXT, VIOLET,
     child_window_keys,
 };
 use crate::Edge;
-use eframe::egui::{Align2, Context, Id, Rect, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{Align2, Context, Id, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
-pub fn draw(ctx: &Context, slide: f32, time: f32, enabled: bool, alpha: bool) -> Option<Action> {
+pub fn draw(ctx: &Context, slide: f32, time: f32, alpha: bool) -> Option<Action> {
     edge_surface(ctx, Edge::Right, alpha, |ui, bounds| {
         let painter = ui.painter().clone();
-        let mut action = child_window_keys(ctx);
+        let action = child_window_keys(ctx);
 
         let card_offset = (1.0 - slide) * 16.0;
 
@@ -107,12 +105,9 @@ pub fn draw(ctx: &Context, slide: f32, time: f32, enabled: bool, alpha: bool) ->
                 Stroke::new(1.0_f32, RIM_SOFT),
                 StrokeKind::Inside,
             );
-            let resp = pill_button(ui, rect, item.name, enabled, false, 16);
-            if resp.clicked() {
-                action = Some(Action::Search(item.name));
-            }
+            let id = Id::new(("shelf-space", index));
             let hover_t =
-                ctx.animate_bool_responsive(Id::new(("shelf-space", index)), resp.hovered());
+                ctx.animate_bool_responsive(id, ui.interact(rect, id, Sense::hover()).hovered());
             if hover_t > 0.01 {
                 painter.rect_stroke(
                     rect,
@@ -180,9 +175,6 @@ pub fn draw(ctx: &Context, slide: f32, time: f32, enabled: bool, alpha: bool) ->
                 Stroke::new(1.0_f32, RIM_SOFT),
                 StrokeKind::Inside,
             );
-            if pill_button(ui, rect, item.name, enabled, false, 13).clicked() {
-                action = Some(Action::Search(item.name));
-            }
             tile(&painter, item, rect.left_center() + vec2(20.0, 0.0), 25.0);
             label(
                 &painter,

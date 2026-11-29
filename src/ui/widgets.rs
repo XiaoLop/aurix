@@ -178,6 +178,9 @@ pub(super) enum Icon {
     Code,
     Terminal,
     Computer,
+    Settings,
+    Power,
+    Restart,
     Folder,
     Document,
     Wave,
@@ -190,6 +193,17 @@ pub(super) fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color
     let line = |points: &[(f32, f32)]| {
         painter.add(egui::Shape::line(
             points.iter().map(|&(x, y)| point(x, y)).collect(),
+            stroke,
+        ));
+    };
+    let arc = |x: f32, y: f32, radius: f32, start: f32, end: f32| {
+        painter.add(egui::Shape::line(
+            (0..=24)
+                .map(|step| {
+                    let angle = (start + (end - start) * step as f32 / 24.0).to_radians();
+                    point(x + radius * angle.cos(), y + radius * angle.sin())
+                })
+                .collect(),
             stroke,
         ));
     };
@@ -224,6 +238,26 @@ pub(super) fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color
             rectangle(2.5, 4.0, 21.5, 16.5);
             line(&[(12.0, 16.5), (12.0, 20.5)]);
             line(&[(7.5, 20.5), (16.5, 20.5)]);
+        }
+        Icon::Settings => {
+            painter.circle_stroke(point(12.0, 12.0), 3.0 * unit, stroke);
+            painter.circle_stroke(point(12.0, 12.0), 7.0 * unit, stroke);
+            for index in 0..8 {
+                let angle = index as f32 * std::f32::consts::TAU / 8.0;
+                let (sin, cos) = angle.sin_cos();
+                line(&[
+                    (12.0 + 7.0 * cos, 12.0 + 7.0 * sin),
+                    (12.0 + 10.0 * cos, 12.0 + 10.0 * sin),
+                ]);
+            }
+        }
+        Icon::Power => {
+            arc(12.0, 13.0, 8.0, -54.0, 234.0);
+            line(&[(12.0, 2.0), (12.0, 12.0)]);
+        }
+        Icon::Restart => {
+            arc(12.0, 12.0, 8.0, -15.0, 315.0);
+            line(&[(17.65, 2.0), (17.65, 6.35), (13.3, 6.35)]);
         }
         Icon::Folder => line(&[
             (2.0, 20.0),
