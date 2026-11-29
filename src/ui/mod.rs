@@ -1,6 +1,5 @@
 use eframe::egui::{self, Color32, Context, FontData, FontFamily, Key, Modifiers, Stroke};
 
-mod demo;
 mod dock;
 mod palette;
 mod shelf;
@@ -8,7 +7,7 @@ mod widgets;
 
 pub use dock::Dock;
 pub use palette::Palette;
-pub use shelf::draw as shelf;
+pub use shelf::Shelf;
 
 const ISLAND_BG: Color32 = Color32::from_rgb(12, 13, 17);
 const ISLAND_SURFACE: Color32 = Color32::from_rgb(20, 22, 29);
@@ -65,6 +64,7 @@ pub fn configure(ctx: &Context) {
 
 pub enum Action {
     OpenApp(crate::catalog::AppId),
+    OpenShelfItem(crate::shelf::ShelfItemId),
     OpenIndexedApp(crate::platform::SearchTarget, String),
     RunCommand(crate::plugins::CommandId, String),
     OpenBuiltin(crate::platform::BuiltinApp),

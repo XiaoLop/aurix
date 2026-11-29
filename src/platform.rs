@@ -38,7 +38,7 @@ pub use app_drop::AppDrops;
 pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget, matching_apps};
 pub use shell::{
     BuiltinApp, LaunchError, LaunchOutcome, app_icon, builtin_icon, launch_app, launch_builtin,
-    open_path, same_path,
+    open_path, resolve_shortcut, same_path,
 };
 
 const HOTKEY_ID: i32 = 1;

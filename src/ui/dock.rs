@@ -1149,7 +1149,7 @@ fn panel_pill_button(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn reorder_shift_slots(index: usize, from: usize, to: usize) -> f32 {
+pub(super) fn reorder_shift_slots(index: usize, from: usize, to: usize) -> f32 {
     if to > from && index > from && index <= to {
         -1.0
     } else if to < from && index < from && index >= to {

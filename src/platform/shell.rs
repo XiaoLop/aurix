@@ -389,6 +389,15 @@ pub(super) fn shortcut_executable(path: &Path) -> bool {
         })
 }
 
+pub fn resolve_shortcut(path: &Path) -> Option<PathBuf> {
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
+        let _com = ComGuard::enter();
+        load_shortcut(&wide_path(path)).and_then(|link| shortcut_target(&link))
+    } else {
+        None
+    }
+}
+
 fn shortcut_icon_location(path: &[u16]) -> Option<(Vec<u16>, i32)> {
     // Read the shortcut's metadata without resolving or launching its target.
     let link = load_shortcut(path)?;

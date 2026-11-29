@@ -4,6 +4,7 @@ mod catalog;
 mod platform;
 mod plugins;
 mod search;
+mod shelf;
 mod ui;
 
 use std::{
@@ -18,7 +19,7 @@ use eframe::egui::{
 
 const PALETTE: Vec2 = vec2(580.0, 384.0);
 const DOCK: Vec2 = vec2(76.0, 424.0);
-const SHELF: Vec2 = vec2(316.0, 392.0);
+const SHELF: Vec2 = vec2(316.0, 424.0);
 const DOCK_TITLE: &str = "XL Tools Dock";
 const SHELF_TITLE: &str = "XL Tools Files";
 const SIDE_RADIUS: u8 = 24;
@@ -67,7 +68,9 @@ struct Launcher {
     plugins: plugins::Registry,
     app_index: platform::AppIndex,
     catalog: catalog::Catalog,
+    shelf_catalog: shelf::Shelf,
     dock: ui::Dock,
+    shelf: ui::Shelf,
     windows_visible: bool,
     focus_palette_frames: u8,
     quitting: bool,
@@ -87,12 +90,17 @@ impl Launcher {
         let now = Instant::now();
         let hotkey = platform::Hotkey::register(cc, events)?;
         let (catalog, error) = catalog::Catalog::load();
+        let (shelf_catalog, shelf_error) = shelf::Shelf::load();
         let plugin_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
         let (plugins, diagnostics) = plugins::Registry::load(&plugin_root);
         plugins::log_diagnostics(&diagnostics);
         let mut dock = ui::Dock::default();
         if let Some(error) = error {
             dock.set_notice("无法读取应用列表", error);
+        }
+        let mut shelf = ui::Shelf::default();
+        if let Some(error) = shelf_error {
+            shelf.set_notice("无法读取资源架数据", error);
         }
         let mut app_index = platform::AppIndex::default();
         app_index.refresh(&cc.egui_ctx);
@@ -104,7 +112,9 @@ impl Launcher {
             plugins,
             app_index,
             catalog,
+            shelf_catalog,
             dock,
+            shelf,
             windows_visible: true,
             focus_palette_frames: FOCUS_ATTEMPTS,
             quitting: false,
@@ -257,12 +267,25 @@ impl eframe::App for Launcher {
         let shelf_action = ctx.show_viewport_immediate(
             ViewportId::from_hash_of("xl-tools-shelf"),
             window(SHELF_TITLE, SHELF)
+                .with_drag_and_drop(false)
                 .with_position(shelf_position)
                 .with_visible(active)
                 .with_active(false),
             |ctx, _| {
                 let alpha = self.shelf_window.prepare();
-                ui::shelf(ctx, shelf_slide, time, alpha)
+                let drops = self.shelf_window.app_drops(ctx).unwrap_or_else(|error| {
+                    self.shelf.set_notice("无法接收桌面拖放", error);
+                    platform::AppDrops::default()
+                });
+                self.shelf.draw(
+                    ctx,
+                    &mut self.shelf_catalog,
+                    shelf_slide,
+                    time,
+                    self.motion.open,
+                    alpha,
+                    drops,
+                )
             },
         );
         let panel_action = self.dock.draw_panel(
@@ -271,7 +294,17 @@ impl eframe::App for Launcher {
             self.layout.dock + vec2(DOCK.x + 8.0, 12.0),
             self.motion.open,
         );
-        action = panel_action.or(dock_action).or(shelf_action).or(action);
+        let shelf_panel_action = self.shelf.draw_panel(
+            ctx,
+            &mut self.shelf_catalog,
+            shelf_position,
+            self.motion.open,
+        );
+        action = panel_action
+            .or(shelf_panel_action)
+            .or(dock_action)
+            .or(shelf_action)
+            .or(action);
         match action {
             Some(ui::Action::RunCommand(id, query)) => {
                 self.palette.run_command(&self.plugins, id, query, ctx);
@@ -286,6 +319,12 @@ impl eframe::App for Launcher {
             }
             Some(ui::Action::OpenApp(id)) => {
                 if self.dock.launch(&self.catalog, id) {
+                    self.change_visibility(false, Instant::now());
+                }
+                ctx.request_repaint();
+            }
+            Some(ui::Action::OpenShelfItem(id)) => {
+                if self.shelf.launch(&self.shelf_catalog, id) {
                     self.change_visibility(false, Instant::now());
                 }
                 ctx.request_repaint();
