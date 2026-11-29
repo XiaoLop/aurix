@@ -31,8 +31,7 @@ xl-tools/
 ├── python/                     Python 桥接运行包和消息协议
 ├── packaging/windows.iss       Windows 安装程序配置
 ├── scripts/package_windows.py   Windows 发布构建与随附 Python 的准备
-├── docs/                       当前实现和使用说明
-└── plans/                      各模块的设计计划
+└── docs/                       当前实现和使用说明
 ```
 
 窗口事件由 `src/main.rs` 分发。中央面板将 Windows 应用索引、系统入口和符合匹配规则的插件命令汇入候选列表。选中的应用或系统入口交由 Windows 启动，选中的插件命令通过 Python 子进程执行。左侧应用栏和右侧资源架在各自的窗口中管理并打开固定项。

@@ -48,6 +48,3 @@ make package
 - [窗口与操作](docs/windows.md)
 - [目录结构与运行数据](docs/project-structure.md)
 - [本地命令插件](docs/plugins.md)
-- [命令面板计划](plans/02-command-palette.md)
-- [资源架计划](plans/03-resource-shelf.md)
-- [命令插件设计计划](plans/04-command-plugins.md)
