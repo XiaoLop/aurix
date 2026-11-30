@@ -35,6 +35,8 @@ make dev
 
 在 Codex 中选择 `xl-tools` 本地环境创建工作树时，设置脚本会自动执行 `make sync-plugins`。也可以在任何已有的检出目录中运行这个命令，同步新增或更新的插件依赖。
 
+Codex 创建本地托管工作树时，会按根目录的 `.worktreeinclude` 将项目已有的 `.env` 复制到新工作树。直接运行 `git worktree add` 时需自行复制。
+
 在命令面板输入 `1+2`，命令列表直接显示 `3`，点击或按回车可复制结果。将一个 PDF 拖入命令面板可选择「提取 PDF 文本」。粘贴一张图片可选择「查看图片尺寸」。也可以用 `XL_TOOLS_PYTHON` 指定已安装相关依赖的 Python 解释器绝对路径。
 
 ## 构建 Windows 安装包
