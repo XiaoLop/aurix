@@ -17,6 +17,7 @@ WizardStyle=modern
 
 [Files]
 Source: "{#PayloadDir}\xl-tools.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\.env"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#PayloadDir}\python\*"; DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs
 Source: "{#PayloadDir}\plugins\*"; DestDir: "{app}\plugins"; Flags: ignoreversion recursesubdirs
 

@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "translation",
+  "runtime": "python",
+  "entry": "main.py",
+  "commands": [
+    {
+      "id": "translate-to-zh",
+      "title": "翻译成中文",
+      "description": "使用火山引擎将当前输入翻译成中文",
+      "match": {
+        "attachments": { "max": 0 },
+        "query": { "mode": "language", "language": "en" }
+      }
+    },
+    {
+      "id": "translate-to-en",
+      "title": "翻译成英文",
+      "description": "使用火山引擎将当前输入翻译成英文",
+      "match": {
+        "attachments": { "max": 0 },
+        "query": { "mode": "language", "language": "zh" }
+      }
+    }
+  ]
+}

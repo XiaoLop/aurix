@@ -1,6 +1,7 @@
 mod app_icons;
 mod commands;
 mod responsive;
+mod translation;
 
 use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, pill_button};
 use super::{
@@ -23,6 +24,7 @@ use crate::{
 use app_icons::AppIcons;
 use commands::Commands;
 use responsive::ResponsiveCommands;
+use translation::Translation;
 
 const PILL_WIDTH: f32 = 228.0;
 const PILL_HEIGHT: f32 = 44.0;
@@ -120,6 +122,7 @@ pub struct Palette {
     viewport_height: f32,
     commands: Commands,
     responsive: ResponsiveCommands,
+    translation: Translation,
     app_icons: AppIcons,
 }
 
@@ -148,6 +151,9 @@ impl Palette {
                 .map_err(|error| format!("无法读取拖入的文件路径：{error}"));
             changed |= self.commands.attach(ctx, attachment);
         }
+        if changed {
+            self.translation.close();
+        }
         changed
     }
 
@@ -158,7 +164,14 @@ impl Palette {
         query: String,
         ctx: &Context,
     ) {
-        self.commands.start(registry, id, query, ctx);
+        if id.is_translation() {
+            self.query = query.clone();
+            self.translation.open(query);
+            ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
+            ctx.request_repaint();
+        } else {
+            self.commands.start(registry, id, query, ctx);
+        }
     }
 
     pub fn show_app_launch_error(&mut self, name: &str, error: &LaunchError) {
@@ -216,8 +229,9 @@ impl Palette {
         self.commands.poll();
         self.app_icons.poll(ctx);
         let ime_blocks_navigation = self.ime_blocks_navigation(ctx, enabled);
+        let translating = self.translation.is_open();
         self.responsive.update(
-            (enabled && !self.composing).then_some(self.query.as_str()),
+            (enabled && !self.composing && !translating).then_some(self.query.as_str()),
             &self.commands,
             registry,
             ctx,
@@ -229,7 +243,11 @@ impl Palette {
                 ui.set_opacity(opacity);
                 let bounds = ui.max_rect();
 
-                let results = self.results(registry, apps);
+                let results = if translating {
+                    Vec::new()
+                } else {
+                    self.results(registry, apps)
+                };
                 let show_list = !results.is_empty();
                 self.selected = self
                     .selected_key
@@ -238,7 +256,11 @@ impl Palette {
                     .unwrap_or(0);
                 self.selected_key = results.get(self.selected).map(Candidate::key);
                 let attachment_height = self.commands.attachment_height();
-                let task_height = self.commands.task_height();
+                let task_height = if translating {
+                    translation::HEIGHT
+                } else {
+                    self.commands.task_height()
+                };
                 let base_height = Self::target_height(results.len());
 
                 let anim_time = if reduce_motion { 0.0 } else { 0.16 };
@@ -289,6 +311,10 @@ impl Palette {
                 } else {
                     (0, 0, false)
                 };
+                let copy_enter = enabled
+                    && self.translation.is_ready()
+                    && !ime_blocks_navigation
+                    && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
 
                 // Header bar (always visible inside the morphing pill).
                 let header_painter = painter.with_clip_rect(island.shrink(1.0));
@@ -429,6 +455,15 @@ impl Palette {
                                     if rm {
                                         chip_rm = Some(chip.index);
                                     }
+                                } else if translating {
+                                    label(
+                                        &bp,
+                                        search.left_center() + vec2(12.0, 0.0),
+                                        Align2::LEFT_CENTER,
+                                        "原文",
+                                        12.0,
+                                        MUTED,
+                                    );
                                 } else {
                                     icon(
                                         &bp,
@@ -450,11 +485,15 @@ impl Palette {
 
                             let input_min_x = if has_attachments {
                                 (search.left() + 8.0 + chips_w + 6.0).min(search.right() - input_right_inset - 30.0)
+                            } else if translating {
+                                search.left() + 48.0
                             } else {
                                 search.left() + 40.0
                             };
 
-                            let hint_text = if has_attachments {
+                            let hint_text = if translating {
+                                egui::RichText::new("输入原文…").color(DIM)
+                            } else if has_attachments {
                                 egui::RichText::new("搜索").color(DIM)
                             } else {
                                 egui::RichText::new("搜索应用或输入命令…").color(DIM)
@@ -480,7 +519,16 @@ impl Palette {
                             if focus && enabled {
                                 input.request_focus();
                             }
-                            inputs_changed |= input.changed();
+                            if input.changed() {
+                                inputs_changed = true;
+                                if matches!(
+                                    results.get(self.selected),
+                                    Some(Candidate::Command(command) | Candidate::Responsive(command, _))
+                                        if command.is_fallback
+                                ) {
+                                    self.selected_key = None;
+                                }
+                            }
                             if inputs_changed {
                                 ctx.request_repaint();
                             }
@@ -521,6 +569,26 @@ impl Palette {
                                     ctx.request_repaint();
                                     body_ui.memory_mut(|memory| memory.request_focus(input_id));
                                 }
+                            }
+
+                            if translating
+                                && enabled
+                                && !self.composing
+                                && self.query.trim().is_empty()
+                            {
+                                self.translation.close();
+                                self.query.clear();
+                                ctx.request_repaint();
+                            }
+                            // The editor must process this frame's input before a pending request can start.
+                            let committed = enabled && translating && !ime_blocks_navigation;
+                            self.translation.update(
+                                committed.then_some(self.query.as_str()),
+                                registry,
+                                ctx,
+                            );
+                            if translating && ime_blocks_navigation && !self.composing {
+                                ctx.request_repaint();
                             }
 
                             if visible_body && show_list && list_alpha > 0.02 {
@@ -700,10 +768,29 @@ impl Palette {
                                     ),
                                     vec2((island.width() - 32.0).max(80.0), task_height),
                                 );
-                                body_ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-                                    ui.set_clip_rect(rect.intersect(body_rect));
-                                    self.commands.draw_task(ui);
-                                });
+                                let copy = body_ui
+                                    .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                                        ui.set_clip_rect(rect.intersect(body_rect));
+                                        if translating {
+                                            self.translation.draw(
+                                                ui,
+                                                &self.query,
+                                                committed && !inputs_changed,
+                                                copy_enter,
+                                            )
+                                        } else {
+                                            self.commands.draw_task(ui);
+                                            None
+                                        }
+                                    })
+                                    .inner;
+                                if let Some(text) = copy {
+                                    self.translation.close();
+                                    self.query.clear();
+                                    ctx.memory_mut(|memory| memory.request_focus(input_id));
+                                    ctx.request_repaint();
+                                    action = Some(Action::CopyCommandResult(text));
+                                }
                             }
                             hide_now
                         })
@@ -718,7 +805,9 @@ impl Palette {
             action,
             Some(Action::OpenIndexedApp(..) | Action::RunCommand(..))
         ) {
-            self.query.clear();
+            if !matches!(&action, Some(Action::RunCommand(id, _)) if id.is_translation()) {
+                self.query.clear();
+            }
             self.selected = 0;
             self.selected_key = None;
             ctx.request_repaint();
@@ -734,17 +823,26 @@ impl Palette {
         } else {
             Vec::new()
         };
-        commands
-            .into_iter()
-            .filter_map(|command| match command.trigger {
-                Trigger::Invoke => Some(Candidate::Command(command)),
+        let mut results = Vec::new();
+        let mut fallback = Vec::new();
+        for command in commands {
+            let candidates = if command.is_fallback {
+                &mut fallback
+            } else {
+                &mut results
+            };
+            match command.trigger {
+                Trigger::Invoke => candidates.push(Candidate::Command(command)),
                 Trigger::Responsive => {
-                    let result = self.responsive.result(&command.id)?.clone();
-                    Some(Candidate::Responsive(command, result))
+                    if let Some(result) = self.responsive.result(&command.id) {
+                        candidates.push(Candidate::Responsive(command, result.clone()));
+                    }
                 }
-            })
-            .chain(apps.into_iter().map(Candidate::App))
-            .collect()
+            }
+        }
+        results.extend(apps.into_iter().map(Candidate::App));
+        results.extend(fallback);
+        results
     }
 }
 
@@ -907,7 +1005,7 @@ mod tests {
         registry
     }
 
-    fn frame(
+    pub(super) fn frame(
         ctx: &Context,
         palette: &mut Palette,
         registry: &Registry,
@@ -937,7 +1035,7 @@ mod tests {
         action
     }
 
-    fn key(key: Key) -> egui::Event {
+    pub(super) fn key(key: Key) -> egui::Event {
         egui::Event::Key {
             key,
             physical_key: None,
@@ -959,7 +1057,7 @@ mod tests {
         let registry = registry();
         let ctx = Context::default();
         let mut palette = Palette::default();
-        for query in ["", "   ", "Notepad", "Projects", "README.md", "spec.pdf"] {
+        for query in ["", "   ", "123", "！?", "1+2"] {
             palette.query = query.into();
             assert!(palette.results(&registry, &[]).is_empty(), "{query}");
             assert!(
@@ -977,6 +1075,57 @@ mod tests {
             );
             let expected = COMPACT_HEIGHT + 20.0;
             assert_eq!(palette.viewport_height(), expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn translation_uses_the_original_query_only_when_invoked() {
+        let registry = registry();
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+
+        for (query, title) in [
+            ("See YOU tomorrow!", "翻译成中文"),
+            ("明天见！", "翻译成英文"),
+            ("明天见，Alex！", "翻译成英文"),
+        ] {
+            assert!(
+                frame(
+                    &ctx,
+                    &mut palette,
+                    &registry,
+                    egui::RawInput {
+                        events: vec![egui::Event::Text(query.into())],
+                        ..Default::default()
+                    },
+                )
+                .is_none()
+            );
+            assert_eq!(palette.commands.task_height(), 0.0);
+            let results = palette.results(&registry, &[]);
+            assert!(matches!(
+                results.as_slice(),
+                [Candidate::Command(command)] if command.title == title
+            ));
+            let action = frame(
+                &ctx,
+                &mut palette,
+                &registry,
+                egui::RawInput {
+                    events: vec![key(Key::Enter)],
+                    ..Default::default()
+                },
+            );
+            let Some(Action::RunCommand(id, original)) = action else {
+                panic!("expected translation");
+            };
+            assert_eq!(original, query);
+            assert_eq!(palette.query, query);
+            palette.run_command(&registry, id, original, &ctx);
+            assert!(palette.translation.is_open());
+            palette.translation.close();
+            palette.query.clear();
         }
     }
 
@@ -1090,7 +1239,7 @@ mod tests {
                 .iter()
                 .map(|result| result.row().0)
                 .collect::<Vec<_>>(),
-            ["Code", "Code Editor", "Visual Studio Code"]
+            ["Code", "Code Editor", "Visual Studio Code", "翻译成中文"]
         );
         let action = app_frame(
             &ctx,

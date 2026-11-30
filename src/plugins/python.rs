@@ -234,6 +234,8 @@ fn execute(
             "--entry",
         ])
         .arg(execution.entry)
+        .arg("--env-file")
+        .arg(execution.working_dir.join(".env"))
         .current_dir(execution.working_dir)
         .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
         .stdin(Stdio::piped())

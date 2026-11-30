@@ -57,11 +57,18 @@ pub struct CommandId {
     command: String,
 }
 
+impl CommandId {
+    pub(crate) fn is_translation(&self) -> bool {
+        self.plugin == "translation"
+    }
+}
+
 pub struct Command<'a> {
     pub id: CommandId,
     pub title: &'a str,
     pub description: &'a str,
     pub trigger: Trigger,
+    pub is_fallback: bool,
 }
 
 #[derive(Default)]
@@ -139,6 +146,34 @@ enum QueryRule {
     Exact { values: Vec<String> },
     Prefix { values: Vec<String> },
     Characters { allowed: String },
+    Language { language: QueryLanguage },
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum QueryLanguage {
+    Zh,
+    En,
+}
+
+impl QueryLanguage {
+    fn detect(query: &str) -> Option<Self> {
+        let mut has_latin = false;
+        for ch in query.chars() {
+            if matches!(
+                ch,
+                '\u{3400}'..='\u{4DBF}'
+                    | '\u{4E00}'..='\u{9FFF}'
+                    | '\u{F900}'..='\u{FAFF}'
+                    | '\u{20000}'..='\u{2FA1F}'
+                    | '\u{30000}'..='\u{323AF}'
+            ) {
+                return Some(Self::Zh);
+            }
+            has_latin |= ch.is_ascii_alphabetic() || matches!(ch, 'Ａ'..='Ｚ' | 'ａ'..='ｚ');
+        }
+        has_latin.then_some(Self::En)
+    }
 }
 
 impl Registry {
@@ -197,6 +232,7 @@ impl Registry {
                             title: &command.title,
                             description: &command.description,
                             trigger: command.trigger,
+                            is_fallback: matches!(command.rules.query, QueryRule::Language { .. }),
                         })
                 })
             })
@@ -309,7 +345,7 @@ impl Rules {
                     !values.is_empty() && values.iter().all(|value| !value.trim().is_empty())
                 }
                 QueryRule::Characters { allowed } => !allowed.trim().is_empty(),
-                QueryRule::Any | QueryRule::Empty => true,
+                QueryRule::Any | QueryRule::Empty | QueryRule::Language { .. } => true,
             }
     }
 
@@ -337,6 +373,7 @@ impl Rules {
                     || values.iter().any(|value| matches_pinyin(value, query, true)),
                 QueryRule::Characters { allowed } => !query.is_empty()
                     && query.chars().all(|ch| ch.is_whitespace() || allowed.contains(ch)),
+                QueryRule::Language { language } => QueryLanguage::detect(query).as_ref() == Some(language),
             }
     }
 }

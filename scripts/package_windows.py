@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON_VERSION = "3.14.10"
 PYTHON_TAG = "314"
 PYTHON_SHA256 = "90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159"
-BUNDLED_PLUGINS = ("calculator", "image-tools", "pdf-tools")
+BUNDLED_PLUGINS = ("calculator", "image-tools", "pdf-tools", "translation")
 
 
 def installer_compiler():
@@ -153,6 +153,9 @@ def main():
         stage_runtime(stage, args.uv)
         payload = stage / "payload"
         shutil.copyfile(executable, payload / "xl-tools.exe")
+        env_file = ROOT / ".env"
+        if env_file.is_file():
+            shutil.copyfile(env_file, payload / env_file.name)
         subprocess.run(
             [
                 compiler, f"/DAppVersion={version}", f"/DPayloadDir={payload}",

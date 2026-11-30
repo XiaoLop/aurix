@@ -47,6 +47,8 @@ make package
 
 安装包输出到 `target/package/XL-Tools-<版本>-x64-Setup.exe`，版本号取自 `Cargo.toml`。打包默认使用 `PATH` 中的 uv，可用 `make package UV="C:/path/to/uv.exe"` 指定其位置。若 Inno Setup 装在自定义目录，可将环境变量 `ISCC` 设为 `ISCC.exe` 的完整路径。
 
+项目根目录有 `.env` 时，打包会将其原样放入安装包。包含真实密钥的安装包仅供自用。参阅[插件环境变量](docs/plugins.md#插件环境变量)。
+
 ## 项目文档
 
 - [窗口与操作](docs/windows.md)
