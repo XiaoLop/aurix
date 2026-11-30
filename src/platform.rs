@@ -15,13 +15,14 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::{GetDpiForSystem, GetDpiForWindow},
         Input::KeyboardAndMouse::{
-            GetKeyState, MOD_ALT, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_CONTROL,
-            VK_MENU, VK_SHIFT,
+            GetKeyState, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey,
+            VK_CONTROL, VK_MENU, VK_SHIFT,
         },
         WindowsAndMessaging::{
             FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
             MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW, SPI_GETCLIENTAREAANIMATION,
-            SPI_GETWORKAREA, SystemParametersInfoW, WM_HOTKEY, WM_KEYDOWN, WM_PAINT,
+            SPI_GETWORKAREA, SW_HIDE, ShowWindow, SystemParametersInfoW, WM_HOTKEY, WM_KEYDOWN,
+            WM_PAINT,
         },
     },
 };
@@ -31,6 +32,7 @@ use crate::plugins::Attachment;
 
 mod app_drop;
 mod app_index;
+mod capture;
 mod layered_window;
 mod shell;
 mod system_usage;
@@ -39,6 +41,7 @@ mod windows_entries;
 use app_drop::AppDropTarget;
 pub use app_drop::AppDrops;
 pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget, matching_apps};
+pub(super) use capture::{Capture, PinnedCapture, copy_image};
 pub(super) use layered_window::LayeredWindow;
 pub use shell::{
     BuiltinApp, LaunchError, LaunchOutcome, app_icon, builtin_icon, launch_app, launch_builtin,
@@ -49,12 +52,14 @@ pub use tray::TrayAction;
 use tray::{TRAY_COMMAND, Tray};
 
 const HOTKEY_ID: i32 = 1;
+const CAPTURE_HOTKEY_ID: i32 = 2;
 // This Windows 11 attribute is newer than the SDK bindings in use.
 const DWMWA_REDIRECTIONBITMAP_ALPHA: u32 = 39;
 
 #[derive(Default)]
 pub struct HotkeyEvents {
     toggle: Cell<bool>,
+    capture: Cell<bool>,
     tray_action: Cell<Option<TrayAction>>,
     clipboard: RefCell<Vec<Result<Attachment, String>>>,
     target: RefCell<Option<(HWND, egui::Context)>>,
@@ -71,6 +76,9 @@ impl HotkeyEvents {
                 match message.message {
                     WM_HOTKEY if message.wParam == HOTKEY_ID as usize => {
                         self.toggle.set(!self.toggle.get());
+                    }
+                    WM_HOTKEY if message.wParam == CAPTURE_HOTKEY_ID as usize => {
+                        self.capture.set(true);
                     }
                     TRAY_COMMAND => self
                         .tray_action
@@ -177,6 +185,15 @@ impl Hotkey {
                 io::Error::last_os_error()
             )));
         }
+        // The command remains available from the palette if this shortcut is already taken.
+        unsafe {
+            RegisterHotKey(
+                window,
+                CAPTURE_HOTKEY_ID,
+                MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+                u32::from(b'X'),
+            );
+        }
         events.target.replace(Some((window, cc.egui_ctx.clone())));
         let tray = Tray::new(window)
             .inspect_err(|error| eprintln!("Could not initialize the XL Tools tray: {error}"))
@@ -190,6 +207,46 @@ impl Hotkey {
 
     pub fn take_toggle(&self) -> bool {
         self.events.toggle.replace(false)
+    }
+
+    pub fn take_capture(&self) -> bool {
+        self.events.capture.replace(false)
+    }
+
+    pub(super) fn pin_capture(
+        &self,
+        ctx: &egui::Context,
+        selection: &capture::Selection,
+    ) -> io::Result<PinnedCapture> {
+        PinnedCapture::open(self.window, ctx, selection)
+    }
+
+    pub(super) fn keep_windows_above_pins(
+        &self,
+        dock: &SideWindow,
+        shelf: &SideWindow,
+        pins: &[PinnedCapture],
+    ) {
+        let windows = [self.window, dock.window, shelf.window];
+        for pin in pins {
+            pin.keep_below(windows);
+        }
+    }
+
+    pub(super) fn start_capture(
+        &self,
+        ctx: &egui::Context,
+        dock: &SideWindow,
+        shelf: &SideWindow,
+        pin: bool,
+    ) -> io::Result<Capture> {
+        // The egui visibility commands are applied after the update callback.
+        for window in [self.window, dock.window, shelf.window] {
+            if !window.is_null() {
+                unsafe { ShowWindow(window, SW_HIDE) };
+            }
+        }
+        Capture::start(self.window, ctx.clone(), pin)
     }
 
     pub fn take_tray_action(&self) -> Option<TrayAction> {
@@ -219,7 +276,10 @@ fn enable_redirection_alpha(window: HWND) -> bool {
 
 impl Drop for Hotkey {
     fn drop(&mut self) {
-        unsafe { UnregisterHotKey(self.window, HOTKEY_ID) };
+        unsafe {
+            UnregisterHotKey(self.window, HOTKEY_ID);
+            UnregisterHotKey(self.window, CAPTURE_HOTKEY_ID);
+        }
         self.events.target.replace(None);
     }
 }

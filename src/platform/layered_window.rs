@@ -110,7 +110,7 @@ unsafe extern "system" fn preserve_layered_style(
     unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
-struct Bitmap {
+pub(super) struct Bitmap {
     dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
@@ -124,7 +124,7 @@ struct Bitmap {
 unsafe impl Send for Bitmap {}
 
 impl Bitmap {
-    fn new(width: u32, height: u32) -> io::Result<Self> {
+    pub(super) fn new(width: u32, height: u32) -> io::Result<Self> {
         let byte_len = i32::try_from(width)
             .ok()
             .zip(i32::try_from(height).ok())
@@ -175,6 +175,18 @@ impl Bitmap {
                 byte_len,
             })
         }
+    }
+
+    pub(super) fn dc(&self) -> HDC {
+        self.dc
+    }
+
+    pub(super) fn pixels(&self) -> &[u8] {
+        unsafe { slice::from_raw_parts(self.pixels, self.byte_len) }
+    }
+
+    pub(super) fn pixels_mut(&mut self) -> &mut [u8] {
+        unsafe { slice::from_raw_parts_mut(self.pixels, self.byte_len) }
     }
 
     fn read(&mut self, gl: &glow::Context) {

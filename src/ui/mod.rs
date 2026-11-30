@@ -1,10 +1,12 @@
 use eframe::egui::{self, Color32, Context, FontData, FontFamily, Key, Modifiers, Stroke};
 
+mod capture;
 mod dock;
 mod palette;
 mod shelf;
 mod widgets;
 
+pub use capture::CaptureMode;
 pub use dock::Dock;
 pub use palette::Palette;
 pub use shelf::Shelf;
@@ -68,6 +70,7 @@ pub enum Action {
     OpenIndexedApp(crate::platform::SearchTarget, String),
     RunCommand(crate::plugins::CommandId, String),
     CopyCommandResult(String),
+    Capture(CaptureMode),
     OpenBuiltin(crate::platform::BuiltinApp),
     Hide,
     Quit,

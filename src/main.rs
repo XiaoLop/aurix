@@ -82,6 +82,9 @@ struct Launcher {
     palette_window: platform::LayeredWindow,
     dock_window: platform::SideWindow,
     shelf_window: platform::SideWindow,
+    pending_capture: Option<ui::CaptureMode>,
+    capture: Option<platform::Capture>,
+    pinned_captures: Vec<platform::PinnedCapture>,
     started_at: Instant,
 }
 
@@ -128,6 +131,9 @@ impl Launcher {
             palette_window,
             dock_window: platform::SideWindow::new(DOCK_TITLE),
             shelf_window: platform::SideWindow::new(SHELF_TITLE),
+            pending_capture: None,
+            capture: None,
+            pinned_captures: Vec::new(),
             started_at: now,
         })
     }
@@ -150,6 +156,32 @@ impl Launcher {
             self.motion.reduce_motion = platform::reduce_motion();
         }
     }
+
+    fn request_capture(&mut self, mode: ui::CaptureMode, now: Instant, ctx: &Context) {
+        if self.capture.is_none() {
+            self.pending_capture = Some(mode);
+            self.change_visibility(false, now);
+            ctx.request_repaint();
+        }
+    }
+
+    fn finish_capture(&mut self, ctx: &Context) {
+        let Some(result) = self.capture.as_ref().and_then(platform::Capture::result) else {
+            return;
+        };
+        self.capture = None;
+        if let Some(selection) = result {
+            if let Err(error) = platform::copy_image(&selection.image) {
+                platform::show_error(&format!("无法复制截图：{error}"));
+            }
+            if selection.pin {
+                match self.hotkey.pin_capture(ctx, &selection) {
+                    Ok(pin) => self.pinned_captures.push(pin),
+                    Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
+                }
+            }
+        }
+    }
 }
 
 impl eframe::App for Launcher {
@@ -163,18 +195,27 @@ impl eframe::App for Launcher {
             self.quit(ctx);
             return;
         }
-        if self.hotkey.take_toggle() {
+        self.pinned_captures
+            .retain(platform::PinnedCapture::is_open);
+        self.finish_capture(ctx);
+        if self.hotkey.take_toggle() && self.capture.is_none() && self.pending_capture.is_none() {
             if !self.motion.open {
                 self.app_index.refresh(ctx);
             }
             self.change_visibility(!self.motion.open, now);
         }
-        if matches!(tray_action, Some(platform::TrayAction::Open)) {
+        if matches!(tray_action, Some(platform::TrayAction::Open))
+            && self.capture.is_none()
+            && self.pending_capture.is_none()
+        {
             if !self.motion.open {
                 self.app_index.refresh(ctx);
                 self.change_visibility(true, now);
             }
             self.focus_palette_frames = FOCUS_ATTEMPTS;
+        }
+        if self.hotkey.take_capture() {
+            self.request_capture(ui::CaptureMode::Copy, now, ctx);
         }
         if ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(WindowCommand::CancelClose);
@@ -195,6 +236,10 @@ impl eframe::App for Launcher {
         if self.windows_visible != active {
             ctx.send_viewport_cmd(WindowCommand::Visible(active));
             self.windows_visible = active;
+            if active && !self.pinned_captures.is_empty() {
+                // Process the launcher z-order again after the viewport becomes visible.
+                ctx.request_repaint();
+            }
         }
         if self.motion.progress != f32::from(self.motion.open) {
             ctx.request_repaint();
@@ -338,6 +383,7 @@ impl eframe::App for Launcher {
                 self.palette.run_command(&self.plugins, id, query, ctx);
             }
             Some(ui::Action::CopyCommandResult(text)) => ctx.copy_text(text),
+            Some(ui::Action::Capture(mode)) => self.request_capture(mode, now, ctx),
             Some(ui::Action::OpenIndexedApp(target, name)) => {
                 match target.launch() {
                     Ok(true) => self.change_visibility(false, now),
@@ -370,6 +416,24 @@ impl eframe::App for Launcher {
             }
             Some(ui::Action::Quit) => self.quit(ctx),
             None => {}
+        }
+        if active {
+            self.hotkey.keep_windows_above_pins(
+                &self.dock_window,
+                &self.shelf_window,
+                &self.pinned_captures,
+            );
+        }
+        if !active && let Some(mode) = self.pending_capture.take() {
+            match self.hotkey.start_capture(
+                ctx,
+                &self.dock_window,
+                &self.shelf_window,
+                mode == ui::CaptureMode::Pin,
+            ) {
+                Ok(capture) => self.capture = Some(capture),
+                Err(error) => platform::show_error(&format!("无法启动截图：{error}")),
+            }
         }
     }
 

@@ -5,8 +5,8 @@ mod translation;
 
 use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, pill_button};
 use super::{
-    Action, CORAL, CYAN, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED, RIM, RIM_SOFT,
-    TEXT, VIOLET,
+    Action, CORAL, CYAN, CaptureMode, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED,
+    RIM, RIM_SOFT, TEXT, VIOLET,
 };
 use eframe::egui::{
     self, Align2, Color32, Context, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke,
@@ -41,12 +41,14 @@ const SEARCH_INPUT_ID: &str = "palette-search";
 enum ResultKey {
     App(SearchTarget, String),
     Command(CommandId),
+    Capture(CaptureMode),
 }
 
 enum Candidate<'a> {
     App(&'a IndexedApp),
     Command(Command<'a>),
     Responsive(Command<'a>, Result<String, String>),
+    Capture(CaptureMode),
 }
 
 impl Candidate<'_> {
@@ -56,6 +58,7 @@ impl Candidate<'_> {
             Self::Command(command) | Self::Responsive(command, _) => {
                 ResultKey::Command(command.id.clone())
             }
+            Self::Capture(mode) => ResultKey::Capture(*mode),
         }
     }
 
@@ -67,6 +70,7 @@ impl Candidate<'_> {
             (Self::Command(command) | Self::Responsive(command, _), ResultKey::Command(id)) => {
                 &command.id == id
             }
+            (Self::Capture(mode), ResultKey::Capture(key)) => mode == key,
             _ => false,
         }
     }
@@ -79,6 +83,7 @@ impl Candidate<'_> {
             }
             Self::Responsive(_, Ok(text)) => Some(Action::CopyCommandResult(text.clone())),
             Self::Responsive(_, Err(_)) => None,
+            Self::Capture(mode) => Some(Action::Capture(*mode)),
         }
     }
 
@@ -109,6 +114,13 @@ impl Candidate<'_> {
             Self::Responsive(command, Err(error)) => {
                 (error, error, Icon::Terminal, command.title, CORAL)
             }
+            Self::Capture(mode) => (
+                mode.title(),
+                mode.description(),
+                Icon::Computer,
+                "命令",
+                CYAN,
+            ),
         }
     }
 }
@@ -803,7 +815,7 @@ impl Palette {
         self.app_icons.load_requested(ctx);
         if matches!(
             action,
-            Some(Action::OpenIndexedApp(..) | Action::RunCommand(..))
+            Some(Action::OpenIndexedApp(..) | Action::RunCommand(..) | Action::Capture(..))
         ) {
             if !matches!(&action, Some(Action::RunCommand(id, _)) if id.is_translation()) {
                 self.query.clear();
@@ -824,6 +836,11 @@ impl Palette {
             Vec::new()
         };
         let mut results = Vec::new();
+        if attachments.is_empty() {
+            results.extend(
+                CaptureMode::matching(&self.query).map(Candidate::Capture),
+            );
+        }
         let mut fallback = Vec::new();
         for command in commands {
             let candidates = if command.is_fallback {
@@ -1049,6 +1066,26 @@ mod tests {
         egui::DroppedFile {
             path: Some(std::path::PathBuf::from(r"D:\资料 备份\报告.PdF")),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn capture_commands_match_pinyin_and_dispatch_the_selected_mode() {
+        let registry = registry();
+        let mut palette = Palette::default();
+        for query in ["jt", "JIETU", "jie", "jie tu"] {
+            palette.query = query.into();
+            assert!(matches!(
+                palette.results(&registry, &[])[0].action(query),
+                Some(Action::Capture(CaptureMode::Copy)),
+            ), "{query}");
+        }
+        for query in ["jtxf", "jietu xuanfu", "tietu"] {
+            palette.query = query.into();
+            assert!(matches!(
+                palette.results(&registry, &[])[0].action(query),
+                Some(Action::Capture(CaptureMode::Pin)),
+            ), "{query}");
         }
     }
 
