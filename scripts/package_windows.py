@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON_VERSION = "3.14.10"
 PYTHON_TAG = "314"
 PYTHON_SHA256 = "90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159"
-BUNDLED_PLUGINS = ("image-tools", "pdf-tools")
+BUNDLED_PLUGINS = ("calculator", "image-tools", "pdf-tools")
 
 
 def installer_compiler():

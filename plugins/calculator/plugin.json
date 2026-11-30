@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "calculator",
+  "runtime": "python",
+  "entry": "main.py",
+  "commands": [
+    {
+      "id": "calculate",
+      "title": "计算器",
+      "description": "输入公式即可计算，选中结果可复制",
+      "trigger": "responsive",
+      "match": {
+        "attachments": { "max": 0 },
+        "query": {
+          "mode": "characters",
+          "allowed": "0123456789.()+-*/%^=eE×÷−０１２３４５６７８９．（）＋－＊／％＾＝Ｅｅ"
+        }
+      }
+    }
+  ]
+}

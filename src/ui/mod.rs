@@ -67,6 +67,7 @@ pub enum Action {
     OpenShelfItem(crate::shelf::ShelfItemId),
     OpenIndexedApp(crate::platform::SearchTarget, String),
     RunCommand(crate::plugins::CommandId, String),
+    CopyCommandResult(String),
     OpenBuiltin(crate::platform::BuiltinApp),
     Hide,
     Quit,

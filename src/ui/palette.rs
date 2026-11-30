@@ -1,5 +1,6 @@
 mod app_icons;
 mod commands;
+mod responsive;
 
 use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, pill_button};
 use super::{
@@ -16,11 +17,12 @@ use std::path::PathBuf;
 
 use crate::{
     platform::{IndexedApp, LaunchError, PowerAction, SearchTarget, matching_apps},
-    plugins::{Attachment, Command, CommandId, Registry},
+    plugins::{Attachment, Command, CommandId, Registry, Trigger},
 };
 
 use app_icons::AppIcons;
 use commands::Commands;
+use responsive::ResponsiveCommands;
 
 const PILL_WIDTH: f32 = 228.0;
 const PILL_HEIGHT: f32 = 44.0;
@@ -42,13 +44,16 @@ enum ResultKey {
 enum Candidate<'a> {
     App(&'a IndexedApp),
     Command(Command<'a>),
+    Responsive(Command<'a>, Result<String, String>),
 }
 
 impl Candidate<'_> {
     fn key(&self) -> ResultKey {
         match self {
             Self::App(app) => ResultKey::App(app.target.clone(), app.name.clone()),
-            Self::Command(command) => ResultKey::Command(command.id.clone()),
+            Self::Command(command) | Self::Responsive(command, _) => {
+                ResultKey::Command(command.id.clone())
+            }
         }
     }
 
@@ -57,15 +62,21 @@ impl Candidate<'_> {
             (Self::App(app), ResultKey::App(target, name)) => {
                 &app.target == target && &app.name == name
             }
-            (Self::Command(command), ResultKey::Command(id)) => &command.id == id,
+            (Self::Command(command) | Self::Responsive(command, _), ResultKey::Command(id)) => {
+                &command.id == id
+            }
             _ => false,
         }
     }
 
-    fn action(&self, query: &str) -> Action {
-        match self.key() {
-            ResultKey::App(target, name) => Action::OpenIndexedApp(target, name),
-            ResultKey::Command(id) => Action::RunCommand(id, query.to_owned()),
+    fn action(&self, query: &str) -> Option<Action> {
+        match self {
+            Self::App(app) => Some(Action::OpenIndexedApp(app.target.clone(), app.name.clone())),
+            Self::Command(command) => {
+                Some(Action::RunCommand(command.id.clone(), query.to_owned()))
+            }
+            Self::Responsive(_, Ok(text)) => Some(Action::CopyCommandResult(text.clone())),
+            Self::Responsive(_, Err(_)) => None,
         }
     }
 
@@ -90,6 +101,12 @@ impl Candidate<'_> {
                 "命令",
                 CYAN,
             ),
+            Self::Responsive(command, Ok(result)) => {
+                (result, result, Icon::Terminal, command.title, CYAN)
+            }
+            Self::Responsive(command, Err(error)) => {
+                (error, error, Icon::Terminal, command.title, CORAL)
+            }
         }
     }
 }
@@ -102,6 +119,7 @@ pub struct Palette {
     composing: bool,
     viewport_height: f32,
     commands: Commands,
+    responsive: ResponsiveCommands,
     app_icons: AppIcons,
 }
 
@@ -198,6 +216,12 @@ impl Palette {
         self.commands.poll();
         self.app_icons.poll(ctx);
         let ime_blocks_navigation = self.ime_blocks_navigation(ctx, enabled);
+        self.responsive.update(
+            (enabled && !self.composing).then_some(self.query.as_str()),
+            &self.commands,
+            registry,
+            ctx,
+        );
         let mut action = None;
         let action = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -526,10 +550,7 @@ impl Palette {
                                                     self.selected_key =
                                                         Some(results[self.selected].key());
                                                     if keys.2 {
-                                                        action = Some(
-                                                            results[self.selected]
-                                                                .action(&self.query),
-                                                        );
+                                                        action = results[self.selected].action(&self.query);
                                                     }
                                                 }
                                                 let first_visible = self
@@ -542,6 +563,11 @@ impl Palette {
                                                     .enumerate()
                                                 {
                                                     let index = first_visible + row_index;
+                                                    if inputs_changed
+                                                        && matches!(result, Candidate::Responsive(..))
+                                                    {
+                                                        continue;
+                                                    }
                                                     let (name, description, row_icon, kind, tint) =
                                                         result.row();
                                                     let row = Rect::from_min_size(
@@ -574,7 +600,7 @@ impl Palette {
                                                     if response.clicked() {
                                                         self.selected = index;
                                                         self.selected_key = Some(result.key());
-                                                        action = Some(result.action(&self.query));
+                                                        action = result.action(&self.query);
                                                     }
                                                     if selected {
                                                         rp.rect_filled(
@@ -647,7 +673,11 @@ impl Palette {
                                             &lp,
                                             pos2(island.left() + 20.0, footer_y + 20.0),
                                             Align2::LEFT_CENTER,
-                                            "↑ ↓  Navigate    ·    Enter  Select",
+                                            match &results[self.selected] {
+                                                Candidate::Responsive(_, Ok(_)) => "↑ ↓  导航    ·    Enter  复制结果",
+                                                Candidate::Responsive(_, Err(_)) => "↑ ↓  导航",
+                                                _ => "↑ ↓  Navigate    ·    Enter  Select",
+                                            },
                                             11.5,
                                             MUTED,
                                         );
@@ -706,7 +736,13 @@ impl Palette {
         };
         commands
             .into_iter()
-            .map(Candidate::Command)
+            .filter_map(|command| match command.trigger {
+                Trigger::Invoke => Some(Candidate::Command(command)),
+                Trigger::Responsive => {
+                    let result = self.responsive.result(&command.id)?.clone();
+                    Some(Candidate::Responsive(command, result))
+                }
+            })
             .chain(apps.into_iter().map(Candidate::App))
             .collect()
     }
@@ -942,6 +978,80 @@ mod tests {
             let expected = COMPACT_HEIGHT + 20.0;
             assert_eq!(palette.viewport_height(), expected, "{query}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires the Python runtime described in README"]
+    fn calculator_previews_latest_formula_and_enter_copies_without_clearing() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let registry = registry();
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        let wait_for_preview = |palette: &mut Palette, expected: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                frame(&ctx, palette, &registry, egui::RawInput::default());
+                if let Some(candidate) = palette.results(&registry, &[]).first() {
+                    assert_eq!(candidate.row().0, expected);
+                    break;
+                }
+                assert!(Instant::now() < deadline, "calculator preview timed out");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![egui::Event::Text("1+2".into())],
+                ..Default::default()
+            },
+        );
+        assert_eq!(palette.query, "1+2");
+        wait_for_preview(&mut palette, "3");
+
+        frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![egui::Event::Text("0".into())],
+                ..Default::default()
+            },
+        );
+        assert_eq!(palette.query, "1+20");
+        assert!(
+            frame(
+                &ctx,
+                &mut palette,
+                &registry,
+                egui::RawInput {
+                    events: vec![key(Key::Enter)],
+                    ..Default::default()
+                }
+            )
+            .is_none(),
+            "previous preview must not be selectable after the formula changes"
+        );
+        wait_for_preview(&mut palette, "21");
+        let action = frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![key(Key::Enter)],
+                ..Default::default()
+            },
+        );
+        assert!(matches!(action, Some(Action::CopyCommandResult(text)) if text == "21"));
+        assert_eq!(palette.query, "1+20");
     }
 
     #[test]

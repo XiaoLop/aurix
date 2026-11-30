@@ -336,6 +336,7 @@ impl eframe::App for Launcher {
             Some(ui::Action::RunCommand(id, query)) => {
                 self.palette.run_command(&self.plugins, id, query, ctx);
             }
+            Some(ui::Action::CopyCommandResult(text)) => ctx.copy_text(text),
             Some(ui::Action::OpenIndexedApp(target, name)) => {
                 match target.launch() {
                     Ok(true) => self.change_visibility(false, now),

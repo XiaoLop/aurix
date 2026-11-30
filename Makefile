@@ -1,4 +1,4 @@
-.PHONY: dev package
+.PHONY: dev package sync-plugins
 
 UV ?= uv
 
@@ -40,6 +40,9 @@ dev:
 	@cmd /d /c if not exist "$(subst /,\,$(dev-temp))\." mkdir "$(subst /,\,$(dev-temp))"
 	$(dev-cargo) clean --locked -p xl-tools --profile dev
 	$(dev-cargo) run --locked --bin xl-tools
+
+sync-plugins:
+	"$(UV)" sync --locked --all-extras
 
 package:
 	@cmd /d /c if not exist "$(subst /,\,$(dev-temp))\." mkdir "$(subst /,\,$(dev-temp))"

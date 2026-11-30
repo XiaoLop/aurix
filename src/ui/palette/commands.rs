@@ -14,6 +14,7 @@ pub struct AttachmentChip {
 #[derive(Default)]
 pub struct Commands {
     attachments: Vec<Preview>,
+    attachment_revision: u64,
     notice: Option<String>,
     task: Option<Task>,
     status: Option<Status>,
@@ -43,6 +44,10 @@ impl Commands {
             .collect()
     }
 
+    pub fn attachment_revision(&self) -> u64 {
+        self.attachment_revision
+    }
+
     pub fn chips(&self) -> Vec<AttachmentChip> {
         self.attachments
             .iter()
@@ -59,6 +64,7 @@ impl Commands {
     pub fn remove_attachment(&mut self, index: usize) -> bool {
         if index < self.attachments.len() {
             self.attachments.remove(index);
+            self.attachment_revision += 1;
             true
         } else {
             false
@@ -66,7 +72,9 @@ impl Commands {
     }
 
     pub fn pop_attachment(&mut self) -> bool {
-        self.attachments.pop().is_some()
+        let removed = self.attachments.pop().is_some();
+        self.attachment_revision += u64::from(removed);
+        removed
     }
 
     pub fn attachment_height(&self) -> f32 {
@@ -117,6 +125,7 @@ impl Commands {
             attachment,
             thumbnail,
         });
+        self.attachment_revision += 1;
         ctx.request_repaint();
         true
     }

@@ -61,6 +61,7 @@ pub struct Command<'a> {
     pub id: CommandId,
     pub title: &'a str,
     pub description: &'a str,
+    pub trigger: Trigger,
 }
 
 #[derive(Default)]
@@ -89,12 +90,22 @@ enum Runtime {
     Python,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Trigger {
+    #[default]
+    Invoke,
+    Responsive,
+}
+
 #[derive(Deserialize)]
 struct Declaration {
     id: String,
     title: String,
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    trigger: Trigger,
     #[serde(rename = "match")]
     rules: Rules,
 }
@@ -127,6 +138,7 @@ enum QueryRule {
     Empty,
     Exact { values: Vec<String> },
     Prefix { values: Vec<String> },
+    Characters { allowed: String },
 }
 
 impl Registry {
@@ -184,6 +196,7 @@ impl Registry {
                             },
                             title: &command.title,
                             description: &command.description,
+                            trigger: command.trigger,
                         })
                 })
             })
@@ -295,6 +308,7 @@ impl Rules {
                 QueryRule::Exact { values } | QueryRule::Prefix { values } => {
                     !values.is_empty() && values.iter().all(|value| !value.trim().is_empty())
                 }
+                QueryRule::Characters { allowed } => !allowed.trim().is_empty(),
                 QueryRule::Any | QueryRule::Empty => true,
             }
     }
@@ -321,6 +335,8 @@ impl Rules {
                 QueryRule::Prefix { values } => values.iter().any(|value| query.starts_with(&value.trim().to_lowercase()))
                     || matches_pinyin(title, query, false)
                     || values.iter().any(|value| matches_pinyin(value, query, true)),
+                QueryRule::Characters { allowed } => !query.is_empty()
+                    && query.chars().all(|ch| ch.is_whitespace() || allowed.contains(ch)),
             }
     }
 }

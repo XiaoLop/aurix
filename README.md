@@ -4,7 +4,7 @@ XL Tools 是用 Rust 和 egui/eframe 编写的 Windows 桌面工具。顶部命�
 
 ## 安装版
 
-在 64 位 Windows 10 或 Windows 11 上运行 `XL-Tools-<版本>-x64-Setup.exe`。安装仅作用于当前用户。安装完成后，从开始菜单打开 XL Tools，再按 `Alt+X` 唤起面板。安装包包含 Python、PDF 文本提取和图片尺寸插件及其依赖，可离线安装和使用这两个插件。
+在 64 位 Windows 10 或 Windows 11 上运行 `XL-Tools-<版本>-x64-Setup.exe`。安装仅作用于当前用户。安装完成后，从开始菜单打开 XL Tools，再按 `Alt+X` 唤起面板。安装包包含 Python、计算器、PDF 文本提取和图片尺寸插件及其依赖，可离线安装和使用。
 
 ## 快速开始
 
@@ -26,14 +26,16 @@ Windows x64 GNU 构建也支持用 LLVM-MinGW 编译 SQLite。`make dev` 和 `ma
 
 ## 启用 Python 插件
 
-安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)，然后在仓库根目录同步 Python 环境并启动开发版。uv 使用 Python 3.12 或以上版本，并按 `uv.lock` 把运行包和 PDF 插件依赖装入仓库的 `.venv`。
+安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)，然后在当前检出的仓库根目录同步 Python 环境并启动开发版。uv 使用 Python 3.12 或以上版本，并按 `uv.lock` 把运行包和所有已声明的插件依赖装入当前目录的 `.venv`。
 
 ```powershell
-uv sync --locked --extra pdf-tools
+make sync-plugins
 make dev
 ```
 
-将一个 PDF 拖入命令面板可选择「提取 PDF 文本」。粘贴一张图片可选择「查看图片尺寸」。也可以用 `XL_TOOLS_PYTHON` 指定已安装相关依赖的 Python 解释器绝对路径。
+在 Codex 中选择 `xl-tools` 本地环境创建工作树时，设置脚本会自动执行 `make sync-plugins`。也可以在任何已有的检出目录中运行这个命令，同步新增或更新的插件依赖。
+
+在命令面板输入 `1+2`，命令列表直接显示 `3`，点击或按回车可复制结果。将一个 PDF 拖入命令面板可选择「提取 PDF 文本」。粘贴一张图片可选择「查看图片尺寸」。也可以用 `XL_TOOLS_PYTHON` 指定已安装相关依赖的 Python 解释器绝对路径。
 
 ## 构建 Windows 安装包
 
