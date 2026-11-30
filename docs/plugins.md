@@ -2,6 +2,8 @@
 
 命令面板根据搜索词和附件筛选插件命令。应用搜索和 Windows 系统入口由 Rust 实现。插件由本机 Python 子进程执行。
 
+命令面板术语和后续插件界面方案见[插件开发设想](plugin-development.md)。
+
 ## 使用内置插件
 
 Windows 安装版已包含运行包和依赖。通过源码运行时，按[启用 Python 插件](../README.md#启用-python-插件)配置虚拟环境。
