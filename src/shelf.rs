@@ -1,18 +1,18 @@
 use std::{
-    collections::HashSet,
-    fs::{self, OpenOptions},
-    io::{self, BufReader, Write},
+    fs, io,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
-use serde::{Deserialize, Serialize};
+use rusqlite::params;
 
-use crate::platform;
+use crate::{
+    platform,
+    storage::{self, CollectionState},
+};
 
 pub type ShelfItemId = u64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShelfItemKind {
     Folder,
     File,
@@ -28,7 +28,7 @@ impl ShelfItemKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShelfItem {
     pub id: ShelfItemId,
     pub path: PathBuf,
@@ -42,9 +42,9 @@ impl ShelfItem {
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default)]
 struct SavedShelf {
-    last_id: ShelfItemId,
+    state: CollectionState,
     items: Vec<ShelfItem>,
 }
 
@@ -63,7 +63,7 @@ pub struct ShelfImportReport {
 
 impl Shelf {
     pub fn load() -> (Self, Option<String>) {
-        let path = crate::platform::data_dir().map(|dir| dir.join("shelf.json"));
+        let path = storage::database_path();
         let loaded = path
             .as_deref()
             .map_or_else(|| Err(io::Error::other("找不到 LOCALAPPDATA")), Self::read);
@@ -82,34 +82,39 @@ impl Shelf {
     #[cfg(test)]
     pub fn for_test(path: PathBuf) -> Self {
         Self {
+            saved: Self::read(&path).unwrap(),
             path: Some(path),
-            saved: SavedShelf::default(),
         }
     }
 
     fn read(path: &Path) -> io::Result<SavedShelf> {
-        let file = match fs::File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(SavedShelf::default());
-            }
-            Err(error) => return Err(error),
-        };
-        let saved: SavedShelf = serde_json::from_reader(BufReader::new(file))?;
-        let mut ids = HashSet::new();
-        if saved.items.iter().any(|item| {
-            item.id == 0
-                || item.id > saved.last_id
-                || !ids.insert(item.id)
-                || item.name.trim().is_empty()
-                || !item.path.is_absolute()
+        let (state, items) = storage::read(path, "shelf", |transaction| {
+            let mut statement = transaction
+                .prepare("SELECT id, path, name, kind FROM shelf_items ORDER BY position")?;
+            statement
+                .query_map([], |row| {
+                    Ok(ShelfItem {
+                        id: row.get(0)?,
+                        path: PathBuf::from(row.get::<_, String>(1)?),
+                        name: row.get(2)?,
+                        kind: match row.get::<_, String>(3)?.as_str() {
+                            "folder" => ShelfItemKind::Folder,
+                            "file" => ShelfItemKind::File,
+                            _ => return Err(rusqlite::Error::InvalidQuery),
+                        },
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        if items.iter().any(|item| {
+            item.id > state.last_id || item.name.trim().is_empty() || !item.path.is_absolute()
         }) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "资源架数据包含无效条目",
             ));
         }
-        Ok(saved)
+        Ok(SavedShelf { state, items })
     }
 
     pub fn items(&self) -> &[ShelfItem] {
@@ -177,7 +182,10 @@ impl Shelf {
 
             let is_dir = if metadata.is_dir() {
                 true
-            } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+            {
                 crate::platform::resolve_shortcut(&path)
                     .as_deref()
                     .is_some_and(|target| target.is_dir())
@@ -197,13 +205,14 @@ impl Shelf {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| path.display().to_string());
 
-            draft.last_id = draft
+            draft.state.last_id = draft
+                .state
                 .last_id
                 .checked_add(1)
                 .ok_or_else(|| io::Error::other("条目 ID 已用尽"))?;
 
             draft.items.push(ShelfItem {
-                id: draft.last_id,
+                id: draft.state.last_id,
                 path,
                 kind,
                 name,
@@ -287,7 +296,8 @@ impl Shelf {
             .filter(|(_, item)| item.kind == kind)
             .map(|(i, item)| (i, item.id))
             .collect();
-        let Some(current_kind_pos) = kind_items.iter().position(|(_, item_id)| *item_id == id) else {
+        let Some(current_kind_pos) = kind_items.iter().position(|(_, item_id)| *item_id == id)
+        else {
             return Ok(());
         };
         let boundary = boundary.min(kind_items.len());
@@ -314,50 +324,35 @@ impl Shelf {
             .ok_or_else(|| io::Error::other("该条目不存在或已取消固定"))
     }
 
-    fn save(&mut self, draft: SavedShelf) -> io::Result<()> {
+    fn save(&mut self, mut draft: SavedShelf) -> io::Result<()> {
         let path = self
             .path
             .as_ref()
             .ok_or_else(|| io::Error::other("资源架配置路径不可写，请检查本地配置后重启"))?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| save_error("创建配置目录", parent, error))?;
-        }
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let temporary = path.with_extension(format!("{}-{timestamp}.tmp", std::process::id()));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|error| save_error("创建临时配置", &temporary, error))?;
-        let written = (|| -> io::Result<()> {
-            serde_json::to_writer_pretty(&mut file, &draft)
-                .map_err(|error| save_error("写入临时配置", &temporary, error.into()))?;
-            file.write_all(b"\n")
-                .map_err(|error| save_error("写入临时配置", &temporary, error))?;
-            file.sync_all()
-                .map_err(|error| save_error("同步临时配置", &temporary, error))
-        })();
-        drop(file);
-        if let Err(error) = written.and_then(|()| {
-            fs::rename(&temporary, path).map_err(|error| save_error("替换资源架配置", path, error))
-        }) {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
+        storage::write(path, "shelf", &mut draft.state, |transaction| {
+            transaction.execute("DELETE FROM shelf_items", [])?;
+            let mut insert = transaction.prepare(
+                "INSERT INTO shelf_items (id, path, name, kind, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (position, item) in draft.items.iter().enumerate() {
+                let kind = match item.kind {
+                    ShelfItemKind::Folder => "folder",
+                    ShelfItemKind::File => "file",
+                };
+                insert.execute(params![
+                    item.id,
+                    storage::path_text(&item.path)?,
+                    item.name,
+                    kind,
+                    position
+                ])?;
+            }
+            Ok(())
+        })?;
         self.saved = draft;
         Ok(())
     }
-}
-
-fn save_error(operation: &str, path: &Path, error: io::Error) -> io::Error {
-    io::Error::new(
-        error.kind(),
-        format!("{operation}失败\n{}\n{error}", path.display()),
-    )
 }
 
 #[cfg(test)]
@@ -368,17 +363,15 @@ mod tests {
 
     impl Fixture {
         fn new(name: &str) -> Self {
-            let directory = std::env::temp_dir().join(format!("xl-tools-shelf-test-{name}-{}", std::process::id()));
+            let directory = std::env::temp_dir()
+                .join(format!("xl-tools-shelf-test-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&directory);
             fs::create_dir_all(&directory).unwrap();
             Self(directory)
         }
 
         fn shelf(&self) -> Shelf {
-            Shelf {
-                path: Some(self.0.join("shelf.json")),
-                saved: SavedShelf::default(),
-            }
+            Shelf::for_test(self.0.join(storage::DATABASE_FILE))
         }
 
         fn create_file(&self, relative: &str) -> PathBuf {
@@ -439,7 +432,7 @@ mod tests {
         assert_eq!(shelf.items()[0].id, id_c);
 
         // Reload from disk
-        let saved_shelf = Shelf::read(&fixture.0.join("shelf.json")).unwrap();
+        let saved_shelf = Shelf::read(&fixture.0.join(storage::DATABASE_FILE)).unwrap();
         assert_eq!(saved_shelf.items.len(), 3);
         assert_eq!(saved_shelf.items[0].id, id_c);
         assert_eq!(saved_shelf.items[1].name, "重命名文档");

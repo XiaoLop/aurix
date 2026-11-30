@@ -9,6 +9,7 @@ xl-tools/
 │   ├── main.rs                  应用状态、窗口生命周期和操作分发
 │   ├── catalog.rs               左侧固定应用的数据、顺序和持久化
 │   ├── shelf.rs                 右侧固定资料的数据、顺序和持久化
+│   ├── storage.rs               SQLite 数据库和事务读写
 │   ├── search.rs                共享拼音转换
 │   ├── platform.rs              Windows 平台入口
 │   ├── platform/
@@ -41,12 +42,13 @@ xl-tools/
 | `XL_TOOLS_DATA_DIR` | 指定可写的数据目录，适用于开发和直接运行 |
 | `.xl-tools/` | `make dev` 默认使用的仓库内数据目录 |
 | `%LOCALAPPDATA%\XL Tools\` | 直接运行程序时的默认数据目录 |
-| `apps.json` | 数据目录下的固定应用和排序记录 |
-| `shelf.json` | 数据目录下的固定文件、文件夹和排序记录 |
+| `xl-tools.db` | SQLite 数据库，保存固定应用、文件和文件夹及其顺序 |
 | `plugins.log` | 数据目录下的插件清单加载错误日志 |
 | `.venv\Scripts\python.exe` | uv 同步的开发环境中的默认插件解释器 |
 | `%LOCALAPPDATA%\Programs\XL Tools\` | 安装版默认目录，包含程序、随附的 `python\` 和 `plugins\` |
 | `target/package/` | `make package` 生成的 Windows 安装包目录 |
 | `XL_TOOLS_PYTHON` | 覆盖插件解释器路径 |
+
+首次使用 SQLite 时，固定列表从空库开始。旧版 `apps.json` 和 `shelf.json` 保留在数据目录中，由旧版读取。
 
 更多操作见[窗口与操作](windows.md)，插件清单及入口约定见[本地命令插件](plugins.md)。

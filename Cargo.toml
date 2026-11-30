@@ -12,6 +12,7 @@ eframe = { version = "0.33.3", default-features = false, features = ["default_fo
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 raw-window-handle = "0.6"
+rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
 winit = { version = "0.30", default-features = false }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

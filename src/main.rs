@@ -8,6 +8,7 @@ mod platform;
 mod plugins;
 mod search;
 mod shelf;
+mod storage;
 mod ui;
 
 use std::{
@@ -26,6 +27,7 @@ const SHELF: Vec2 = vec2(316.0, 424.0);
 const DOCK_TITLE: &str = "XL Tools Dock";
 const SHELF_TITLE: &str = "XL Tools Files";
 const SIDE_RADIUS: u8 = 24;
+const SIDE_INSET: u8 = 2;
 const FOCUS_ATTEMPTS: u8 = 12;
 
 #[derive(Clone, Copy)]
@@ -38,9 +40,7 @@ fn main() {
     let events = Rc::new(platform::HotkeyEvents::default());
     let hook_events = Rc::clone(&events);
     let options = eframe::NativeOptions {
-        viewport: window("XL Tools", PALETTE)
-            .with_transparent(true)
-            .with_drag_and_drop(true),
+        viewport: window("XL Tools", PALETTE).with_drag_and_drop(true),
         event_loop_builder: Some(Box::new(move |builder| hook_events.install(builder))),
         ..Default::default()
     };
@@ -79,6 +79,7 @@ struct Launcher {
     quitting: bool,
     last_palette_position: Option<Pos2>,
     palette_height: f32,
+    palette_window: platform::LayeredWindow,
     dock_window: platform::SideWindow,
     shelf_window: platform::SideWindow,
     started_at: Instant,
@@ -92,6 +93,7 @@ impl Launcher {
         ui::configure(&cc.egui_ctx);
         let now = Instant::now();
         let hotkey = platform::Hotkey::register(cc, events)?;
+        let palette_window = hotkey.layered_window();
         let (catalog, error) = catalog::Catalog::load();
         let (shelf_catalog, shelf_error) = shelf::Shelf::load();
         let plugin_root = plugins::resource_root()?.join("plugins");
@@ -123,8 +125,9 @@ impl Launcher {
             quitting: false,
             last_palette_position: None,
             palette_height: PALETTE.y,
-            dock_window: platform::SideWindow::new(DOCK_TITLE, Edge::Left),
-            shelf_window: platform::SideWindow::new(SHELF_TITLE, Edge::Right),
+            palette_window,
+            dock_window: platform::SideWindow::new(DOCK_TITLE),
+            shelf_window: platform::SideWindow::new(SHELF_TITLE),
             started_at: now,
         })
     }
@@ -155,11 +158,23 @@ impl eframe::App for Launcher {
             return;
         }
         let now = Instant::now();
+        let tray_action = self.hotkey.take_tray_action();
+        if matches!(tray_action, Some(platform::TrayAction::Exit)) {
+            self.quit(ctx);
+            return;
+        }
         if self.hotkey.take_toggle() {
             if !self.motion.open {
                 self.app_index.refresh(ctx);
             }
             self.change_visibility(!self.motion.open, now);
+        }
+        if matches!(tray_action, Some(platform::TrayAction::Open)) {
+            if !self.motion.open {
+                self.app_index.refresh(ctx);
+                self.change_visibility(true, now);
+            }
+            self.focus_palette_frames = FOCUS_ATTEMPTS;
         }
         if ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(WindowCommand::CancelClose);
@@ -232,6 +247,9 @@ impl eframe::App for Launcher {
             self.motion.reduce_motion,
         );
         let palette_height = self.palette.viewport_height();
+        if active {
+            self.palette_window.paint(ctx);
+        }
         if self.palette_height != palette_height {
             ctx.send_viewport_cmd(WindowCommand::InnerSize(vec2(PALETTE.x, palette_height)));
             self.palette_height = palette_height;
@@ -253,6 +271,9 @@ impl eframe::App for Launcher {
                 .with_active(false),
             |ctx, _| {
                 let alpha = self.dock_window.prepare();
+                if active {
+                    self.dock_window.paint_layered(ctx);
+                }
                 let drops = self.dock_window.app_drops(ctx).unwrap_or_else(|error| {
                     self.dock.set_notice("无法接收桌面拖放", error);
                     platform::AppDrops::default()
@@ -276,6 +297,9 @@ impl eframe::App for Launcher {
                 .with_active(false),
             |ctx, _| {
                 let alpha = self.shelf_window.prepare();
+                if active {
+                    self.shelf_window.paint_layered(ctx);
+                }
                 let drops = self.shelf_window.app_drops(ctx).unwrap_or_else(|error| {
                     self.shelf.set_notice("无法接收桌面拖放", error);
                     platform::AppDrops::default()

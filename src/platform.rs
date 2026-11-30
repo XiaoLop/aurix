@@ -10,7 +10,7 @@ use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     Graphics::{
         Dwm::DwmSetWindowAttribute,
-        Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn},
+        Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn},
     },
     UI::{
         HiDpi::{GetDpiForSystem, GetDpiForWindow},
@@ -27,19 +27,24 @@ use windows_sys::Win32::{
 };
 use winit::{event_loop::EventLoopBuilder, platform::windows::EventLoopBuilderExtWindows};
 
-use crate::{Edge, SIDE_RADIUS, plugins::Attachment};
+use crate::plugins::Attachment;
 
 mod app_drop;
 mod app_index;
+mod layered_window;
 mod shell;
+mod tray;
 mod windows_entries;
 use app_drop::AppDropTarget;
 pub use app_drop::AppDrops;
 pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget, matching_apps};
+pub(super) use layered_window::LayeredWindow;
 pub use shell::{
     BuiltinApp, LaunchError, LaunchOutcome, app_icon, builtin_icon, launch_app, launch_builtin,
     open_path, resolve_shortcut, same_path,
 };
+pub use tray::TrayAction;
+use tray::{TRAY_COMMAND, Tray};
 
 const HOTKEY_ID: i32 = 1;
 // This Windows 11 attribute is newer than the SDK bindings in use.
@@ -48,6 +53,7 @@ const DWMWA_REDIRECTIONBITMAP_ALPHA: u32 = 39;
 #[derive(Default)]
 pub struct HotkeyEvents {
     toggle: Cell<bool>,
+    tray_action: Cell<Option<TrayAction>>,
     clipboard: RefCell<Vec<Result<Attachment, String>>>,
     target: RefCell<Option<(HWND, egui::Context)>>,
 }
@@ -57,21 +63,22 @@ impl HotkeyEvents {
         builder.with_msg_hook(move |message| {
             // Winit supplies a pointer to the live Win32 MSG for the duration of this callback.
             let message = unsafe { &*message.cast::<MSG>() };
-            if message.message == WM_HOTKEY
-                && message.wParam == HOTKEY_ID as usize
-                && let Some((window, ctx)) = self.target.borrow().as_ref()
+            if let Some((window, ctx)) = self.target.borrow().as_ref()
                 && message.hwnd == *window
             {
-                self.toggle.set(!self.toggle.get());
-                if unsafe { IsWindowVisible(*window) } == 0 {
-                    // Winit can defer a normal redraw while the HWND is hidden.
-                    unsafe { PostMessageW(*window, WM_PAINT, 0, 0) };
-                } else {
-                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                match message.message {
+                    WM_HOTKEY if message.wParam == HOTKEY_ID as usize => {
+                        self.toggle.set(!self.toggle.get());
+                    }
+                    TRAY_COMMAND => self
+                        .tray_action
+                        .set(TrayAction::from_command(message.wParam)),
+                    _ => return self.clipboard_shortcut(message),
                 }
+                wake_launcher(*window, ctx);
                 return true;
             }
-            self.clipboard_shortcut(message)
+            false
         });
     }
 
@@ -107,6 +114,15 @@ impl HotkeyEvents {
     }
 }
 
+fn wake_launcher(window: HWND, ctx: &egui::Context) {
+    if unsafe { IsWindowVisible(window) } == 0 {
+        // Winit can defer a normal redraw while the HWND is hidden.
+        unsafe { PostMessageW(window, WM_PAINT, 0, 0) };
+    } else {
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+}
+
 pub fn read_clipboard_text() -> Result<Attachment, String> {
     let mut clipboard =
         arboard::Clipboard::new().map_err(|error| format!("无法打开剪贴板：{error}"))?;
@@ -138,6 +154,7 @@ fn read_clipboard_image() -> Result<Option<Attachment>, String> {
 pub struct Hotkey {
     window: HWND,
     events: Rc<HotkeyEvents>,
+    _tray: Option<Tray>,
 }
 
 impl Hotkey {
@@ -159,15 +176,42 @@ impl Hotkey {
             )));
         }
         events.target.replace(Some((window, cc.egui_ctx.clone())));
-        Ok(Self { window, events })
+        let tray = Tray::new(window)
+            .inspect_err(|error| eprintln!("Could not initialize the XL Tools tray: {error}"))
+            .ok();
+        Ok(Self {
+            window,
+            events,
+            _tray: tray,
+        })
     }
 
     pub fn take_toggle(&self) -> bool {
         self.events.toggle.replace(false)
     }
 
+    pub fn take_tray_action(&self) -> Option<TrayAction> {
+        self.events.tray_action.take()
+    }
+
     pub fn take_clipboard(&self) -> Vec<Result<Attachment, String>> {
         std::mem::take(&mut *self.events.clipboard.borrow_mut())
+    }
+
+    pub fn layered_window(&self) -> LayeredWindow {
+        LayeredWindow::new(self.window)
+    }
+}
+
+fn enable_redirection_alpha(window: HWND) -> bool {
+    let enabled = 1_i32;
+    unsafe {
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_REDIRECTIONBITMAP_ALPHA,
+            ptr::from_ref(&enabled).cast(),
+            size_of::<i32>() as u32,
+        ) >= 0
     }
 }
 
@@ -217,21 +261,21 @@ pub fn reduce_motion() -> bool {
 
 pub struct SideWindow {
     title: Vec<u16>,
-    edge: Option<Edge>,
-    radius: u8,
+    popup_radius: Option<u8>,
     window: HWND,
+    layered: Option<LayeredWindow>,
     alpha: bool,
     region_size: Option<(i32, i32, u32)>,
     app_drop_target: Option<Result<AppDropTarget, Option<String>>>,
 }
 
 impl SideWindow {
-    pub fn new(title: &str, edge: Edge) -> Self {
+    pub fn new(title: &str) -> Self {
         Self {
             title: title.encode_utf16().chain([0]).collect(),
-            edge: Some(edge),
-            radius: SIDE_RADIUS,
+            popup_radius: None,
             window: ptr::null_mut(),
+            layered: None,
             alpha: false,
             region_size: None,
             app_drop_target: None,
@@ -240,13 +284,8 @@ impl SideWindow {
 
     pub fn floating(title: &str, radius: u8) -> Self {
         Self {
-            title: title.encode_utf16().chain([0]).collect(),
-            edge: None,
-            radius,
-            window: ptr::null_mut(),
-            alpha: false,
-            region_size: None,
-            app_drop_target: None,
+            popup_radius: Some(radius),
+            ..Self::new(title)
         }
     }
 
@@ -255,22 +294,30 @@ impl SideWindow {
             self.app_drop_target = None;
             self.window = find_process_window(&self.title);
             self.region_size = None;
+            self.layered = None;
             if self.window.is_null() {
                 return false;
             }
-            let enabled = 1_i32;
-            self.alpha = unsafe {
-                DwmSetWindowAttribute(
-                    self.window,
-                    DWMWA_REDIRECTIONBITMAP_ALPHA,
-                    ptr::from_ref(&enabled).cast(),
-                    size_of::<i32>() as u32,
-                ) >= 0
-            };
+            if self.popup_radius.is_some() {
+                self.alpha = enable_redirection_alpha(self.window);
+            } else {
+                self.layered = Some(LayeredWindow::new(self.window));
+                self.alpha = true;
+            }
         }
 
-        self.apply_region();
+        if !self.alpha
+            && let Some(radius) = self.popup_radius
+        {
+            self.apply_popup_region(radius);
+        }
         self.alpha
+    }
+
+    pub fn paint_layered(&self, ctx: &egui::Context) {
+        if let Some(layered) = &self.layered {
+            layered.paint(ctx);
+        }
     }
 
     pub fn app_drops(&mut self, ctx: &egui::Context) -> Result<AppDrops, String> {
@@ -285,7 +332,7 @@ impl SideWindow {
         }
     }
 
-    fn apply_region(&mut self) {
+    fn apply_popup_region(&mut self, radius: u8) {
         let mut bounds = RECT::default();
         if unsafe { GetWindowRect(self.window, &mut bounds) } == 0 {
             return;
@@ -298,35 +345,17 @@ impl SideWindow {
             return;
         }
 
-        let radius = (f32::from(self.radius) * dpi as f32 / 96.0).round() as i32;
+        let radius = (f32::from(radius) * dpi as f32 / 96.0).round() as i32;
         let radius = radius.min(width / 2).min(height / 2);
         let rounded = unsafe { CreateRoundRectRgn(0, 0, width, height, 2 * radius, 2 * radius) };
         if rounded.is_null() {
             return;
         }
-
-        // Square off only the side that sits against the screen edge, if docked.
-        if let Some(edge) = self.edge {
-            let square = unsafe {
-                match edge {
-                    Edge::Left => CreateRectRgn(0, 0, width / 2, height),
-                    Edge::Right => CreateRectRgn(width / 2, 0, width, height),
-                }
-            };
-            if !square.is_null() {
-                let combined = unsafe { CombineRgn(rounded, rounded, square, RGN_OR) };
-                unsafe { DeleteObject(square) };
-                if combined != 0 && unsafe { SetWindowRgn(self.window, rounded, 1) } != 0 {
-                    // Windows takes ownership of the region on success.
-                    self.region_size = Some(size);
-                    return;
-                }
-            }
-        } else if unsafe { SetWindowRgn(self.window, rounded, 1) } != 0 {
+        if unsafe { SetWindowRgn(self.window, rounded, 1) } == 0 {
+            unsafe { DeleteObject(rounded) };
+        } else {
             self.region_size = Some(size);
-            return;
         }
-        unsafe { DeleteObject(rounded) };
     }
 }
 

@@ -1,27 +1,27 @@
 use std::{
-    collections::HashSet,
-    fs::{self, OpenOptions},
-    io::{self, BufReader, Write},
+    fs, io,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
-use serde::{Deserialize, Serialize};
+use rusqlite::params;
 
-use crate::platform;
+use crate::{
+    platform,
+    storage::{self, CollectionState},
+};
 
 pub type AppId = u64;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone)]
 pub struct App {
     pub id: AppId,
     pub path: PathBuf,
     pub name: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default)]
 struct SavedApps {
-    last_id: AppId,
+    state: CollectionState,
     apps: Vec<App>,
 }
 
@@ -40,7 +40,7 @@ pub struct ImportReport {
 
 impl Catalog {
     pub fn load() -> (Self, Option<String>) {
-        let path = crate::platform::data_dir().map(|directory| directory.join("apps.json"));
+        let path = storage::database_path();
         let loaded = path
             .as_deref()
             .map_or_else(|| Err(io::Error::other("找不到 LOCALAPPDATA")), Self::read);
@@ -57,28 +57,28 @@ impl Catalog {
     }
 
     fn read(path: &Path) -> io::Result<SavedApps> {
-        let file = match fs::File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(SavedApps::default());
-            }
-            Err(error) => return Err(error),
-        };
-        let saved: SavedApps = serde_json::from_reader(BufReader::new(file))?;
-        let mut ids = HashSet::new();
-        if saved.apps.iter().any(|app| {
-            app.id == 0
-                || app.id > saved.last_id
-                || !ids.insert(app.id)
-                || app.name.trim().is_empty()
-                || !is_app_path(&app.path)
+        let (state, apps) = storage::read(path, "apps", |transaction| {
+            let mut statement =
+                transaction.prepare("SELECT id, path, name FROM pinned_apps ORDER BY position")?;
+            statement
+                .query_map([], |row| {
+                    Ok(App {
+                        id: row.get(0)?,
+                        path: PathBuf::from(row.get::<_, String>(1)?),
+                        name: row.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        if apps.iter().any(|app| {
+            app.id > state.last_id || app.name.trim().is_empty() || !is_app_path(&app.path)
         }) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "应用列表包含无效条目",
             ));
         }
-        Ok(saved)
+        Ok(SavedApps { state, apps })
     }
 
     pub fn apps(&self) -> &[App] {
@@ -111,12 +111,13 @@ impl Catalog {
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
                 .into_owned();
-            draft.last_id = draft
+            draft.state.last_id = draft
+                .state
                 .last_id
                 .checked_add(1)
                 .ok_or_else(|| io::Error::other("应用 ID 已用尽"))?;
             draft.apps.push(App {
-                id: draft.last_id,
+                id: draft.state.last_id,
                 path,
                 name,
             });
@@ -176,50 +177,29 @@ impl Catalog {
             .ok_or_else(|| io::Error::other("这个应用已取消固定"))
     }
 
-    fn save(&mut self, draft: SavedApps) -> io::Result<()> {
+    fn save(&mut self, mut draft: SavedApps) -> io::Result<()> {
         let path = self
             .path
             .as_ref()
             .ok_or_else(|| io::Error::other("应用列表不可写，请检查本地配置后重启"))?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| save_error("创建配置目录", parent, error))?;
-        }
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let temporary = path.with_extension(format!("{}-{timestamp}.tmp", std::process::id()));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|error| save_error("创建临时配置", &temporary, error))?;
-        let written = (|| -> io::Result<()> {
-            serde_json::to_writer_pretty(&mut file, &draft)
-                .map_err(|error| save_error("写入临时配置", &temporary, error.into()))?;
-            file.write_all(b"\n")
-                .map_err(|error| save_error("写入临时配置", &temporary, error))?;
-            file.sync_all()
-                .map_err(|error| save_error("同步临时配置", &temporary, error))
-        })();
-        drop(file);
-        if let Err(error) = written.and_then(|()| {
-            fs::rename(&temporary, path).map_err(|error| save_error("替换收藏配置", path, error))
-        }) {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
+        storage::write(path, "apps", &mut draft.state, |transaction| {
+            transaction.execute("DELETE FROM pinned_apps", [])?;
+            let mut insert = transaction.prepare(
+                "INSERT INTO pinned_apps (id, path, name, position) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (position, app) in draft.apps.iter().enumerate() {
+                insert.execute(params![
+                    app.id,
+                    storage::path_text(&app.path)?,
+                    app.name,
+                    position
+                ])?;
+            }
+            Ok(())
+        })?;
         self.saved = draft;
         Ok(())
     }
-}
-
-fn save_error(operation: &str, path: &Path, error: io::Error) -> io::Error {
-    io::Error::new(
-        error.kind(),
-        format!("{operation}失败\n{}\n{error}", path.display()),
-    )
 }
 
 fn is_app_path(path: &Path) -> bool {
@@ -243,6 +223,8 @@ fn validate_path(path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use super::*;
 
     struct Fixture(PathBuf);
@@ -266,9 +248,10 @@ mod tests {
         }
 
         fn catalog(&self) -> Catalog {
+            let path = self.0.join(storage::DATABASE_FILE);
             Catalog {
-                path: Some(self.0.join("apps.json")),
-                saved: SavedApps::default(),
+                saved: Catalog::read(&path).unwrap(),
+                path: Some(path),
             }
         }
     }
@@ -336,12 +319,59 @@ mod tests {
         let id = catalog.apps()[0].id;
         let saved_path = catalog.path.clone().unwrap();
         let blocker = fixture.file("blocker");
-        catalog.path = Some(blocker.join("apps.json"));
+        catalog.path = Some(blocker.join(storage::DATABASE_FILE));
         let error = catalog.remove(id).unwrap_err().to_string();
-        assert!(error.contains("创建配置目录"));
+        assert!(error.contains("保存数据库"));
         assert!(error.contains(&blocker.display().to_string()));
         assert!(catalog.get(id).is_some());
         assert_eq!(Catalog::read(&saved_path).unwrap().apps[0].id, id);
+    }
+
+    #[test]
+    fn sqlite_keeps_collections_separate_and_rejects_stale_or_partial_writes() {
+        let fixture = Fixture::new("shared-database");
+        let legacy_apps = fixture.0.join("apps.json");
+        let legacy_shelf = fixture.0.join("shelf.json");
+        fs::write(&legacy_apps, b"legacy apps").unwrap();
+        fs::write(&legacy_shelf, b"legacy shelf").unwrap();
+        let mut catalog = fixture.catalog();
+        let mut stale_catalog = fixture.catalog();
+        let db_path = fixture.0.join(storage::DATABASE_FILE);
+        let mut shelf = crate::shelf::Shelf::for_test(db_path.clone());
+        assert!(catalog.apps().is_empty());
+        assert!(shelf.items().is_empty());
+        let editor = fixture.file("Editor.exe");
+        let terminal = fixture.file("Terminal.exe");
+
+        shelf.import([editor.clone()]).unwrap();
+        catalog.import([editor.clone()]).unwrap();
+        assert!(stale_catalog.import([terminal.clone()]).is_err());
+        assert!(stale_catalog.apps().is_empty());
+
+        let connection = rusqlite::Connection::open(&db_path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TRIGGER reject_terminal BEFORE INSERT ON pinned_apps
+                 WHEN NEW.name = 'Terminal'
+                 BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+            )
+            .unwrap();
+        assert!(catalog.import([terminal.clone()]).is_err());
+        let reopened = fixture.catalog();
+        assert_eq!(reopened.apps().len(), 1);
+        assert_eq!(reopened.apps()[0].path, editor);
+        assert_eq!(catalog.apps().len(), 1);
+
+        connection
+            .execute_batch("DROP TRIGGER reject_terminal")
+            .unwrap();
+        catalog.import([terminal]).unwrap();
+        assert_eq!(fixture.catalog().apps().len(), 2);
+        let reopened_shelf = crate::shelf::Shelf::for_test(db_path);
+        assert_eq!(reopened_shelf.items().len(), 1);
+        assert_eq!(reopened_shelf.items()[0].path, editor);
+        assert_eq!(fs::read(legacy_apps).unwrap(), b"legacy apps");
+        assert_eq!(fs::read(legacy_shelf).unwrap(), b"legacy shelf");
     }
 
     #[test]

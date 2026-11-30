@@ -6,6 +6,8 @@ empty :=
 space := $(empty) $(empty)
 xl-dev := $(LOCALAPPDATA)/XL Tools
 xl-dev-cargo := $(xl-dev)/cargo/bin/cargo.exe
+LLVM_MINGW ?= $(xl-dev)/toolchains/llvm-mingw
+llvm-mingw-bin := $(LLVM_MINGW)/bin
 dev-cargo := cargo
 dev-temp := $(CURDIR)/target/temp
 
@@ -19,6 +21,14 @@ dev package: export CARGO_TARGET_DIR := $(xl-dev)/dev-target
 dev package: export PATH := $(subst /,\,$(xl-dev)/cargo/bin);$(subst /,\,$(xl-dev)/mingw-tools/mingw64/bin);$(PATH)
 else ifneq ($(wildcard target/temp/msys-binutils/mingw64/bin/dlltool.exe),)
 dev package: export PATH := $(subst /,\,$(CURDIR)/target/temp/msys-binutils/mingw64/bin);$(PATH)
+endif
+
+# Use the optional LLVM-MinGW compiler for C dependencies without changing Rust's linker.
+ifneq ($(wildcard $(subst $(space),\$(space),$(llvm-mingw-bin)/x86_64-w64-mingw32-clang.exe)),)
+ifneq ($(wildcard $(subst $(space),\$(space),$(llvm-mingw-bin)/llvm-ar.exe)),)
+dev package: export CC_x86_64_pc_windows_gnu ?= $(subst /,\,$(llvm-mingw-bin)/x86_64-w64-mingw32-clang.exe)
+dev package: export AR_x86_64_pc_windows_gnu ?= $(subst /,\,$(llvm-mingw-bin)/llvm-ar.exe)
+endif
 endif
 
 # Keep linker temporary files alongside the chosen build environment.

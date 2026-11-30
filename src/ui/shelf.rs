@@ -1330,7 +1330,7 @@ mod tests {
         }
 
         fn shelf(&self) -> ShelfCatalog {
-            ShelfCatalog::for_test(self.0.join("shelf.json"))
+            ShelfCatalog::for_test(self.0.join(crate::storage::DATABASE_FILE))
         }
     }
 

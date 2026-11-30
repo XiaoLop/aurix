@@ -1,5 +1,5 @@
 use super::{ISLAND_ACTIVE, ISLAND_BG, ISLAND_HOVER, MINT, RIM};
-use crate::{Edge, SIDE_RADIUS};
+use crate::{Edge, SIDE_INSET, SIDE_RADIUS};
 use eframe::egui::{
     self, Align2, Color32, Context, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense,
     Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2,
@@ -11,10 +11,9 @@ pub(super) fn edge_surface<T>(
     alpha: bool,
     draw: impl FnOnce(&mut Ui, Rect) -> T,
 ) -> T {
-    const RIM_INSET: u8 = 2;
-    const RADIUS: u8 = SIDE_RADIUS - RIM_INSET;
+    const RADIUS: u8 = SIDE_RADIUS - SIDE_INSET;
 
-    // Leave room for the antialiasing fringe inside the native region.
+    // Inset the painted border from the viewport edge.
     let frame_fill = if alpha {
         Color32::TRANSPARENT
     } else {
@@ -24,7 +23,7 @@ pub(super) fn edge_surface<T>(
         .frame(egui::Frame::NONE.fill(frame_fill))
         .show(ctx, |ui| {
             let bounds = ui.max_rect();
-            let mut shell = bounds.shrink(f32::from(RIM_INSET));
+            let mut shell = bounds.shrink(f32::from(SIDE_INSET));
             let radius = match edge {
                 Edge::Left => {
                     shell.min.x = bounds.left() - 4.0;

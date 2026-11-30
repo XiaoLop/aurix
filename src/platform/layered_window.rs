@@ -1,0 +1,216 @@
+use std::{
+    ffi::c_void,
+    io, ptr, slice,
+    sync::{Arc, Mutex},
+};
+
+use eframe::{
+    egui,
+    egui_glow::CallbackFn,
+    glow::{self, HasContext},
+};
+use windows_sys::Win32::{
+    Foundation::{HWND, POINT, SIZE, SetLastError},
+    Graphics::Gdi::{
+        AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+        CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC,
+        HGDIOBJ, SelectObject,
+    },
+    UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, ULW_ALPHA, ULW_EX_NORESIZE,
+        UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WS_EX_LAYERED,
+    },
+};
+
+pub(crate) struct LayeredWindow(Arc<CallbackFn>);
+
+impl LayeredWindow {
+    pub fn new(window: HWND) -> Self {
+        // eframe runs the paint callback on the thread that owns the window.
+        let window = window.addr();
+        let frame = Mutex::new(None);
+        let last_error = Mutex::new(None);
+        Self(Arc::new(CallbackFn::new(move |info, painter| {
+            let [width, height] = info.screen_size_px;
+            if width == 0 || height == 0 {
+                return;
+            }
+            let mut frame = frame.lock().unwrap();
+            let result = (|| -> io::Result<()> {
+                if frame
+                    .as_ref()
+                    .is_none_or(|bitmap: &Bitmap| bitmap.size != [width, height])
+                {
+                    *frame = Some(Bitmap::new(width, height)?);
+                }
+                let bitmap = frame.as_mut().unwrap();
+                bitmap.read(painter.gl());
+                bitmap.present(window as HWND)
+            })();
+            let mut last_error = last_error.lock().unwrap();
+            if let Err(error) = result {
+                let message = error.to_string();
+                if last_error.as_ref() != Some(&message) {
+                    eprintln!("无法合成透明窗口：{message}");
+                }
+                *last_error = Some(message);
+            } else {
+                *last_error = None;
+            }
+        })))
+    }
+
+    pub fn paint(&self, ctx: &egui::Context) {
+        // The debug layer paints after the panel, tooltips and other UI layers.
+        ctx.debug_painter().add(egui::PaintCallback {
+            rect: ctx.viewport_rect(),
+            callback: self.0.clone(),
+        });
+    }
+}
+
+struct Bitmap {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    pixels: *mut u8,
+    size: [u32; 2],
+    byte_len: usize,
+}
+
+// The callback owns this memory DC and its selected bitmap. The mutex serializes all use,
+// and DeleteDC/DeleteObject do not require the thread that created the memory DC.
+unsafe impl Send for Bitmap {}
+
+impl Bitmap {
+    fn new(width: u32, height: u32) -> io::Result<Self> {
+        let byte_len = i32::try_from(width)
+            .ok()
+            .zip(i32::try_from(height).ok())
+            .and_then(|(width, height)| (width as usize).checked_mul(height as usize))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .filter(|&size| size <= isize::MAX as usize)
+            .ok_or_else(|| io::Error::other("窗口位图尺寸过大"))?;
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                // OpenGL and a positive-height DIB both store rows bottom to top.
+                biHeight: height as i32,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let dc = CreateCompatibleDC(ptr::null_mut());
+            if dc.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mut pixels: *mut c_void = ptr::null_mut();
+            let bitmap =
+                CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, ptr::null_mut(), 0);
+            if bitmap.is_null() {
+                let error = io::Error::last_os_error();
+                DeleteDC(dc);
+                return Err(error);
+            }
+            ptr::write_bytes(pixels.cast::<u8>(), 0, byte_len);
+            let previous = SelectObject(dc, bitmap);
+            if previous.is_null() {
+                let error = io::Error::last_os_error();
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                return Err(error);
+            }
+            Ok(Self {
+                dc,
+                bitmap,
+                previous,
+                pixels: pixels.cast(),
+                size: [width, height],
+                byte_len,
+            })
+        }
+    }
+
+    fn read(&mut self, gl: &glow::Context) {
+        let [width, height] = self.size;
+        let embedded = gl.version().is_embedded;
+        unsafe {
+            let pixels = slice::from_raw_parts_mut(self.pixels, self.byte_len);
+            gl.read_pixels(
+                0,
+                0,
+                width as i32,
+                height as i32,
+                if embedded { glow::RGBA } else { glow::BGRA },
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(pixels)),
+            );
+            if embedded {
+                for pixel in pixels.chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                }
+            }
+        }
+    }
+
+    fn present(&self, window: HWND) -> io::Result<()> {
+        let [width, height] = self.size;
+        let size = SIZE {
+            cx: width as i32,
+            cy: height as i32,
+        };
+        let origin = POINT::default();
+        // egui has already blended the frame into premultiplied color and alpha.
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+            ..Default::default()
+        };
+        let update = UPDATELAYEREDWINDOWINFO {
+            cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+            psize: &size,
+            hdcSrc: self.dc,
+            pptSrc: &origin,
+            pblend: &blend,
+            dwFlags: ULW_ALPHA | ULW_EX_NORESIZE,
+            ..Default::default()
+        };
+        unsafe {
+            let previous = GetWindowLongPtrW(window, GWL_EXSTYLE);
+            let newly_layered = previous & WS_EX_LAYERED as isize == 0;
+            if newly_layered {
+                SetLastError(0);
+                if SetWindowLongPtrW(window, GWL_EXSTYLE, previous | WS_EX_LAYERED as isize) == 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() != Some(0) {
+                        return Err(error);
+                    }
+                }
+            }
+            if UpdateLayeredWindowIndirect(window, &update) == 0 {
+                let error = io::Error::last_os_error();
+                if newly_layered {
+                    SetWindowLongPtrW(window, GWL_EXSTYLE, previous);
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Bitmap {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
