@@ -16,8 +16,11 @@ use super::{
     Action, AMBER, CORAL, CYAN, ISLAND_BG, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT,
     MUTED, RIM, RIM_SOFT, TEXT, VIOLET, child_window_keys,
     dock::reorder_shift_slots,
-    widgets::{Icon, area, draw_spectrum, edge_surface, icon, kind_badge, label},
+    widgets::{Icon, edge_surface, icon, kind_badge, label},
 };
+
+mod system_usage;
+use system_usage::UsageGauges;
 
 const PANEL_TITLE: &str = "XL Tools · 资料";
 const PANEL_RADIUS: u8 = 18;
@@ -26,6 +29,7 @@ const FOLDER_CARD_WIDTH: f32 = 86.0;
 const FOLDER_CARD_HEIGHT: f32 = 68.0;
 
 pub struct Shelf {
+    usage_gauges: UsageGauges,
     locate: Option<ShelfItemId>,
     highlighted: Option<ShelfItemId>,
     dragging: Option<ShelfItemId>,
@@ -38,6 +42,7 @@ pub struct Shelf {
 impl Default for Shelf {
     fn default() -> Self {
         Self {
+            usage_gauges: UsageGauges::default(),
             locate: None,
             highlighted: None,
             dragging: None,
@@ -206,9 +211,8 @@ impl Shelf {
         &mut self,
         ctx: &Context,
         catalog: &mut ShelfCatalog,
-        slide: f32,
-        time: f32,
         enabled: bool,
+        reduce_motion: bool,
         alpha: bool,
         mut drops: AppDrops,
     ) -> Option<Action> {
@@ -231,7 +235,8 @@ impl Shelf {
                 }
             }
 
-            self.draw_contents(ui, catalog, slide, time, enabled, bounds, &mut action);
+            let usage_bottom = self.usage_gauges.draw(ui, bounds, enabled, reduce_motion);
+            self.draw_contents(ui, catalog, enabled, bounds, usage_bottom, &mut action);
             action
         })
     }
@@ -240,76 +245,12 @@ impl Shelf {
         &mut self,
         ui: &mut Ui,
         catalog: &mut ShelfCatalog,
-        slide: f32,
-        time: f32,
         enabled: bool,
         bounds: Rect,
+        usage_bottom: f32,
         action: &mut Option<Action>,
     ) {
         let painter = ui.painter().clone();
-        let card_offset = (1.0 - slide) * 16.0;
-
-        // 1. Top Daozai Live Activity Card
-        let widget = area(
-            bounds,
-            16.0 + card_offset,
-            16.0,
-            bounds.width() - 32.0,
-            86.0,
-        );
-        painter.rect(
-            widget,
-            16,
-            ISLAND_SURFACE,
-            Stroke::new(1.0_f32, RIM_SOFT),
-            StrokeKind::Inside,
-        );
-        let orb_center = pos2(widget.left() + 28.0, widget.top() + 34.0);
-        let ring_pulse = 0.5 + 0.5 * (time * 2.2).sin();
-        painter.circle_filled(
-            orb_center,
-            16.0 + 2.0 * ring_pulse,
-            VIOLET.gamma_multiply(0.16),
-        );
-        painter.circle_filled(orb_center, 13.0, VIOLET.lerp_to_gamma(CYAN, 0.35));
-        icon(&painter, Icon::Wave, orb_center, 15.0, ISLAND_BG);
-
-        label(
-            &painter,
-            pos2(widget.left() + 52.0, widget.top() + 26.0),
-            Align2::LEFT_CENTER,
-            "Focus · 常用资料",
-            13.5,
-            TEXT,
-        );
-        label(
-            &painter,
-            pos2(widget.left() + 52.0, widget.top() + 44.0),
-            Align2::LEFT_CENTER,
-            "快捷空间与文件",
-            11.0,
-            MINT,
-        );
-        draw_spectrum(
-            &painter,
-            pos2(widget.right() - 26.0, widget.top() + 34.0),
-            5,
-            time + 0.8,
-            MINT,
-            CYAN,
-        );
-
-        let track = Rect::from_min_size(
-            pos2(widget.left() + 14.0, widget.bottom() - 16.0),
-            vec2(widget.width() - 28.0, 4.0),
-        );
-        painter.rect_filled(track, 2, ISLAND_FIELD);
-        let progress = (0.45 + 0.25 * (time * 0.45).sin()).clamp(0.15, 0.90);
-        painter.rect_filled(
-            track.with_max_x(track.left() + track.width() * progress),
-            2,
-            CYAN.lerp_to_gamma(MINT, progress),
-        );
 
         let is_dragging = self.dragging.is_some();
         let bottom_reserve = if is_dragging { 48.0 } else { 12.0 };
@@ -325,8 +266,7 @@ impl Shelf {
         let folders = catalog.folders();
         let files = catalog.files();
 
-        // 2. Section 1: 常用文件夹 · FOLDERS (横排展示)
-        let folder_header_y = 114.0;
+        let folder_header_y = usage_bottom + 14.0;
         label(
             &painter,
             pos2(bounds.left() + 18.0, folder_header_y),
@@ -357,7 +297,7 @@ impl Shelf {
         );
 
         let folders_rect = Rect::from_min_size(
-            pos2(bounds.left() + 14.0, 126.0),
+            pos2(bounds.left() + 14.0, folder_header_y + 12.0),
             vec2(bounds.width() - 28.0, FOLDER_CARD_HEIGHT + 4.0),
         );
 
@@ -536,8 +476,7 @@ impl Shelf {
         let current_scroll = egui::scroll_area::State::load(ui.ctx(), folders_scroll_output.id).unwrap_or_default();
         self.folder_scroll_offset = current_scroll.offset.x;
 
-        // 3. Section 2: 常用文件 · FILES (竖排展示)
-        let file_header_y = 208.0;
+        let file_header_y = folders_rect.bottom() + 10.0;
         label(
             &painter,
             pos2(bounds.left() + 18.0, file_header_y),
@@ -568,7 +507,7 @@ impl Shelf {
         );
 
         let files_rect = Rect::from_min_max(
-            pos2(bounds.left() + 14.0, 222.0),
+            pos2(bounds.left() + 14.0, file_header_y + 14.0),
             pos2(bounds.right() - 14.0, bounds.bottom() - bottom_reserve),
         );
 
@@ -1366,9 +1305,8 @@ mod tests {
                     action = shelf.draw(
                         ctx,
                         catalog,
-                        1.0,
-                        0.0,
                         true,
+                        false,
                         true,
                         AppDrops::default(),
                     );
@@ -1494,20 +1432,24 @@ mod tests {
         let mut shelf = Shelf::default();
         let ctx = egui::Context::default();
 
-        let folder_area_pos = pos2(100.0, 150.0); // Inside folders_rect (y: 126..198)
+        let folder_id = catalog.folders()[0].id;
 
-        // 1. Initial draw with pointer inside folders_rect
+        // 1. Initial layout
         let _ = ctx.run(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(316.0, 424.0))),
-                events: vec![Event::PointerMoved(folder_area_pos)],
                 ..Default::default()
             },
             |ctx| {
-                shelf.draw(ctx, &mut catalog, 1.0, 0.0, true, true, AppDrops::default());
+                shelf.draw(ctx, &mut catalog, true, false, true, AppDrops::default());
             },
         );
         assert_eq!(shelf.folder_scroll_offset, 0.0);
+        let folder_area_pos = ctx
+            .read_response(Id::new(("shelf-folder", folder_id)))
+            .unwrap()
+            .rect
+            .center();
 
         // 2. Mouse wheel scroll (scroll down towards user -> scrolls horizontally to the right)
         let _ = ctx.run(
@@ -1524,7 +1466,7 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                shelf.draw(ctx, &mut catalog, 1.0, 0.0, true, true, AppDrops::default());
+                shelf.draw(ctx, &mut catalog, true, false, true, AppDrops::default());
             },
         );
 
@@ -1556,9 +1498,8 @@ mod tests {
                     action = shelf.draw(
                         ctx,
                         catalog,
-                        1.0,
-                        0.0,
                         true,
+                        false,
                         true,
                         AppDrops::default(),
                     );

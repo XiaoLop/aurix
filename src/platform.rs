@@ -33,6 +33,7 @@ mod app_drop;
 mod app_index;
 mod layered_window;
 mod shell;
+mod system_usage;
 mod tray;
 mod windows_entries;
 use app_drop::AppDropTarget;
@@ -43,6 +44,7 @@ pub use shell::{
     BuiltinApp, LaunchError, LaunchOutcome, app_icon, builtin_icon, launch_app, launch_builtin,
     open_path, resolve_shortcut, same_path,
 };
+pub use system_usage::{USAGE_SAMPLE_INTERVAL, UsageMonitor};
 pub use tray::TrayAction;
 use tray::{TRAY_COMMAND, Tray};
 

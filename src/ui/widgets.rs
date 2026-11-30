@@ -155,10 +155,6 @@ pub(super) fn kind_badge(painter: &Painter, right_center: Pos2, text: &str, colo
     );
 }
 
-pub(super) fn area(bounds: Rect, x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect::from_min_size(bounds.min + vec2(x, y), vec2(w, h))
-}
-
 pub(super) fn label(
     painter: &Painter,
     position: Pos2,
@@ -182,7 +178,6 @@ pub(super) enum Icon {
     Restart,
     Folder,
     Document,
-    Wave,
 }
 
 pub(super) fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
@@ -279,11 +274,6 @@ pub(super) fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color
             line(&[(13.0, 2.0), (13.0, 8.0), (19.0, 8.0)]);
             line(&[(8.0, 13.0), (16.0, 13.0)]);
             line(&[(8.0, 17.0), (14.0, 17.0)]);
-        }
-        Icon::Wave => {
-            for (dx, half_h) in [(-5.0_f32, 4.0_f32), (0.0, 7.0), (5.0, 5.0)] {
-                line(&[(12.0 + dx, 12.0 - half_h), (12.0 + dx, 12.0 + half_h)]);
-            }
         }
     }
 }

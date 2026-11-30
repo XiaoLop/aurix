@@ -309,9 +309,8 @@ impl eframe::App for Launcher {
                 self.shelf.draw(
                     ctx,
                     &mut self.shelf_catalog,
-                    shelf_slide,
-                    time,
                     self.motion.open,
+                    self.motion.reduce_motion,
                     alpha,
                     drops,
                 )
