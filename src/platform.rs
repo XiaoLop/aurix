@@ -199,7 +199,7 @@ impl Hotkey {
     }
 
     pub fn layered_window(&self) -> LayeredWindow {
-        LayeredWindow::new(self.window)
+        LayeredWindow::new(self.window, true)
     }
 }
 
@@ -301,7 +301,7 @@ impl SideWindow {
             if self.popup_radius.is_some() {
                 self.alpha = enable_redirection_alpha(self.window);
             } else {
-                self.layered = Some(LayeredWindow::new(self.window));
+                self.layered = Some(LayeredWindow::new(self.window, false));
                 self.alpha = true;
             }
         }

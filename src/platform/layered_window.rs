@@ -1,7 +1,7 @@
 use std::{
     ffi::c_void,
     io, ptr, slice,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Once},
 };
 
 use eframe::{
@@ -10,26 +10,33 @@ use eframe::{
     glow::{self, HasContext},
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT, SIZE, SetLastError},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, SetLastError, WPARAM},
     Graphics::Gdi::{
         AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
         CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC,
         HGDIOBJ, SelectObject,
     },
-    UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, ULW_ALPHA, ULW_EX_NORESIZE,
-        UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WS_EX_LAYERED,
+    UI::{
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::{
+            GWL_EXSTYLE, GetWindowLongPtrW, STYLESTRUCT, SetWindowLongPtrW, ULW_ALPHA,
+            ULW_EX_NORESIZE, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_NCDESTROY,
+            WM_STYLECHANGING, WS_EX_LAYERED,
+        },
     },
 };
+
+const PALETTE_SUBCLASS_ID: usize = 1;
 
 pub(crate) struct LayeredWindow(Arc<CallbackFn>);
 
 impl LayeredWindow {
-    pub fn new(window: HWND) -> Self {
+    pub fn new(window: HWND, preserve_style: bool) -> Self {
         // eframe runs the paint callback on the thread that owns the window.
         let window = window.addr();
         let frame = Mutex::new(None);
         let last_error = Mutex::new(None);
+        let installed = Once::new();
         Self(Arc::new(CallbackFn::new(move |info, painter| {
             let [width, height] = info.screen_size_px;
             if width == 0 || height == 0 {
@@ -56,6 +63,23 @@ impl LayeredWindow {
                 *last_error = Some(message);
             } else {
                 *last_error = None;
+                if preserve_style {
+                    installed.call_once(|| {
+                        // winit rewrites GWL_EXSTYLE after painting when it shows or hides
+                        // the viewport. Keep the layered style once the first bitmap is ready.
+                        if unsafe {
+                            SetWindowSubclass(
+                                window as HWND,
+                                Some(preserve_layered_style),
+                                PALETTE_SUBCLASS_ID,
+                                0,
+                            )
+                        } == 0
+                        {
+                            eprintln!("无法保留命令面板的透明窗口样式");
+                        }
+                    });
+                }
             }
         })))
     }
@@ -67,6 +91,23 @@ impl LayeredWindow {
             callback: self.0.clone(),
         });
     }
+}
+
+unsafe extern "system" fn preserve_layered_style(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    subclass_id: usize,
+    _reference: usize,
+) -> LRESULT {
+    if message == WM_STYLECHANGING && wparam as i32 == GWL_EXSTYLE {
+        let style = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
+        style.styleNew |= style.styleOld & WS_EX_LAYERED;
+    } else if message == WM_NCDESTROY {
+        unsafe { RemoveWindowSubclass(window, Some(preserve_layered_style), subclass_id) };
+    }
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
 struct Bitmap {
@@ -211,6 +252,42 @@ impl Drop for Bitmap {
             SelectObject(self.dc, self.previous);
             DeleteObject(self.bitmap);
             DeleteDC(self.dc);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+
+    #[test]
+    fn native_style_rewrite_keeps_the_layered_flag() {
+        let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
+        unsafe {
+            let window = CreateWindowExW(
+                WS_EX_LAYERED,
+                class.as_ptr(),
+                ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+            );
+            assert!(!window.is_null(), "{}", io::Error::last_os_error());
+            let installed =
+                SetWindowSubclass(window, Some(preserve_layered_style), PALETTE_SUBCLASS_ID, 0);
+            SetWindowLongPtrW(window, GWL_EXSTYLE, 0);
+            let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+            DestroyWindow(window);
+
+            assert_ne!(installed, 0);
+            assert_ne!(style & WS_EX_LAYERED as isize, 0);
         }
     }
 }

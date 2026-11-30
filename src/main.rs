@@ -191,6 +191,7 @@ impl eframe::App for Launcher {
 
         self.motion.advance(now);
         let active = self.motion.open || self.motion.progress > 0.0;
+        let paint_palette = active || self.windows_visible;
         if self.windows_visible != active {
             ctx.send_viewport_cmd(WindowCommand::Visible(active));
             self.windows_visible = active;
@@ -247,7 +248,8 @@ impl eframe::App for Launcher {
             self.motion.reduce_motion,
         );
         let palette_height = self.palette.viewport_height();
-        if active {
+        // Submit the fully transparent last frame before hiding the native window.
+        if paint_palette {
             self.palette_window.paint(ctx);
         }
         if self.palette_height != palette_height {
