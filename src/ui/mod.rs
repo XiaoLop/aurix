@@ -4,6 +4,7 @@ mod capture;
 mod capture_result;
 mod dock;
 mod palette;
+mod preview;
 mod shelf;
 mod widgets;
 

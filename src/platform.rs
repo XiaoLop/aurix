@@ -254,7 +254,7 @@ impl Hotkey {
     pub(super) fn recognize_capture(
         &self,
         ctx: &egui::Context,
-        image: image::RgbaImage,
+        image: std::sync::Arc<image::RgbaImage>,
     ) -> io::Result<Ocr> {
         Ocr::start(self.window, ctx.clone(), image)
     }

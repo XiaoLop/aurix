@@ -240,6 +240,7 @@ impl Palette {
         reduce_motion: bool,
     ) -> Option<Action> {
         self.commands.poll();
+        self.commands.update_previews(ctx, enabled);
         self.app_icons.poll(ctx);
         let ime_blocks_navigation = self.ime_blocks_navigation(ctx, enabled);
         let translating = self.translation.is_open();

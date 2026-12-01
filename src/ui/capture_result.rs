@@ -16,12 +16,16 @@ use crate::{
 
 use super::{
     CORAL, CaptureMode, ISLAND_ACTIVE, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED,
-    RIM_SOFT, TEXT, palette::translation::Translation,
+    RIM_SOFT, TEXT, palette::translation::Translation, preview::Preview,
 };
 
 const HEADER_HEIGHT: f32 = 46.0;
 const FOOTER_HEIGHT: f32 = 52.0;
 const INSET: f32 = 16.0;
+
+fn result_viewport() -> ViewportId {
+    ViewportId::from_hash_of("aurix-capture-result")
+}
 
 pub struct CaptureResult {
     viewport: ViewportBuilder,
@@ -29,7 +33,8 @@ pub struct CaptureResult {
 }
 
 struct Content {
-    preview: TextureHandle,
+    pending_preview: Option<Preview>,
+    preview: Option<TextureHandle>,
     dimensions: String,
     source: Source,
     showing_translation: bool,
@@ -47,26 +52,8 @@ enum Source {
 impl CaptureResult {
     pub fn new(ctx: &Context, image: RgbaImage, hotkey: &Hotkey, mode: CaptureMode) -> Self {
         let dimensions = format!("{} × {} px", image.width(), image.height());
-        // Keep the original pixels for OCR, even when the preview must be downscaled.
-        let thumbnail;
-        let longest = image.width().max(image.height());
-        let preview = if longest > 2048 {
-            let factor = 2048.0 / longest as f32;
-            let width = (image.width() as f32 * factor).round() as u32;
-            let height = (image.height() as f32 * factor).round() as u32;
-            thumbnail = image::imageops::thumbnail(&image, width.max(1), height.max(1));
-            &thumbnail
-        } else {
-            &image
-        };
-        let preview = ctx.load_texture(
-            "screenshot-preview",
-            egui::ColorImage::from_rgba_unmultiplied(
-                [preview.width() as usize, preview.height() as usize],
-                preview.as_raw(),
-            ),
-            egui::TextureOptions::LINEAR,
-        );
+        let image = Arc::new(image);
+        let pending_preview = Preview::start(ctx, result_viewport(), image.clone(), [2048, 2048]);
         let source = match hotkey.recognize_capture(ctx, image) {
             Ok(ocr) => Source::Reading(ocr),
             Err(error) => Source::Failed(format!("无法启动文字识别：{error}")),
@@ -82,7 +69,8 @@ impl CaptureResult {
         Self {
             viewport,
             content: Arc::new(Mutex::new(Some(Content {
-                preview,
+                pending_preview,
+                preview: None,
                 dimensions,
                 source,
                 showing_translation: mode == CaptureMode::Translate,
@@ -102,7 +90,7 @@ impl CaptureResult {
         let wake_launcher = hotkey.repaint_callback(ctx);
         // The command palette is hidden while the result window processes its own events.
         ctx.show_viewport_deferred(
-            ViewportId::from_hash_of("aurix-capture-result"),
+            result_viewport(),
             self.viewport.clone(),
             move |ctx, _| {
                 let mut content = content.lock().unwrap();
@@ -126,6 +114,14 @@ impl CaptureResult {
 
 impl Content {
     fn update(&mut self, ctx: &Context, registry: &Registry) {
+        if let Some(color) = self.pending_preview.as_mut().and_then(Preview::take_ready) {
+            self.preview = Some(ctx.load_texture(
+                "screenshot-preview",
+                color,
+                egui::TextureOptions::LINEAR,
+            ));
+            self.pending_preview = None;
+        }
         if let Source::Reading(ocr) = &self.source
             && let Some(result) = ocr.result()
         {
@@ -212,14 +208,28 @@ impl Content {
             Stroke::new(1.0_f32, RIM_SOFT),
             StrokeKind::Inside,
         );
+        let Some(preview) = &self.preview else {
+            painter.text(
+                area.center(),
+                egui::Align2::CENTER_CENTER,
+                if self.pending_preview.is_some() {
+                    "正在生成预览…"
+                } else {
+                    "预览不可用"
+                },
+                egui::FontId::proportional(14.0),
+                MUTED,
+            );
+            return;
+        };
         let available = area.shrink(10.0);
-        let size = self.preview.size_vec2();
+        let size = preview.size_vec2();
         let scale = (available.width() / size.x)
             .min(available.height() / size.y)
             .min(2.0);
         let rect = Rect::from_center_size(available.center(), size * scale.max(0.0));
         painter.image(
-            self.preview.id(),
+            preview.id(),
             rect,
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             Color32::WHITE,

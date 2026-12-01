@@ -4,7 +4,10 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
     thread,
 };
 
@@ -19,7 +22,7 @@ impl Ocr {
     pub(super) fn start(
         window: HWND,
         ctx: eframe::egui::Context,
-        image: RgbaImage,
+        image: Arc<RgbaImage>,
     ) -> io::Result<Self> {
         let (sender, receiver) = mpsc::channel();
         // The handle is only used to post a wake-up to the UI thread.
