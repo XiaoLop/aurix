@@ -74,6 +74,7 @@ pub struct Command<'a> {
 #[derive(Default)]
 pub struct Registry {
     plugins: Vec<Plugin>,
+    workers: python::WorkerPool,
 }
 
 struct Plugin {
@@ -211,7 +212,13 @@ impl Registry {
                 Err(error) => errors.push(format!("{}: {error}", directory.display())),
             }
         }
-        (Self { plugins }, errors)
+        (
+            Self {
+                plugins,
+                workers: python::WorkerPool::default(),
+            },
+            errors,
+        )
     }
 
     pub fn matching(&self, query: &str, attachments: &[&Attachment]) -> Vec<Command<'_>> {
@@ -273,9 +280,14 @@ impl Registry {
             return Err("当前附件或输入已不符合命令条件。".into());
         }
         match plugin.manifest.runtime {
-            Runtime::Python => {
-                python::start(plugin.entry.clone(), id.command, query, attachments, ctx)
-            }
+            Runtime::Python => self.workers.start(
+                id.plugin,
+                plugin.entry.clone(),
+                id.command,
+                query,
+                attachments,
+                ctx,
+            ),
         }
     }
 }

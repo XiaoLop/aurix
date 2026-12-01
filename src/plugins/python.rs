@@ -2,6 +2,7 @@
 mod tests;
 
 use std::{
+    collections::HashMap,
     env, fs,
     io::{self, BufRead, BufReader, Read, Write},
     os::windows::{
@@ -11,9 +12,9 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -42,6 +43,7 @@ use super::Attachment;
 
 const VERSION: u32 = 1;
 const TIMEOUT: Duration = Duration::from_secs(60);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MAX_LINE: u64 = 8 * 1024 * 1024;
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 
@@ -55,7 +57,6 @@ pub enum TaskEvent {
 pub struct Task {
     cancel: Arc<AtomicBool>,
     pub events: Receiver<TaskEvent>,
-    worker: Option<JoinHandle<()>>,
 }
 
 impl Task {
@@ -67,9 +68,6 @@ impl Task {
 impl Drop for Task {
     fn drop(&mut self) {
         self.cancel();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
     }
 }
 
@@ -107,58 +105,86 @@ enum Message {
     Error { message: String },
 }
 
-pub fn start(
-    entry: PathBuf,
-    command_id: String,
-    query: String,
-    attachments: Vec<Attachment>,
-    ctx: Context,
-) -> Result<Task, String> {
-    let working_dir = super::resource_root().map_err(|error| format!("找不到应用目录：{error}"))?;
-    let interpreter = interpreter(&working_dir);
-    if !interpreter.is_absolute() || !interpreter.is_file() {
-        let help = if cfg!(feature = "packaged") {
-            "请重新安装 AURIX，或检查 AURIX_PYTHON 设置。"
-        } else {
-            "请按 README 设置项目虚拟环境，或将 AURIX_PYTHON 设为解释器的绝对路径。"
-        };
-        return Err(format!(
-            "找不到 Python 解释器：{}。{help}",
-            interpreter.display(),
-        ));
-    }
+#[derive(Default)]
+pub(super) struct WorkerPool {
+    queues: Mutex<HashMap<String, Sender<Pending>>>,
+}
 
-    let (sender, events) = mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let worker_cancel = Arc::clone(&cancel);
-    let worker = thread::Builder::new()
-        .name("python-plugin".into())
-        .spawn(move || {
-            let timeout = Instant::now() + TIMEOUT;
-            let notify = |event| {
-                let _ = sender.send(event);
-                ctx.request_repaint();
+impl WorkerPool {
+    pub(super) fn start(
+        &self,
+        plugin_id: String,
+        entry: PathBuf,
+        command_id: String,
+        query: String,
+        attachments: Vec<Attachment>,
+        ctx: Context,
+    ) -> Result<Task, String> {
+        let working_dir =
+            super::resource_root().map_err(|error| format!("找不到应用目录：{error}"))?;
+        let interpreter = interpreter(&working_dir);
+        if !interpreter.is_absolute() || !interpreter.is_file() {
+            let help = if cfg!(feature = "packaged") {
+                "请重新安装 AURIX，或检查 AURIX_PYTHON 设置。"
+            } else {
+                "请按 README 设置项目虚拟环境，或将 AURIX_PYTHON 设为解释器的绝对路径。"
             };
-            let execution = Execution {
-                interpreter,
-                working_dir,
-                entry,
+            return Err(format!(
+                "找不到 Python 解释器：{}。{help}",
+                interpreter.display()
+            ));
+        }
+        self.submit(
+            plugin_id,
+            Execution {
+                launch: Launch {
+                    interpreter,
+                    working_dir,
+                    entry,
+                },
                 command_id,
                 query,
                 attachments,
-            };
-            let event = match execute(execution, &worker_cancel, timeout, &notify) {
-                Ok(event) => event,
-                Err(error) => TaskEvent::Error(error),
-            };
-            notify(event);
-        })
-        .map_err(|error| format!("无法启动任务：{error}"))?;
-    Ok(Task {
-        cancel,
-        events,
-        worker: Some(worker),
-    })
+            },
+            ctx,
+            TIMEOUT,
+            IDLE_TIMEOUT,
+        )
+    }
+
+    fn submit(
+        &self,
+        plugin_id: String,
+        execution: Execution,
+        ctx: Context,
+        timeout: Duration,
+        idle_timeout: Duration,
+    ) -> Result<Task, String> {
+        let (sender, events) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut pending = Pending {
+            execution,
+            cancel: Arc::clone(&cancel),
+            deadline: Instant::now() + timeout,
+            sender,
+            ctx,
+        };
+        let mut queues = self.queues.lock().unwrap();
+        if let Some(queue) = queues.get(&plugin_id) {
+            match queue.send(pending) {
+                Ok(()) => return Ok(Task { cancel, events }),
+                Err(error) => pending = error.0,
+            }
+        }
+        let (queue, requests) = mpsc::channel();
+        queue.send(pending).map_err(|_| "无法排入 Python 请求。")?;
+        thread::Builder::new()
+            .name(format!("python-{plugin_id}"))
+            .spawn(move || run_worker(requests, idle_timeout))
+            .map_err(|error| format!("无法启动任务：{error}"))?;
+        queues.insert(plugin_id, queue);
+        Ok(Task { cancel, events })
+    }
 }
 
 fn interpreter(root: &Path) -> PathBuf {
@@ -172,17 +198,63 @@ fn interpreter(root: &Path) -> PathBuf {
     }
 }
 
-struct Execution {
+#[derive(PartialEq, Eq)]
+struct Launch {
     interpreter: PathBuf,
     working_dir: PathBuf,
     entry: PathBuf,
+}
+
+struct Execution {
+    launch: Launch,
     command_id: String,
     query: String,
     attachments: Vec<Attachment>,
 }
 
+struct Pending {
+    execution: Execution,
+    cancel: Arc<AtomicBool>,
+    deadline: Instant,
+    sender: Sender<TaskEvent>,
+    ctx: Context,
+}
+
+fn run_worker(requests: Receiver<Pending>, idle_timeout: Duration) {
+    let mut process = None;
+    loop {
+        let request = match requests.recv_timeout(idle_timeout) {
+            Ok(request) => request,
+            Err(RecvTimeoutError::Timeout) => {
+                process = None;
+                match requests.recv() {
+                    Ok(request) => request,
+                    Err(_) => return,
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let notify = |event| {
+            let _ = request.sender.send(event);
+            request.ctx.request_repaint();
+        };
+        let event = match execute(
+            request.execution,
+            &mut process,
+            &request.cancel,
+            request.deadline,
+            &notify,
+        ) {
+            Ok(event) => event,
+            Err(error) => TaskEvent::Error(error),
+        };
+        notify(event);
+    }
+}
+
 fn execute(
     execution: Execution,
+    process: &mut Option<WorkerProcess>,
     cancel: &AtomicBool,
     deadline: Instant,
     notify: &impl Fn(TaskEvent),
@@ -222,88 +294,149 @@ fn execute(
         query: execution.query,
     };
 
-    let job = ProcessJob::create().map_err(|error| format!("无法创建 Python 任务：{error}"))?;
-    let mut child = Command::new(execution.interpreter)
-        .args([
-            "-X",
-            "utf8",
-            "-B",
-            "-u",
-            "-m",
-            "xl_tools_runtime",
-            "--entry",
-        ])
-        .arg(execution.entry)
-        .arg("--env-file")
-        .arg(execution.working_dir.join(".env"))
-        .current_dir(execution.working_dir)
-        .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("无法启动 Python：{error}"))?;
-    // A virtual environment can spawn the real interpreter from its launcher.
-    // Place the launcher in the job before it runs so its descendants inherit the job.
-    if let Err(error) = job
-        .assign(&child)
-        .and_then(|()| resume_initial_thread(&child))
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(format!("无法管理 Python 子进程：{error}"));
+    let mut line = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+    line.push(b'\n');
+    if line.len() as u64 > MAX_LINE {
+        return Err("插件输入过大。请缩小输入后重试。".into());
+    }
+    if let Some(event) = stop_requested(cancel, deadline) {
+        return Ok(event);
+    }
+    if process.as_mut().is_some_and(|worker| {
+        worker.launch != execution.launch || !matches!(worker.child.try_wait(), Ok(None))
+    }) {
+        *process = None;
+    }
+    if process.is_none() {
+        *process = Some(WorkerProcess::launch(execution.launch)?);
+    }
+    let worker = process.as_ref().unwrap();
+    let outcome = worker.input.as_ref().unwrap().send(line).map_or_else(
+        |_| Err("无法写入 Python 请求。".into()),
+        |()| {
+            supervise(
+                worker.responses.as_ref().unwrap(),
+                &request_id,
+                cancel,
+                deadline,
+                notify,
+            )
+        },
+    );
+    match outcome {
+        Ok(Supervised::Complete(event)) => Ok(event),
+        Ok(Supervised::Interrupted(event)) => {
+            *process = None;
+            Ok(event)
+        }
+        Err(error) => {
+            if let Some(mut worker) = process.take() {
+                worker.stop();
+                if worker
+                    .log
+                    .lock()
+                    .unwrap()
+                    .contains("No module named xl_tools_runtime")
+                {
+                    return Err(
+                        "找不到 Python 运行包。请按 README 将 ./python 安装到项目虚拟环境。".into(),
+                    );
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
+struct WorkerProcess {
+    launch: Launch,
+    child: Child,
+    job: Option<ProcessJob>,
+    input: Option<Sender<Vec<u8>>>,
+    responses: Option<Receiver<Result<Response, String>>>,
+    threads: Vec<JoinHandle<()>>,
+    log: Arc<Mutex<String>>,
+}
+
+impl WorkerProcess {
+    fn launch(launch: Launch) -> Result<Self, String> {
+        let job = ProcessJob::create().map_err(|error| format!("无法创建 Python 任务：{error}"))?;
+        let mut child = Command::new(&launch.interpreter)
+            .args([
+                "-X",
+                "utf8",
+                "-B",
+                "-u",
+                "-m",
+                "xl_tools_runtime",
+                "--worker",
+                "--entry",
+            ])
+            .arg(&launch.entry)
+            .arg("--env-file")
+            .arg(launch.working_dir.join(".env"))
+            .current_dir(&launch.working_dir)
+            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("无法启动 Python：{error}"))?;
+        // A virtual environment can spawn the real interpreter from its launcher.
+        // Place the launcher in the job before it runs so its descendants inherit the job.
+        if let Err(error) = job
+            .assign(&child)
+            .and_then(|()| resume_initial_thread(&child))
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("无法管理 Python 子进程：{error}"));
+        }
+
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let (input, writes) = mpsc::channel::<Vec<u8>>();
+        let (sender, responses) = mpsc::sync_channel(32);
+        let writer = thread::spawn(move || {
+            for line in writes {
+                if stdin.write_all(&line).is_err() {
+                    break;
+                }
+            }
+        });
+        let reader = thread::spawn(move || read_responses(stdout, sender));
+        let log = Arc::new(Mutex::new(String::new()));
+        let logger = thread::spawn({
+            let log = Arc::clone(&log);
+            let entry = launch.entry.clone();
+            move || read_log(stderr, &entry, &log)
+        });
+        Ok(Self {
+            launch,
+            child,
+            job: Some(job),
+            input: Some(input),
+            responses: Some(responses),
+            threads: vec![writer, reader, logger],
+            log,
+        })
     }
 
-    let mut stdin = child.stdin.take().expect("piped stdin");
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
-    let (sender, responses) = mpsc::sync_channel(32);
-    let writer = thread::spawn(move || -> io::Result<()> {
-        serde_json::to_writer(&mut stdin, &request).map_err(io::Error::other)?;
-        stdin.write_all(b"\n")
-    });
-    let reader = thread::spawn(move || read_responses(stdout, sender));
-    let logger = thread::spawn(move || read_log(stderr));
-    let outcome = supervise(
-        &mut child,
-        &responses,
-        &request_id,
-        cancel,
-        deadline,
-        notify,
-    );
-    drop(responses);
-    drop(job);
-    let status = child
-        .wait()
-        .map_err(|error| format!("无法回收 Python 进程：{error}"));
-    let _ = reader.join();
-    let written = writer.join().ok().and_then(Result::err);
-    let log = logger.join().unwrap_or_default();
-    if !log.trim().is_empty() {
-        super::log_diagnostics(&[format!("Python ({request_id}): {}", log.trim_end())]);
-    }
-    match outcome {
-        Ok(Some(event)) => Ok(event),
-        Err(error) => Err(error),
-        Ok(None) => {
-            let status = status?;
-            if log.contains("No module named xl_tools_runtime") {
-                return Err(
-                    "找不到 Python 运行包。请按 README 将 ./python 安装到项目虚拟环境。".into(),
-                );
-            }
-            let detail = log
-                .lines()
-                .rev()
-                .find(|line| !line.trim().is_empty())
-                .map(str::to_owned)
-                .or_else(|| written.map(|error| error.to_string()));
-            Err(match detail {
-                Some(detail) => format!("Python 未完成命令（{status}）：{detail}"),
-                None => format!("Python 未返回结果（{status}）。"),
-            })
+    fn stop(&mut self) {
+        self.input.take();
+        self.responses.take();
+        self.job.take();
+        let _ = self.child.wait();
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
         }
+    }
+}
+
+impl Drop for WorkerProcess {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -319,40 +452,41 @@ fn stop_requested(cancel: &AtomicBool, deadline: Instant) -> Option<TaskEvent> {
     }
 }
 
+enum Supervised {
+    Complete(TaskEvent),
+    Interrupted(TaskEvent),
+}
+
 fn supervise(
-    child: &mut Child,
     responses: &Receiver<Result<Response, String>>,
     request_id: &str,
     cancel: &AtomicBool,
     deadline: Instant,
     notify: &impl Fn(TaskEvent),
-) -> Result<Option<TaskEvent>, String> {
-    let mut terminal = None;
-    let mut eof = false;
+) -> Result<Supervised, String> {
     loop {
         if let Some(event) = stop_requested(cancel, deadline) {
-            return Ok(Some(event));
-        }
-        if eof {
-            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-                return Ok(if status.success() { terminal } else { None });
-            }
-            thread::sleep(Duration::from_millis(20));
-            continue;
+            return Ok(Supervised::Interrupted(event));
         }
         match responses.recv_timeout(Duration::from_millis(20)) {
             Ok(response) => {
                 let response = response?;
-                if response.request_id != request_id || terminal.is_some() {
-                    return Err("Python 响应的请求 ID 或消息顺序无效。".into());
+                if response.request_id != request_id {
+                    return Err("Python 响应的请求 ID 无效。".into());
                 }
                 match response.message {
                     Message::Progress { message } => notify(TaskEvent::Progress(message)),
-                    Message::Result { text } => terminal = Some(TaskEvent::Result(text)),
-                    Message::Error { message } => terminal = Some(TaskEvent::Error(message)),
+                    Message::Result { text } => {
+                        return Ok(Supervised::Complete(TaskEvent::Result(text)));
+                    }
+                    Message::Error { message } => {
+                        return Ok(Supervised::Complete(TaskEvent::Error(message)));
+                    }
                 }
             }
-            Err(RecvTimeoutError::Disconnected) => eof = true,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err("Python 未返回结果，进程已停止。".into());
+            }
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
@@ -382,16 +516,21 @@ fn read_responses(stdout: impl Read, sender: mpsc::SyncSender<Result<Response, S
     }
 }
 
-fn read_log(mut stderr: impl Read) -> String {
-    let mut tail = Vec::new();
-    let mut buffer = [0; 4096];
-    while let Ok(count @ 1..=4096) = stderr.read(&mut buffer) {
-        tail.extend_from_slice(&buffer[..count]);
-        if tail.len() > 8192 {
-            tail.drain(..tail.len() - 8192);
+fn read_log(stderr: impl Read, entry: &Path, last_line: &Mutex<String>) {
+    let mut stderr = BufReader::new(stderr);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut stderr).take(8192).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let text = String::from_utf8_lossy(&line);
+        if !text.trim().is_empty() {
+            *last_line.lock().unwrap() = text.trim_end().to_owned();
+            super::log_diagnostics(&[format!("Python ({}): {}", entry.display(), text.trim_end())]);
         }
     }
-    String::from_utf8_lossy(&tail).into_owned()
 }
 
 pub(super) struct TaskFiles(PathBuf);

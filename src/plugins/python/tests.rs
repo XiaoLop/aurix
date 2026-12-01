@@ -1,20 +1,27 @@
 use super::*;
 
 fn execution(entry: PathBuf, command_id: &str, attachments: Vec<Attachment>) -> Execution {
-    let working_dir = crate::plugins::resource_root().unwrap();
+    let runtime_root = crate::plugins::resource_root().unwrap();
     Execution {
-        interpreter: interpreter(&working_dir),
-        working_dir,
-        entry,
+        launch: Launch {
+            interpreter: interpreter(&runtime_root),
+            working_dir: entry.parent().unwrap().into(),
+            entry,
+        },
         command_id: command_id.into(),
         query: "  中文要求  ".into(),
         attachments,
     }
 }
 
-fn run(execution: Execution, notify: impl Fn(TaskEvent)) -> TaskEvent {
+fn run(
+    process: &mut Option<WorkerProcess>,
+    execution: Execution,
+    notify: impl Fn(TaskEvent),
+) -> TaskEvent {
     execute(
         execution,
+        process,
         &AtomicBool::new(false),
         Instant::now() + Duration::from_secs(10),
         &notify,
@@ -48,7 +55,9 @@ def run(command_id, attachments, query, progress):
     .unwrap();
     let pdf = fixture.path().join("一 中文.PDF");
     let progress_seen = AtomicBool::new(false);
+    let mut process = None;
     let first = run(
+        &mut process,
         execution(
             entry.clone(),
             "first",
@@ -68,7 +77,9 @@ def run(command_id, attachments, query, progress):
     );
     assert!(progress_seen.load(Ordering::Relaxed));
 
+    let pid = process.as_ref().unwrap().child.id();
     let second = run(
+        &mut process,
         execution(
             entry,
             "second",
@@ -82,6 +93,7 @@ def run(command_id, attachments, query, progress):
     let path = Path::new(&path);
     assert_eq!(path.file_name().unwrap(), "image-0.png");
     assert!(!path.parent().unwrap().exists());
+    assert_eq!(process.as_ref().unwrap().child.id(), pid);
 }
 
 #[test]
@@ -97,6 +109,8 @@ def run(command_id, attachments, query, progress):
     import sys
     import time
 
+    if command_id == "next":
+        return query
     if command_id == "invalid":
         sys.__stdout__.write("invalid protocol\n")
     elif command_id == "wrong-id":
@@ -111,8 +125,10 @@ def run(command_id, attachments, query, progress):
     )
     .unwrap();
     let cancel = AtomicBool::new(false);
+    let mut process = None;
     let cancelled = execute(
         execution(entry.clone(), "slow", vec![]),
+        &mut process,
         &cancel,
         Instant::now() + Duration::from_secs(10),
         &|event| {
@@ -123,15 +139,26 @@ def run(command_id, attachments, query, progress):
     )
     .unwrap();
     assert!(matches!(cancelled, TaskEvent::Cancelled));
+    assert!(process.is_none());
+    assert!(
+        matches!(run(&mut process, execution(entry.clone(), "next", vec![]), |_| {}),
+        TaskEvent::Result(text) if text == "  中文要求  ")
+    );
 
     let timed_out = execute(
         execution(entry.clone(), "slow", vec![]),
+        &mut process,
         &AtomicBool::new(false),
         Instant::now() + Duration::from_millis(500),
         &|_| {},
     )
     .unwrap();
     assert!(matches!(timed_out, TaskEvent::Error(message) if message.contains("超时")));
+    assert!(process.is_none());
+    assert!(
+        matches!(run(&mut process, execution(entry.clone(), "next", vec![]), |_| {}),
+        TaskEvent::Result(text) if text == "  中文要求  ")
+    );
 
     for (command, expected) in [
         ("invalid", "解析"),
@@ -140,10 +167,92 @@ def run(command_id, attachments, query, progress):
     ] {
         let outcome = execute(
             execution(entry.clone(), command, vec![]),
+            &mut process,
             &AtomicBool::new(false),
             Instant::now() + Duration::from_secs(10),
             &|_| {},
         );
         assert!(matches!(outcome, Err(error) if error.contains(expected)));
+        assert!(process.is_none());
+        assert!(
+            matches!(run(&mut process, execution(entry.clone(), "next", vec![]), |_| {}),
+            TaskEvent::Result(text) if text == "  中文要求  ")
+        );
     }
+}
+
+#[test]
+#[ignore = "requires the Python runtime described in README"]
+fn calculator_reuses_worker_across_debounce_and_reclaims_it_when_idle() {
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+
+    let fixture = TaskFiles::for_test();
+    let entry = fixture.path().join("main.py");
+    fs::write(
+        fixture.path().join("calculator.py"),
+        include_str!("../../../plugins/calculator/main.py"),
+    )
+    .unwrap();
+    fs::write(
+        &entry,
+        r#"
+import os
+import calculator
+
+def run(command_id, attachments, query, progress):
+    return f"{os.getpid()}:{calculator.run(command_id, attachments, query, progress)}"
+"#,
+    )
+    .unwrap();
+
+    let pool = WorkerPool::default();
+    let submit = |id: &str, query: &str, expected: &str| {
+        let mut execution = execution(entry.clone(), "calculate", vec![]);
+        execution.query = query.into();
+        let start = Instant::now();
+        let task = pool
+            .submit(
+                id.into(),
+                execution,
+                Context::default(),
+                Duration::from_secs(10),
+                Duration::from_secs(1),
+            )
+            .unwrap();
+        let TaskEvent::Result(text) = task.events.recv_timeout(Duration::from_secs(10)).unwrap()
+        else {
+            panic!("calculator did not return a result");
+        };
+        let (pid, result) = text.split_once(':').unwrap();
+        assert_eq!(result, expected);
+        (pid.parse::<u32>().unwrap(), start.elapsed())
+    };
+    let (pid, cold) = submit("calculator", "1+2", "3");
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    assert!(!handle.is_null());
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut warm = Vec::new();
+    for (query, expected) in [("1+22", "23"), ("1+220", "221"), ("1+220*2", "441")] {
+        thread::sleep(Duration::from_millis(120));
+        let (next_pid, latency) = submit("calculator", query, expected);
+        assert_eq!(pid, next_pid);
+        warm.push(latency);
+    }
+    let (other_pid, other_cold) = submit("other-calculator", "2+2", "4");
+    assert_ne!(pid, other_pid);
+    assert_eq!(
+        unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) },
+        WAIT_TIMEOUT
+    );
+    assert_eq!(
+        unsafe { WaitForSingleObject(handle.as_raw_handle(), 5_000) },
+        WAIT_OBJECT_0
+    );
+    let (_, after_idle) = submit("calculator", "3+3", "6");
+    println!(
+        "calculator latency: cold={cold:?}, other cold={other_cold:?}, warm={warm:?}, after idle={after_idle:?}"
+    );
 }

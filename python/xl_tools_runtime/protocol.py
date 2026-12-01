@@ -4,6 +4,7 @@ from pathlib import Path
 
 VERSION = 1
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MAX_REQUEST_BYTES = 8 * 1024 * 1024
 
 
 class PluginError(Exception):
@@ -11,9 +12,11 @@ class PluginError(Exception):
 
 
 def read_request(stdin):
-    line = stdin.readline()
-    if not line.endswith(b"\n") or stdin.read(1):
-        raise ValueError("应收到一条以换行结尾的请求")
+    line = stdin.readline(MAX_REQUEST_BYTES + 1)
+    if not line:
+        return None
+    if len(line) > MAX_REQUEST_BYTES or not line.endswith(b"\n"):
+        raise ValueError("请求超过大小限制或缺少换行")
     request = json.loads(line.decode("utf-8"))
     if not isinstance(request, dict) or type(request.get("version")) is not int:
         raise ValueError("请求格式无效")
