@@ -12,7 +12,7 @@ use eframe::egui::{
     self, Align2, Color32, Context, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke,
     StrokeKind, UiBuilder, Vec2, pos2, vec2,
 };
-use std::{cmp::Reverse, path::Path};
+use std::{borrow::Cow, cmp::Reverse, path::Path};
 
 #[cfg(test)]
 use std::path::PathBuf;
@@ -379,12 +379,14 @@ impl Palette {
                     self.results(registry, apps)
                 };
                 let show_list = !results.is_empty();
-                self.selected = self
+                let selected = self
                     .selected_key
                     .as_ref()
-                    .and_then(|key| results.iter().position(|result| result.has_key(key)))
-                    .unwrap_or(0);
-                self.selected_key = results.get(self.selected).map(Candidate::key);
+                    .and_then(|key| results.iter().position(|result| result.has_key(key)));
+                self.selected = selected.unwrap_or(0);
+                if selected.is_none() {
+                    self.selected_key = None;
+                }
                 let attachment_height = self.commands.attachment_height();
                 let task_height = if translating {
                     translation::HEIGHT
@@ -747,6 +749,7 @@ impl Palette {
                                                 rows_ui.set_clip_rect(list_clip);
                                                 let rp = rows_ui.painter().clone();
                                                 let count = results.len();
+                                                let previous_selection = self.selected;
                                                 self.selected =
                                                     (self.selected + count + keys.1 % count
                                                         - keys.0 % count)
@@ -765,8 +768,9 @@ impl Palette {
                                                     rows_ui, rows, count, enabled && !inputs_changed,
                                                 );
                                                 if !inputs_changed {
-                                                    self.selected_key =
-                                                        Some(results[self.selected].key());
+                                                    if self.selected != previous_selection || keys.0 != 0 || keys.1 != 0 {
+                                                        self.selected_key = Some(results[self.selected].key());
+                                                    }
                                                     if keys.2 {
                                                         action = results[self.selected].action(&self.query);
                                                     }
@@ -791,6 +795,11 @@ impl Palette {
                                                     }
                                                     let (name, description, row_icon, kind, tint) =
                                                         result.row();
+                                                    let (name, description) = if matches!(result, Candidate::Responsive(..)) {
+                                                        (responsive::preview_text(name), responsive::excerpt(description, 400))
+                                                    } else {
+                                                        (Cow::Borrowed(name), Cow::Borrowed(description))
+                                                    };
                                                     let row = Rect::from_min_size(
                                                         rows.min + vec2(0.0, row_index as f32 * ROW_STEP),
                                                         vec2(row_width, ROW_HEIGHT),
@@ -801,12 +810,12 @@ impl Palette {
                                                             pill_button(
                                                                 ui,
                                                                 row,
-                                                                name,
+                                                                &name,
                                                                 enabled && !inputs_changed,
                                                                 selected,
                                                                 14,
                                                             )
-                                                            .on_hover_text(description)
+                                                            .on_hover_text(description.as_ref())
                                                         })
                                                         .inner;
                                                     if response.clicked() {
@@ -842,6 +851,16 @@ impl Palette {
                                                             ),
                                                             Color32::WHITE,
                                                         );
+                                                    } else if let Candidate::Responsive(command, Ok(text)) = result
+                                                        && let Some(color) = responsive::preview_color(&command.id, text)
+                                                    {
+                                                        rp.rect(
+                                                            Rect::from_center_size(icon_center, Vec2::splat(20.0)),
+                                                            5,
+                                                            color,
+                                                            Stroke::new(1.0_f32, RIM),
+                                                            StrokeKind::Inside,
+                                                        );
                                                     } else {
                                                         icon(
                                                             &rp,
@@ -860,7 +879,7 @@ impl Palette {
                                                         &name_painter,
                                                         row.left_center() + vec2(50.0, 0.0),
                                                         Align2::LEFT_CENTER,
-                                                        name,
+                                                        &name,
                                                         14.5,
                                                         TEXT,
                                                     );
@@ -974,6 +993,12 @@ impl Palette {
     fn results<'a>(&self, registry: &'a Registry, apps: &'a [IndexedApp]) -> Vec<Candidate<'a>> {
         let attachments = self.commands.attachments();
         let mut commands = registry.matching(&self.query, &attachments);
+        if commands
+            .iter()
+            .any(|command| command.uses_keyword && command.trigger == Trigger::Responsive)
+        {
+            commands.retain(|command| !command.is_fallback);
+        }
         let now = timestamp();
         let normalized_query = self.query.trim().to_lowercase();
         commands.sort_by_cached_key(|command| {
@@ -1420,6 +1445,94 @@ mod tests {
         );
         assert!(matches!(action, Some(Action::CopyResponsiveResult(_, text)) if text == "21"));
         assert_eq!(palette.query, "1+20");
+    }
+
+    #[test]
+    #[ignore = "requires the Python runtime described in README"]
+    fn utility_previews_copy_current_results_or_show_actionable_errors() {
+        use std::time::{Duration, Instant};
+
+        let registry = registry();
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        let cases = [
+            ("unit 10 km to m", Ok("10000 m")),
+            ("unit 32 f to c", Ok("0 c")),
+            ("base -ff 16 to 2", Ok("-11111111")),
+            ("ts 1700000000", Ok("2023-11-14T22:13:20Z")),
+            ("tsms 2023-11-14T22:13:20.001Z", Ok("1700000000001")),
+            ("B64 encode AURIX", Ok("QVVSSVg=")),
+            ("b64 decode IA==", Ok(" ")),
+            ("url encode 搜索 &+", Ok("%E6%90%9C%E7%B4%A2%20%26%2B")),
+            ("url decode %E6%90%9C%E7%B4%A2%20%26%2B", Ok("搜索 &+")),
+            (
+                r#"json {"n":123.4567890123456789,"n":[1,{}]}"#,
+                Ok("{\n  \"n\": 123.4567890123456789,\n  \"n\": [\n    1,\n    {}\n  ]\n}"),
+            ),
+            (
+                "color #abc",
+                Ok("#AABBCC  ·  rgb(170, 187, 204)  ·  hsl(210, 25.0%, 73.3%)"),
+            ),
+            ("json {,}", Err("JSON 格式无效")),
+        ];
+        for (query, expected) in cases {
+            palette.query = query.into();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (id, preview) = loop {
+                frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+                let candidates = palette.results(&registry, &[]);
+                if let Some(Candidate::Responsive(command, preview)) = candidates.first() {
+                    break (command.id.clone(), preview.clone());
+                }
+                assert!(
+                    candidates.is_empty(),
+                    "转换等待期间不应触发其他命令：{query}"
+                );
+                assert!(Instant::now() < deadline, "等待转换预览超时：{query}");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let action = frame(
+                &ctx,
+                &mut palette,
+                &registry,
+                egui::RawInput {
+                    events: vec![key(Key::Enter)],
+                    ..Default::default()
+                },
+            );
+            match expected {
+                Ok(expected) => {
+                    assert_eq!(preview.as_deref(), Ok(expected), "{query}");
+                    assert!(
+                        matches!(action, Some(Action::CopyResponsiveResult(selected, text)) if selected == id && text == expected),
+                        "{query}"
+                    );
+                    if query.starts_with("color ") {
+                        assert_eq!(
+                            responsive::preview_color(&id, expected),
+                            Some(Color32::from_rgb(170, 187, 204))
+                        );
+                    }
+                }
+                Err(message) => {
+                    assert!(preview.unwrap_err().contains(message), "{query}");
+                    assert!(action.is_none());
+                }
+            }
+            assert_eq!(palette.query, query);
+        }
+        assert!(
+            registry
+                .matching("unitary", &[])
+                .iter()
+                .all(|command| !command.uses_keyword)
+        );
+        assert!(
+            registry
+                .matching("unit", &[])
+                .iter()
+                .any(|command| command.uses_keyword)
+        );
     }
 
     #[test]

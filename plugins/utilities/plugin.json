@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "utilities",
+  "runtime": "python",
+  "entry": "main.py",
+  "commands": [
+    {
+      "id": "unit",
+      "title": "单位",
+      "description": "例如 unit 10 km to mi",
+      "trigger": "responsive",
+      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["unit"] } }
+    },
+    {
+      "id": "base",
+      "title": "进制",
+      "description": "例如 base ff 16 to 10",
+      "trigger": "responsive",
+      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["base"] } }
+    },
+    {
+      "id": "timestamp",
+      "title": "时间戳",
+      "description": "例如 ts 1700000000 或 tsms 2023-11-14T22:13:20Z",
+      "trigger": "responsive",
+      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["ts", "tsms"] } }
+    },
+    {
+      "id": "base64",
+      "title": "Base64",
+      "description": "例如 b64 encode AURIX",
+      "trigger": "responsive",
+      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["b64", "base64"] } }
+    },
+    {
+      "id": "url",
+      "title": "URL",
+      "description": "例如 url decode AURIX%20tools",
+      "trigger": "responsive",
+      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["url"] } }
+    },
+    {
+      "id": "json",
+      "title": "JSON",
+      "description": "例如 json {\"name\":\"AURIX\"}",
+      "trigger": "responsive",
+      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["json"] } }
+    },
+    {
+      "id": "color",
+      "title": "颜色",
+      "description": "例如 color #2a9d8f",
+      "trigger": "responsive",
+      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["color"] } }
+    }
+  ]
+}
