@@ -139,8 +139,8 @@ impl Capture {
         let window = unsafe {
             CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-                w!("XLToolsCaptureOverlay"),
-                w!("XL Tools 截图"),
+                w!("AurixCaptureOverlay"),
+                w!("AURIX 截图"),
                 WS_POPUP,
                 origin.x,
                 origin.y,
@@ -377,7 +377,7 @@ fn register_overlay(instance: HINSTANCE) -> io::Result<()> {
             lpfnWndProc: Some(overlay_proc),
             hInstance: instance,
             hCursor: unsafe { LoadCursorW(ptr::null_mut(), IDC_CROSS) },
-            lpszClassName: w!("XLToolsCaptureOverlay"),
+            lpszClassName: w!("AurixCaptureOverlay"),
             ..Default::default()
         };
         if unsafe { RegisterClassW(&class) } == 0 {

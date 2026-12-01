@@ -25,8 +25,8 @@ use eframe::egui::{
 const PALETTE: Vec2 = vec2(580.0, 384.0);
 const DOCK_WIDTH: f32 = 76.0;
 const SHELF: Vec2 = vec2(316.0, 424.0);
-const DOCK_TITLE: &str = "XL Tools Dock";
-const SHELF_TITLE: &str = "XL Tools Files";
+const DOCK_TITLE: &str = "AURIX Dock";
+const SHELF_TITLE: &str = "AURIX Files";
 const SIDE_RADIUS: u8 = 24;
 const SIDE_INSET: u8 = 2;
 const FOCUS_ATTEMPTS: u8 = 12;
@@ -41,12 +41,12 @@ fn main() {
     let events = Rc::new(platform::HotkeyEvents::default());
     let hook_events = Rc::clone(&events);
     let options = eframe::NativeOptions {
-        viewport: window("XL Tools", PALETTE).with_drag_and_drop(true),
+        viewport: window("AURIX", PALETTE).with_drag_and_drop(true),
         event_loop_builder: Some(Box::new(move |builder| hook_events.install(builder))),
         ..Default::default()
     };
     if let Err(error) = eframe::run_native(
-        "XL Tools",
+        "AURIX",
         options,
         Box::new(move |cc| Ok(Box::new(Launcher::new(cc, events)?))),
     ) {
@@ -346,7 +346,7 @@ impl eframe::App for Launcher {
 
         // Keep both native viewports available so the next wake can reuse their GL surfaces.
         let dock_action = ctx.show_viewport_immediate(
-            ViewportId::from_hash_of("xl-tools-dock"),
+            ViewportId::from_hash_of("aurix-dock"),
             window(DOCK_TITLE, vec2(DOCK_WIDTH, layout.dock_height))
                 .with_drag_and_drop(false)
                 .with_position(dock_position)
@@ -372,7 +372,7 @@ impl eframe::App for Launcher {
             },
         );
         let shelf_action = ctx.show_viewport_immediate(
-            ViewportId::from_hash_of("xl-tools-shelf"),
+            ViewportId::from_hash_of("aurix-shelf"),
             window(SHELF_TITLE, SHELF)
                 .with_drag_and_drop(false)
                 .with_position(shelf_position)

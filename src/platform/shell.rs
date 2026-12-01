@@ -578,7 +578,7 @@ mod tests {
         unsafe { OleInitialize(None).unwrap() };
         let explorer = PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("explorer.exe");
         let shortcut =
-            std::env::temp_dir().join(format!("xl-tools-icon-{}.lnk", std::process::id()));
+            std::env::temp_dir().join(format!("aurix-icon-{}.lnk", std::process::id()));
         unsafe {
             let link: IShellLinkW =
                 CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();

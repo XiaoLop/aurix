@@ -8,7 +8,7 @@ from xl_tools_runtime.protocol import PluginError
 
 
 ENDPOINT = "https://openspeech.bytedance.com/api/v3/machine_translation/matx_translate"
-API_KEY_ENV = "XL_TOOLS_VOLCENGINE_API_KEY"
+API_KEY_ENV = "AURIX_VOLCENGINE_API_KEY"
 LANGUAGES = {"translate-to-zh": ("en", "zh"), "translate-to-en": ("zh", "en")}
 
 
@@ -16,9 +16,9 @@ def run(command_id, attachments, query, progress):
     if command_id not in LANGUAGES or attachments or not query.strip():
         raise PluginError("请输入要翻译的中文或英文。")
 
-    api_key = os.environ.get(API_KEY_ENV, "").strip()
+    api_key = os.environ.get(API_KEY_ENV, os.environ.get("XL_TOOLS_VOLCENGINE_API_KEY", "")).strip()
     if not api_key:
-        raise PluginError(f"请在项目根目录或 XL Tools 安装目录的 .env 中设置 {API_KEY_ENV}。")
+        raise PluginError(f"请在项目根目录或 AURIX 安装目录的 .env 中设置 {API_KEY_ENV}。")
 
     source, target = LANGUAGES[command_id]
     body = {

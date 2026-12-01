@@ -33,7 +33,7 @@ const FIXED_APP_ID: &str = "dock-fixed-app-placeholder";
 const LIST_PADDING: f32 = 16.0;
 const ANIM_TAU: f32 = 0.045;
 const MAX_PREVIEW_ICON_CACHE: usize = 24;
-const PANEL_TITLE: &str = "XL Tools · 应用";
+const PANEL_TITLE: &str = "AURIX · 应用";
 const PANEL_RADIUS: u8 = 18;
 
 type LoadedPreviewIcon = (PathBuf, u32, Option<egui::ColorImage>);
@@ -1012,7 +1012,7 @@ impl Dock {
             },
         );
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "XL 常驻应用")
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "AURIX 常驻应用")
         });
         let hovered = enabled && self.dragging.is_none() && response.hovered();
         let texture = self
@@ -1033,7 +1033,7 @@ impl Dock {
             );
         // Non-removable placeholder slot: clicking intentionally performs no action yet.
         let _ = response
-            .on_hover_text("XL 应用（常驻 · 暂未绑定功能）")
+            .on_hover_text("AURIX 应用（常驻 · 暂未绑定功能）")
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         animating
     }
@@ -1124,7 +1124,7 @@ impl Dock {
             .clamp(area.top(), (area.bottom() - panel_size.y).max(area.top()));
         let panel_pos = pos2(position.x, panel_y);
         ctx.show_viewport_immediate(
-            ViewportId::from_hash_of("xl-tools-dock-management"),
+            ViewportId::from_hash_of("aurix-dock-management"),
             ViewportBuilder::default()
                 .with_title(PANEL_TITLE)
                 .with_inner_size(panel_size)
@@ -1933,7 +1933,7 @@ mod tests {
     fn default_apps_use_the_same_click_and_management_as_other_apps() {
         let mut dock = Dock::default();
         let database =
-            std::env::temp_dir().join(format!("xl-tools-default-dock-{}.db", std::process::id()));
+            std::env::temp_dir().join(format!("aurix-default-dock-{}.db", std::process::id()));
         let mut catalog = Catalog::for_test(database.clone());
         let this_pc = catalog.items()[0].id;
         let cmd = catalog.items()[1].id;
@@ -2120,7 +2120,7 @@ mod tests {
     fn fixed_app_is_non_removable_and_click_is_noop() {
         let mut dock = Dock::default();
         let database = std::env::temp_dir()
-            .join(format!("xl-tools-fixed-dock-app-{}.db", std::process::id()));
+            .join(format!("aurix-fixed-dock-app-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&database);
         let mut catalog = Catalog::for_test(database.clone());
         let ctx = egui::Context::default();

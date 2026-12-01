@@ -154,7 +154,7 @@ fn bundled_commands_extract_pdf_and_read_png_dimensions() {
     let fixture = TaskFiles::for_test();
     let root = crate::plugins::resource_root().unwrap().join("plugins");
     let file = fixture.path().join("文本 报告.PDF");
-    write_pdf(&file, "BT /F1 16 Tf 24 32 Td (Hello XL Tools) Tj ET\n");
+    write_pdf(&file, "BT /F1 16 Tf 24 32 Td (Hello AURIX) Tj ET\n");
     let scanned = fixture.path().join("扫描.pdf");
     write_pdf(&scanned, "1 0 0 rg 10 10 20 20 re f\n");
     let damaged = fixture.path().join("损坏.pdf");
@@ -170,7 +170,7 @@ fn bundled_commands_extract_pdf_and_read_png_dimensions() {
             |_| {},
         )
     };
-    assert!(matches!(extract(file), TaskEvent::Result(text) if text == "Hello XL Tools"));
+    assert!(matches!(extract(file), TaskEvent::Result(text) if text == "Hello AURIX"));
     assert!(
         matches!(extract(scanned), TaskEvent::Error(message) if message.contains("没有可提取"))
     );

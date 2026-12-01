@@ -10,7 +10,7 @@ def run(command_id, attachments, query, progress):
         from pypdf import PdfReader
         from pypdf.errors import PyPdfError
     except ModuleNotFoundError as error:
-        raise PluginError("缺少 PDF 依赖。开发版请运行 uv sync --locked --extra pdf-tools，安装版请重新安装 XL Tools。") from error
+        raise PluginError("缺少 PDF 依赖。开发版请运行 uv sync --locked --extra pdf-tools，安装版请重新安装 AURIX。") from error
 
     path = Path(attachments[0]["path"])
     progress("正在读取 PDF…")

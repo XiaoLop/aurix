@@ -321,7 +321,7 @@ mod tests {
                 .unwrap()
                 .as_nanos();
             let root =
-                std::env::temp_dir().join(format!("xl-tools-{name}-{}-{now}", std::process::id()));
+                std::env::temp_dir().join(format!("aurix-{name}-{}-{now}", std::process::id()));
             fs::create_dir(&root).unwrap();
             Self(root)
         }

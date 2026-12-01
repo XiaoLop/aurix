@@ -1,4 +1,4 @@
-"""Build the XL Tools Windows installer with private Python and OCR runtimes."""
+"""Build the AURIX Windows installer with private Python and OCR runtimes."""
 
 import argparse
 import hashlib
@@ -49,7 +49,7 @@ def installer_compiler():
 def build_application(cargo):
     args = [
         cargo, "build", "--locked", "--release", "--features", "packaged",
-        "--bin", "xl-tools", "--message-format=json-render-diagnostics",
+        "--bin", "aurix", "--message-format=json-render-diagnostics",
     ]
     executable = None
     with subprocess.Popen(args, cwd=ROOT, stdout=subprocess.PIPE, text=True, encoding="utf-8") as build:
@@ -60,7 +60,7 @@ def build_application(cargo):
         if build.wait():
             raise subprocess.CalledProcessError(build.returncode, args)
     if executable is None or not executable.is_file():
-        raise RuntimeError("Cargo did not report the built XL Tools executable.")
+        raise RuntimeError("Cargo did not report the built AURIX executable.")
     return executable
 
 
@@ -135,7 +135,7 @@ def tesseract_directory(configured):
         ):
             return directory
     raise RuntimeError(
-        "Set XL_TOOLS_TESSERACT_DIR or --tesseract-dir to an absolute path containing "
+        "Set AURIX_TESSERACT_DIR or --tesseract-dir to an absolute path containing "
         "64-bit Tesseract 5 and tessdata/chi_sim.traineddata and tessdata/eng.traineddata."
     )
 
@@ -188,7 +188,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cargo", default="cargo")
     parser.add_argument("--uv", default="uv")
-    parser.add_argument("--tesseract-dir", default=os.environ.get("XL_TOOLS_TESSERACT_DIR"))
+    parser.add_argument(
+        "--tesseract-dir",
+        default=os.environ.get("AURIX_TESSERACT_DIR", os.environ.get("XL_TOOLS_TESSERACT_DIR")),
+    )
     args = parser.parse_args()
 
     if sys.platform != "win32":
@@ -199,15 +202,15 @@ def main():
         version = tomllib.load(manifest)["package"]["version"]
     output_dir = ROOT / "target" / "package"
     output_dir.mkdir(parents=True, exist_ok=True)
-    filename = f"XL-Tools-{version}-x64-Setup.exe"
+    filename = f"AURIX-{version}-x64-Setup.exe"
 
     executable = build_application(args.cargo)
-    with tempfile.TemporaryDirectory(prefix="xl-tools-package-") as directory:
+    with tempfile.TemporaryDirectory(prefix="aurix-package-") as directory:
         stage = Path(directory)
         stage_runtime(stage, args.uv)
         stage_ocr(stage, tesseract)
         payload = stage / "payload"
-        shutil.copyfile(executable, payload / "xl-tools.exe")
+        shutil.copyfile(executable, payload / "aurix.exe")
         env_file = ROOT / ".env"
         if env_file.is_file():
             shutil.copyfile(env_file, payload / env_file.name)

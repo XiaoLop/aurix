@@ -118,9 +118,9 @@ pub fn start(
     let interpreter = interpreter(&working_dir);
     if !interpreter.is_absolute() || !interpreter.is_file() {
         let help = if cfg!(feature = "packaged") {
-            "请重新安装 XL Tools，或检查 XL_TOOLS_PYTHON 设置。"
+            "请重新安装 AURIX，或检查 AURIX_PYTHON 设置。"
         } else {
-            "请按 README 设置项目虚拟环境，或将 XL_TOOLS_PYTHON 设为解释器的绝对路径。"
+            "请按 README 设置项目虚拟环境，或将 AURIX_PYTHON 设为解释器的绝对路径。"
         };
         return Err(format!(
             "找不到 Python 解释器：{}。{help}",
@@ -162,7 +162,7 @@ pub fn start(
 }
 
 fn interpreter(root: &Path) -> PathBuf {
-    if let Some(path) = env::var_os("XL_TOOLS_PYTHON") {
+    if let Some(path) = env::var_os("AURIX_PYTHON").or_else(|| env::var_os("XL_TOOLS_PYTHON")) {
         return PathBuf::from(path);
     }
     if cfg!(feature = "packaged") {
@@ -409,7 +409,7 @@ impl TaskFiles {
 
     fn create(request: u64) -> io::Result<Self> {
         let base = env::temp_dir();
-        let prefix = format!("xl-tools-{}-{request}", std::process::id());
+        let prefix = format!("aurix-{}-{request}", std::process::id());
         for suffix in 0..100 {
             let path = base.join(format!("{prefix}-{suffix}"));
             match fs::create_dir(&path) {

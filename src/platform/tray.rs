@@ -104,7 +104,7 @@ impl TrayState {
             hIcon: self.icon,
             ..notification(self.window.get())
         };
-        for (index, unit) in "XL Tools (Alt+X)".encode_utf16().enumerate() {
+        for (index, unit) in "AURIX (Alt+X)".encode_utf16().enumerate() {
             data.szTip[index] = unit;
         }
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -112,7 +112,7 @@ impl TrayState {
             if Shell_NotifyIconW(NIM_ADD, &data) != 0 {
                 Shell_NotifyIconW(NIM_SETVERSION, &data);
             } else {
-                eprintln!("Could not add the XL Tools notification icon");
+                eprintln!("Could not add the AURIX notification icon");
             }
         }
     }
@@ -202,7 +202,7 @@ fn show_menu(window: HWND) {
             menu,
             MF_STRING,
             TrayAction::Open as usize,
-            w!("打开 XL Tools"),
+            w!("打开 AURIX"),
         ) != 0
             && AppendMenuW(menu, MF_STRING, TrayAction::Exit as usize, w!("退出")) != 0
         {

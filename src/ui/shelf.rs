@@ -22,7 +22,7 @@ use super::{
 mod system_usage;
 use system_usage::UsageGauges;
 
-const PANEL_TITLE: &str = "XL Tools · 资料";
+const PANEL_TITLE: &str = "AURIX · 资料";
 const PANEL_RADIUS: u8 = 18;
 const FILE_ROW_HEIGHT: f32 = 40.0;
 const FOLDER_CARD_WIDTH: f32 = 86.0;
@@ -1002,7 +1002,7 @@ impl Shelf {
         );
 
         ctx.show_viewport_immediate(
-            ViewportId::from_hash_of("xl-tools-shelf-management"),
+            ViewportId::from_hash_of("aurix-shelf-management"),
             ViewportBuilder::default()
                 .with_title(PANEL_TITLE)
                 .with_inner_size(panel_size)
@@ -1250,7 +1250,7 @@ mod tests {
 
     impl Fixture {
         fn new(name: &str) -> Self {
-            let directory = std::env::temp_dir().join(format!("xl-tools-shelf-ui-test-{name}-{}", std::process::id()));
+            let directory = std::env::temp_dir().join(format!("aurix-shelf-ui-test-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&directory);
             fs::create_dir_all(&directory).unwrap();
             Self(directory)

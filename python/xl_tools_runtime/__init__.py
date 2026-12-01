@@ -1,1 +1,1 @@
-"""Runtime for XL Tools Python command plugins."""
+"""Runtime for AURIX Python command plugins."""

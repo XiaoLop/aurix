@@ -4,21 +4,27 @@ UV ?= uv
 
 empty :=
 space := $(empty) $(empty)
-xl-dev := $(LOCALAPPDATA)/XL Tools
-xl-dev-cargo := $(xl-dev)/cargo/bin/cargo.exe
-LLVM_MINGW ?= $(xl-dev)/toolchains/llvm-mingw
+aurix-dev := $(LOCALAPPDATA)/AURIX
+legacy-dev := $(LOCALAPPDATA)/XL Tools
+ifeq ($(wildcard $(subst $(space),\$(space),$(aurix-dev)/cargo/bin/cargo.exe)),)
+ifneq ($(wildcard $(subst $(space),\$(space),$(legacy-dev)/cargo/bin/cargo.exe)),)
+aurix-dev := $(legacy-dev)
+endif
+endif
+aurix-dev-cargo := $(aurix-dev)/cargo/bin/cargo.exe
+LLVM_MINGW ?= $(aurix-dev)/toolchains/llvm-mingw
 llvm-mingw-bin := $(LLVM_MINGW)/bin
 dev-cargo := cargo
 dev-temp := $(CURDIR)/target/temp
 
 # An isolated user install lets the launcher run from outside a Low Integrity workspace.
-ifneq ($(wildcard $(subst $(space),\$(space),$(xl-dev-cargo))),)
-dev-cargo := "$(xl-dev-cargo)"
-dev-temp := $(xl-dev)/build-temp
-dev package: export CARGO_HOME := $(xl-dev)/cargo
-dev package: export RUSTUP_HOME := $(xl-dev)/rustup
-dev package: export CARGO_TARGET_DIR := $(xl-dev)/dev-target
-dev package: export PATH := $(subst /,\,$(xl-dev)/cargo/bin);$(subst /,\,$(xl-dev)/mingw-tools/mingw64/bin);$(PATH)
+ifneq ($(wildcard $(subst $(space),\$(space),$(aurix-dev-cargo))),)
+dev-cargo := "$(aurix-dev-cargo)"
+dev-temp := $(aurix-dev)/build-temp
+dev package: export CARGO_HOME := $(aurix-dev)/cargo
+dev package: export RUSTUP_HOME := $(aurix-dev)/rustup
+dev package: export CARGO_TARGET_DIR := $(aurix-dev)/dev-target
+dev package: export PATH := $(subst /,\,$(aurix-dev)/cargo/bin);$(subst /,\,$(aurix-dev)/mingw-tools/mingw64/bin);$(PATH)
 else ifneq ($(wildcard target/temp/msys-binutils/mingw64/bin/dlltool.exe),)
 dev package: export PATH := $(subst /,\,$(CURDIR)/target/temp/msys-binutils/mingw64/bin);$(PATH)
 endif
@@ -36,11 +42,17 @@ endif
 dev package: export TMP := $(dev-temp)
 dev package: export TEMP := $(dev-temp)
 dev package: export TMPDIR := $(dev-temp)
-dev: export XL_TOOLS_DATA_DIR ?= $(CURDIR)/.xl-tools
+dev-data := $(CURDIR)/.aurix
+ifeq ($(wildcard .aurix/aurix.db),)
+ifneq ($(wildcard .xl-tools/xl-tools.db),)
+dev-data := $(CURDIR)/.xl-tools
+endif
+endif
+dev: export AURIX_DATA_DIR ?= $(if $(XL_TOOLS_DATA_DIR),$(XL_TOOLS_DATA_DIR),$(dev-data))
 dev:
 	@cmd /d /c if not exist "$(subst /,\,$(dev-temp))\." mkdir "$(subst /,\,$(dev-temp))"
-	$(dev-cargo) clean --locked -p xl-tools --profile dev
-	$(dev-cargo) run --locked --bin xl-tools
+	$(dev-cargo) clean --locked -p aurix --profile dev
+	$(dev-cargo) run --locked --bin aurix
 
 sync-plugins:
 	"$(UV)" sync --locked --all-extras

@@ -671,7 +671,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("xl-tools-app-index-{unique}"));
+        let root = std::env::temp_dir().join(format!("aurix-app-index-{unique}"));
         let programs = root.join("Programs");
         fs::create_dir_all(&programs).unwrap();
         let text = root.join("notes.txt");

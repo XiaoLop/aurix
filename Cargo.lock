@@ -90,6 +90,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "aurix"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "eframe",
+ "image",
+ "pinyin",
+ "raw-window-handle",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-core",
+ "windows-sys 0.61.2",
+ "winit",
+ "winresource",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2697,25 +2716,6 @@ name = "xkeysym"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
-
-[[package]]
-name = "xl-tools"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "eframe",
- "image",
- "pinyin",
- "raw-window-handle",
- "rusqlite",
- "serde",
- "serde_json",
- "windows",
- "windows-core",
- "windows-sys 0.61.2",
- "winit",
- "winresource",
-]
 
 [[package]]
 name = "xml-rs"

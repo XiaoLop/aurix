@@ -1,7 +1,7 @@
 # 目录结构与运行数据
 
 ```text
-xl-tools/
+aurix/
 ├── Cargo.toml、Cargo.lock       Rust 依赖和版本锁定
 ├── pyproject.toml、uv.lock      Python 项目、插件依赖和版本锁定
 ├── Makefile                     Windows 开发启动和安装包构建入口
@@ -39,15 +39,17 @@ xl-tools/
 
 | 位置或变量 | 用途 |
 | --- | --- |
-| `XL_TOOLS_DATA_DIR` | 指定可写的数据目录，适用于开发和直接运行 |
-| `.xl-tools/` | `make dev` 默认使用的仓库内数据目录 |
-| `%LOCALAPPDATA%\XL Tools\` | 直接运行程序时的默认数据目录 |
-| `xl-tools.db` | SQLite 数据库，保存固定应用、文件和文件夹及其顺序 |
+| `AURIX_DATA_DIR` | 指定可写的数据目录，适用于开发和直接运行 |
+| `.aurix/` | `make dev` 默认使用的仓库内数据目录 |
+| `%LOCALAPPDATA%\AURIX\` | 直接运行程序时的默认数据目录 |
+| `aurix.db` | SQLite 数据库，保存固定应用、文件和文件夹及其顺序 |
 | `plugins.log` | 数据目录下的插件清单加载错误日志 |
 | `.venv\Scripts\python.exe` | uv 同步的开发环境中的默认插件解释器 |
-| `%LOCALAPPDATA%\Programs\XL Tools\` | 安装版默认目录，包含程序、随附的 `python\` 和 `plugins\` |
+| `%LOCALAPPDATA%\Programs\AURIX\` | 安装版默认目录，包含程序、随附的 `python\` 和 `plugins\` |
 | `target/package/` | `make package` 生成的 Windows 安装包目录 |
-| `XL_TOOLS_PYTHON` | 覆盖插件解释器路径 |
+| `AURIX_PYTHON` | 覆盖插件解释器路径 |
+
+从 XL Tools 升级时，AURIX 会优先使用已有的 AURIX 数据库。尚无新库时，它会继续读取和写入原来的 `xl-tools.db`，包括开发目录 `.xl-tools/` 和默认目录 `%LOCALAPPDATA%\XL Tools\` 中的数据库。已有的 `XL_TOOLS_*` 环境变量仍然有效，同名设置以 `AURIX_*` 为先。插件可继续导入 `xl_tools_runtime.protocol`。
 
 首次使用 SQLite 时，左侧应用栏会包含默认应用和分隔线，右侧资源架为空。旧版 `apps.json` 和 `shelf.json` 保留在数据目录中，由旧版读取。
 

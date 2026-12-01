@@ -73,8 +73,8 @@ impl PinnedCapture {
         let window = unsafe {
             CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-                w!("XLToolsPinnedCapture"),
-                w!("XL Tools 贴图"),
+                w!("AurixPinnedCapture"),
+                w!("AURIX 贴图"),
                 WS_POPUP,
                 selection.position.x,
                 selection.position.y,
@@ -288,7 +288,7 @@ fn register_window(instance: HINSTANCE) -> io::Result<()> {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
             hCursor: unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW) },
-            lpszClassName: w!("XLToolsPinnedCapture"),
+            lpszClassName: w!("AurixPinnedCapture"),
             ..Default::default()
         };
         if unsafe { RegisterClassW(&class) } == 0 {
@@ -341,7 +341,7 @@ unsafe extern "system" fn window_proc(
                     MessageBoxW(
                         window,
                         message.as_ptr(),
-                        w!("XL Tools 贴图"),
+                        w!("AURIX 贴图"),
                         MB_ICONERROR | MB_OK,
                     )
                 };

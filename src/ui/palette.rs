@@ -346,7 +346,7 @@ impl Palette {
                     &header_painter,
                     pos2(island.left() + 52.0, island.top() + 24.0),
                     Align2::LEFT_CENTER,
-                    "XL Island",
+                    "AURIX",
                     14.5,
                     TEXT,
                 );

@@ -176,14 +176,14 @@ impl Hotkey {
     ) -> io::Result<Self> {
         let handle = cc.window_handle().map_err(io::Error::other)?;
         let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return Err(io::Error::other("XL Tools requires a Win32 window"));
+            return Err(io::Error::other("AURIX requires a Win32 window"));
         };
         let window = handle.hwnd.get() as HWND;
         let result =
             unsafe { RegisterHotKey(window, HOTKEY_ID, MOD_ALT | MOD_NOREPEAT, u32::from(b'X')) };
         if result == 0 {
             return Err(io::Error::other(format!(
-                "Could not register Alt+X. Close any app using the same shortcut and restart XL Tools.\n\n{}",
+                "Could not register Alt+X. Close any app using the same shortcut and restart AURIX.\n\n{}",
                 io::Error::last_os_error()
             )));
         }
@@ -198,7 +198,7 @@ impl Hotkey {
         }
         events.target.replace(Some((window, cc.egui_ctx.clone())));
         let tray = Tray::new(window)
-            .inspect_err(|error| eprintln!("Could not initialize the XL Tools tray: {error}"))
+            .inspect_err(|error| eprintln!("Could not initialize the AURIX tray: {error}"))
             .ok();
         Ok(Self {
             window,
@@ -301,12 +301,23 @@ impl Drop for Hotkey {
 }
 
 pub fn data_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("XL_TOOLS_DATA_DIR")
+    std::env::var_os("AURIX_DATA_DIR")
         .filter(|directory| !directory.is_empty())
+        .or_else(|| std::env::var_os("XL_TOOLS_DATA_DIR").filter(|directory| !directory.is_empty()))
         .map(std::path::PathBuf::from)
         .or_else(|| {
-            std::env::var_os("LOCALAPPDATA")
-                .map(|root| std::path::PathBuf::from(root).join("XL Tools"))
+            std::env::var_os("LOCALAPPDATA").map(|root| {
+                let root = std::path::PathBuf::from(root);
+                let current = root.join("AURIX");
+                let legacy = root.join("XL Tools");
+                if !current.join(crate::storage::DATABASE_FILE).exists()
+                    && legacy.join(crate::storage::LEGACY_DATABASE_FILE).is_file()
+                {
+                    legacy
+                } else {
+                    current
+                }
+            })
         })
 }
 
@@ -465,7 +476,7 @@ fn find_process_window(title: &[u16]) -> HWND {
 
 pub fn show_error(error: &str) {
     let message: Vec<_> = error.encode_utf16().chain([0]).collect();
-    let title: Vec<_> = "XL Tools".encode_utf16().chain([0]).collect();
+    let title: Vec<_> = "AURIX".encode_utf16().chain([0]).collect();
     unsafe {
         MessageBoxW(
             ptr::null_mut(),

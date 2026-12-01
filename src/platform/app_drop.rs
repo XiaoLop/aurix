@@ -336,7 +336,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("XL Tools 测试快捷方式-{now}.lnk"));
+        let path = std::env::temp_dir().join(format!("AURIX 测试快捷方式-{now}.lnk"));
         fs::write(&path, []).unwrap();
         struct Shortcut(PathBuf);
         impl Drop for Shortcut {

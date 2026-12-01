@@ -74,7 +74,7 @@ impl CaptureResult {
         let area = platform::work_area();
         let size = vec2(900.0, 500.0).min(area.size() * 0.9);
         let viewport = ViewportBuilder::default()
-            .with_title(format!("XL Tools {}", mode.title()))
+            .with_title(format!("AURIX {}", mode.title()))
             .with_inner_size(size)
             .with_min_inner_size(vec2(520.0, 290.0).min(size))
             .with_position(area.center() - size / 2.0)
@@ -102,7 +102,7 @@ impl CaptureResult {
         let wake_launcher = hotkey.repaint_callback(ctx);
         // The command palette is hidden while the result window processes its own events.
         ctx.show_viewport_deferred(
-            ViewportId::from_hash_of("xl-tools-capture-result"),
+            ViewportId::from_hash_of("aurix-capture-result"),
             self.viewport.clone(),
             move |ctx, _| {
                 let mut content = content.lock().unwrap();

@@ -6,7 +6,8 @@ use std::{
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 
-pub const DATABASE_FILE: &str = "xl-tools.db";
+pub const DATABASE_FILE: &str = "aurix.db";
+pub const LEGACY_DATABASE_FILE: &str = "xl-tools.db";
 
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS collection_state (
@@ -31,7 +32,15 @@ pub struct CollectionState {
 }
 
 pub fn database_path() -> Option<PathBuf> {
-    crate::platform::data_dir().map(|directory| directory.join(DATABASE_FILE))
+    crate::platform::data_dir().map(|directory| {
+        let current = directory.join(DATABASE_FILE);
+        let legacy = directory.join(LEGACY_DATABASE_FILE);
+        if !current.exists() && legacy.is_file() {
+            legacy
+        } else {
+            current
+        }
+    })
 }
 
 pub fn read<T>(

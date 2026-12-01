@@ -364,7 +364,7 @@ mod tests {
     impl Fixture {
         fn new(name: &str) -> Self {
             let directory = std::env::temp_dir()
-                .join(format!("xl-tools-shelf-test-{name}-{}", std::process::id()));
+                .join(format!("aurix-shelf-test-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&directory);
             fs::create_dir_all(&directory).unwrap();
             Self(directory)

@@ -22,7 +22,7 @@ PDF 文本提取和图片尺寸命令接受任意搜索词，能否显示取决�
 ### 配置中英翻译
 
 1. 在火山引擎开通机器翻译资源 `volc.speech.mt`，从新版控制台获取 API 密钥。参阅[火山引擎机器翻译 API 文档](https://docs.volcengine.com/docs/doubao-voice/machine-translation-large-model-api-access-documentation?lang=zh)。
-2. 在项目根目录的 `.env` 中设置 `XL_TOOLS_VOLCENGINE_API_KEY`。参阅[插件环境变量](#插件环境变量)。
+2. 在项目根目录的 `.env` 中设置 `AURIX_VOLCENGINE_API_KEY`。参阅[插件环境变量](#插件环境变量)。
 3. 在命令面板直接输入原文。输入包含汉字时显示「翻译成英文」，其余含英文字母的输入显示「翻译成中文」。匹配的应用排在翻译命令前面，可用方向键选中翻译命令并按回车打开嵌入式功能面板。
 4. 在面板内编辑原文，停止输入 0.5 秒后自动重新翻译。译文就绪时按回车或点「复制译文」，即可复制并清空输入。手动清空原文也会回到命令列表。
 
@@ -33,20 +33,20 @@ PDF 文本提取和图片尺寸命令接受任意搜索词，能否显示取决�
 在项目根目录创建 UTF-8 文件 `.env`，与 `Makefile` 放在一起。
 
 ```dotenv
-XL_TOOLS_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
+AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 ```
 
 开发版在每次启动插件子进程时读取项目根目录的 `.env`。已有的进程环境变量优先。文件使用一行一个 `NAME=value` 的格式，支持空行、以 `#` 开头的注释行和成对引号包裹的值。
 
-`make package` 会把项目的 `.env` 原样放进安装包。安装版每次运行插件时，从 `xl-tools.exe` 同目录读取该文件。修改后再次执行命令即可生效。Git 会忽略项目根目录的 `.env`。安装包中的变量也可以被读取，包含真实密钥的安装包仅供自用。
+`make package` 会把项目的 `.env` 原样放进安装包。安装版每次运行插件时，从 `aurix.exe` 同目录读取该文件。修改后再次执行命令即可生效。Git 会忽略项目根目录的 `.env`。安装包中的变量也可以被读取，包含真实密钥的安装包仅供自用。
 
 ## 添加插件
 
 1. 在仓库的 `plugins/` 下创建独立的插件子目录，加入 `plugin.json` 和 Python 入口。
 2. 如果插件需要第三方包，在根目录的 `pyproject.toml` 的 `[project.optional-dependencies]` 中声明依赖，用 `uv lock` 更新 `uv.lock`，再运行 `make sync-plugins`。这个命令会同步运行包和所有已声明的可选依赖。
-3. 重启 XL Tools 使其加载清单。清单错误记录在数据目录的 `plugins.log`。
+3. 重启 AURIX 使其加载清单。清单错误记录在数据目录的 `plugins.log`。
 
-开发版从构建时的仓库路径读取 `plugins/`，默认使用仓库中的 `.venv\Scripts\python.exe`。安装版从程序目录读取 `plugins\`，默认使用随附的 `python\python.exe`。两种版本都可用 `XL_TOOLS_PYTHON` 指定其他解释器的绝对路径。指定的解释器需包含运行包和所需依赖。本地插件代码以当前用户权限执行。
+开发版从构建时的仓库路径读取 `plugins/`，默认使用仓库中的 `.venv\Scripts\python.exe`。安装版从程序目录读取 `plugins\`，默认使用随附的 `python\python.exe`。两种版本都可用 `AURIX_PYTHON` 指定其他解释器的绝对路径。指定的解释器需包含运行包和所需依赖。本地插件代码以当前用户权限执行。
 
 下面的清单声明一个无需附件的「问候」命令。
 
@@ -89,7 +89,7 @@ XL_TOOLS_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 
 ```python
 def run(command_id, attachments, query, progress):
-    return "你好，XL Tools！"
+    return "你好，AURIX！"
 ```
 
 - `command_id` 是清单中选中的命令 ID，`query` 是选中时的输入。

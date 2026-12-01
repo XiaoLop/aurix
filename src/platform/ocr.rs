@@ -53,16 +53,18 @@ fn runtime_directory() -> Result<PathBuf, String> {
         if has_runtime(&directory) {
             return Ok(directory);
         }
-        return Err("安装目录缺少 OCR 引擎或中英文语言模型。请重新安装 XL Tools。".into());
+        return Err("安装目录缺少 OCR 引擎或中英文语言模型。请重新安装 AURIX。".into());
     }
 
-    if let Some(directory) = env::var_os("XL_TOOLS_TESSERACT_DIR") {
+    if let Some(directory) =
+        env::var_os("AURIX_TESSERACT_DIR").or_else(|| env::var_os("XL_TOOLS_TESSERACT_DIR"))
+    {
         let directory = PathBuf::from(directory);
         if directory.is_absolute() && has_runtime(&directory) {
             return Ok(directory);
         }
         return Err(
-            "XL_TOOLS_TESSERACT_DIR 必须指向包含 tesseract.exe 和两个语言模型的绝对路径。".into(),
+            "AURIX_TESSERACT_DIR 必须指向包含 tesseract.exe 和两个语言模型的绝对路径。".into(),
         );
     }
 
@@ -71,7 +73,7 @@ fn runtime_directory() -> Result<PathBuf, String> {
         .chain(env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Programs/Tesseract-OCR")))
         .chain(env::var_os("ProgramFiles").map(|dir| PathBuf::from(dir).join("Tesseract-OCR")))
         .find(|directory| directory.is_absolute() && has_runtime(directory))
-        .ok_or_else(|| "找不到 Tesseract。请安装 Tesseract 5 及 chi_sim、eng 语言模型，或配置 XL_TOOLS_TESSERACT_DIR。".into())
+        .ok_or_else(|| "找不到 Tesseract。请安装 Tesseract 5 及 chi_sim、eng 语言模型，或配置 AURIX_TESSERACT_DIR。".into())
 }
 
 fn has_runtime(directory: &Path) -> bool {
