@@ -15,6 +15,8 @@ use serde::Deserialize;
 use crate::search::pinyin_forms;
 
 use panel::PanelAction;
+#[cfg(test)]
+pub(crate) use python::TaskFiles as TestPluginFiles;
 pub use python::{Task, TaskEvent};
 
 pub fn resource_root() -> io::Result<PathBuf> {

@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::Context;
+use eframe::egui::{Context, ViewportId};
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
@@ -211,6 +211,7 @@ impl WorkerPool {
             cancel: Arc::clone(&cancel),
             deadline: Instant::now() + timeout,
             sender,
+            viewport: ctx.viewport_id(),
             ctx,
         };
         let task = Task {
@@ -282,6 +283,7 @@ struct Pending {
     deadline: Instant,
     sender: Sender<TaskEvent>,
     ctx: Context,
+    viewport: ViewportId,
 }
 
 fn run_worker(requests: Receiver<Pending>, idle_timeout: Duration, retired: &AtomicBool) {
@@ -300,7 +302,10 @@ fn run_worker(requests: Receiver<Pending>, idle_timeout: Duration, retired: &Ato
         };
         let notify = |event| {
             let _ = request.sender.send(event);
-            request.ctx.request_repaint();
+            request.ctx.request_repaint_of(request.viewport);
+            if request.viewport != ViewportId::ROOT {
+                request.ctx.request_repaint_of(ViewportId::ROOT);
+            }
         };
         let event = match execute(
             request.execution,
@@ -607,16 +612,16 @@ fn read_log(stderr: impl Read, entry: &Path, last_line: &Mutex<String>) {
     }
 }
 
-pub(super) struct TaskFiles(PathBuf);
+pub(crate) struct TaskFiles(PathBuf);
 
 impl TaskFiles {
     #[cfg(test)]
-    pub(super) fn for_test() -> Self {
+    pub(crate) fn for_test() -> Self {
         Self::create(NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)).unwrap()
     }
 
     #[cfg(test)]
-    pub(super) fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 

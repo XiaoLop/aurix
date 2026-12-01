@@ -126,3 +126,5 @@ Rust 与 Python 桥接包通过 UTF-8 JSON 行传递请求、进度、结果和�
 | `image` 控件 | `label` 和 `png`，PNG 的字节数组，上限 1 MiB |
 
 运行协议示例见 [面板示例插件](../examples/panel-demo/main.py)和[示例清单](../examples/panel-demo/plugin.json)。可将 `examples/panel-demo/` 复制到开发实例的 `plugins/`，重新加载清单后用「面板示例」打开。
+
+面板首次出现在命令面板内。点击「在新窗口打开」后可以继续编辑表单、查看进度或取消当前任务，原窗口可收起。新视图的 `value` 用来更新表单字段，插件可回显当前值或返回重置后的值。图片在本地解码，最大尺寸为 2048 × 2048 像素。

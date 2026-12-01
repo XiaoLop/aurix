@@ -1,5 +1,6 @@
 mod app_icons;
 mod commands;
+mod plugin_panel;
 mod responsive;
 pub(super) mod translation;
 
@@ -159,6 +160,10 @@ impl Palette {
         self.viewport_height
     }
 
+    pub fn show_plugin_windows(&mut self, ctx: &Context, registry: &Registry) {
+        self.commands.show_windows(ctx, registry);
+    }
+
     pub fn is_focused(&self, ctx: &Context) -> bool {
         ctx.memory(|memory| memory.has_focus(Id::new(SEARCH_INPUT_ID)))
     }
@@ -258,8 +263,9 @@ impl Palette {
         self.app_icons.poll(ctx);
         let ime_blocks_navigation = self.ime_blocks_navigation(ctx, enabled);
         let translating = self.translation.is_open();
+        let showing_panel = self.commands.has_panel();
         self.responsive.update(
-            (enabled && !self.composing && !translating).then_some(self.query.as_str()),
+            (enabled && !self.composing && !translating && !showing_panel).then_some(self.query.as_str()),
             &self.commands,
             registry,
             ctx,
@@ -271,7 +277,7 @@ impl Palette {
                 ui.set_opacity(opacity);
                 let bounds = ui.max_rect();
 
-                let results = if translating {
+                let results = if translating || showing_panel {
                     Vec::new()
                 } else {
                     self.results(registry, apps)
@@ -813,7 +819,7 @@ impl Palette {
                                                 copy_enter,
                                             )
                                         } else {
-                                            self.commands.draw_task(ui);
+                                            self.commands.draw_task(ui, registry, enabled && body_alpha > 0.6);
                                             None
                                         }
                                     })

@@ -2,6 +2,8 @@ use eframe::egui::{self, Context, TextureHandle, Ui};
 
 use crate::plugins::{Attachment, CommandId, Registry, Task, TaskEvent};
 
+use super::plugin_panel::{self, CommandTarget, PanelEvent, PluginPanel};
+
 pub const TASK_HEIGHT: f32 = 146.0;
 
 pub struct AttachmentChip {
@@ -16,8 +18,15 @@ pub struct Commands {
     attachments: Vec<Preview>,
     attachment_revision: u64,
     notice: Option<String>,
-    task: Option<Task>,
+    task: Option<Running>,
     status: Option<Status>,
+    embedded: Option<PluginPanel>,
+    detached: Vec<PluginPanel>,
+}
+
+struct Running {
+    task: Task,
+    target: CommandTarget,
 }
 
 struct Preview {
@@ -82,6 +91,9 @@ impl Commands {
     }
 
     pub fn task_height(&self) -> f32 {
+        if self.embedded.is_some() {
+            return plugin_panel::HEIGHT;
+        }
         match &self.status {
             None => 0.0,
             Some(Status::Running(_) | Status::Notice(_)) => 64.0,
@@ -93,6 +105,10 @@ impl Commands {
             Some(Status::Error(_)) => 100.0,
             Some(Status::Result(_)) => TASK_HEIGHT,
         }
+    }
+
+    pub fn has_panel(&self) -> bool {
+        self.embedded.is_some()
     }
 
     pub fn attach(&mut self, ctx: &Context, attachment: Result<Attachment, String>) -> bool {
@@ -149,17 +165,24 @@ impl Commands {
     }
 
     pub fn start(&mut self, registry: &Registry, id: CommandId, query: String, ctx: &Context) {
-        if self.task.is_some() {
+        if self.task.is_some() || self.embedded.is_some() {
             return;
         }
-        let attachments = self
+        let attachments: Vec<_> = self
             .attachments
             .iter()
             .map(|item| item.attachment.clone())
             .collect();
-        match registry.start(id, query, attachments, ctx.clone()) {
+        match registry.start(id.clone(), query.clone(), attachments.clone(), ctx.clone()) {
             Ok(task) => {
-                self.task = Some(task);
+                self.task = Some(Running {
+                    task,
+                    target: CommandTarget {
+                        id,
+                        query,
+                        attachments,
+                    },
+                });
                 self.status = Some(Status::Running("正在启动命令…".into()));
             }
             Err(error) => self.status = Some(Status::Error(error)),
@@ -168,16 +191,28 @@ impl Commands {
     }
 
     pub fn poll(&mut self) {
-        let Some(task) = self.task.as_ref() else {
+        if let Some(panel) = &mut self.embedded {
+            panel.poll();
+        }
+        let Some(running) = self.task.as_ref() else {
             return;
         };
         loop {
-            let status = match task.events.try_recv() {
+            let status = match running.task.events.try_recv() {
                 Ok(TaskEvent::Progress(message)) => {
                     self.status = Some(Status::Running(message));
                     continue;
                 }
-                Ok(TaskEvent::View(_)) => continue,
+                Ok(TaskEvent::View(view)) => {
+                    let running = self.task.take().unwrap();
+                    let Some(Status::Running(progress)) = self.status.take() else {
+                        unreachable!()
+                    };
+                    let mut panel = PluginPanel::new(running.target, view, running.task, progress);
+                    panel.poll();
+                    self.embedded = Some(panel);
+                    return;
+                }
                 Ok(TaskEvent::Result(text)) => Status::Result(text),
                 Ok(TaskEvent::Error(message)) => Status::Error(message),
                 Ok(TaskEvent::Cancelled) => Status::Notice("任务已取消。".into()),
@@ -192,7 +227,12 @@ impl Commands {
         }
     }
 
-    pub fn draw_task(&mut self, ui: &mut Ui) {
+    pub fn draw_task(&mut self, ui: &mut Ui, registry: &Registry, enabled: bool) {
+        if let Some(panel) = &mut self.embedded {
+            let event = panel.draw_embedded(ui, registry, enabled);
+            self.apply_panel_event(event, ui.ctx());
+            return;
+        }
         let height = self.task_height();
         let Some(status) = &self.status else {
             return;
@@ -206,7 +246,7 @@ impl Commands {
                     if ui.small_button("取消").clicked()
                         && let Some(task) = &self.task
                     {
-                        task.cancel();
+                        task.task.cancel();
                     }
                 }
                 Status::Result(text) => {
@@ -241,6 +281,26 @@ impl Commands {
         if dismiss {
             self.status = None;
         }
+    }
+
+    fn apply_panel_event(&mut self, event: PanelEvent, ctx: &Context) {
+        match event {
+            PanelEvent::Detach => {
+                if let Some(panel) = self.embedded.take() {
+                    self.detached.push(panel);
+                }
+            }
+            PanelEvent::Close => self.embedded = None,
+            PanelEvent::None => return,
+        }
+        ctx.request_repaint();
+    }
+
+    pub fn show_windows(&mut self, ctx: &Context, registry: &Registry) {
+        self.detached.retain_mut(|panel| {
+            panel.poll();
+            panel.show_window(ctx, registry)
+        });
     }
 }
 
