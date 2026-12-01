@@ -7,6 +7,7 @@ use std::{
     process::Command,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
+    time::{Duration, Instant},
 };
 
 use eframe::egui::Context;
@@ -39,6 +40,8 @@ use super::{
     },
     windows_entries::{SETTINGS, TOOLS},
 };
+
+const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SearchTarget {
@@ -184,11 +187,26 @@ impl IndexedApp {
 pub struct AppIndex {
     apps: Vec<IndexedApp>,
     pending: Option<Receiver<Vec<IndexedApp>>>,
+    last_refresh: Option<Instant>,
 }
 
 impl AppIndex {
     pub fn refresh(&mut self, ctx: &Context) {
-        if self.pending.is_some() {
+        self.refresh_with(ctx, Instant::now(), scan_windows_entries);
+    }
+
+    fn refresh_with(
+        &mut self,
+        ctx: &Context,
+        now: Instant,
+        scan: impl FnOnce() -> Vec<IndexedApp> + Send + 'static,
+    ) {
+        self.collect();
+        if self.pending.is_some()
+            || self
+                .last_refresh
+                .is_some_and(|last| now.duration_since(last) < REFRESH_INTERVAL)
+        {
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -196,27 +214,37 @@ impl AppIndex {
         match thread::Builder::new()
             .name("start-menu-index".into())
             .spawn(move || {
-                let apps = scan_windows_entries();
+                let apps = scan();
                 let _ = tx.send(apps);
                 ctx.request_repaint();
             }) {
-            Ok(_) => self.pending = Some(rx),
+            Ok(_) => {
+                self.pending = Some(rx);
+                self.last_refresh = Some(now);
+            }
             Err(error) => eprintln!("[应用索引] 无法启动扫描线程：{error}"),
         }
     }
 
     pub fn apps(&mut self) -> &[IndexedApp] {
+        self.collect();
+        &self.apps
+    }
+
+    fn collect(&mut self) {
         if let Some(pending) = &self.pending {
             match pending.try_recv() {
                 Ok(apps) => {
                     self.apps = apps;
                     self.pending = None;
                 }
-                Err(TryRecvError::Disconnected) => self.pending = None,
+                Err(TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    self.last_refresh = None;
+                }
                 Err(TryRecvError::Empty) => {}
             }
         }
-        &self.apps
     }
 }
 
@@ -502,6 +530,32 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn cooldown_reuses_cached_results_and_applies_added_and_removed_apps() {
+        let ctx = Context::default();
+        let now = Instant::now();
+        let mut index = AppIndex::default();
+        let wait_for = |index: &mut AppIndex, name: &str| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while matching_apps(index.apps(), name).is_empty() {
+                assert!(Instant::now() < deadline, "missing {name}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        index.refresh_with(&ctx, now, || {
+            vec![IndexedApp::new("Old app".into(), "old.lnk".into())]
+        });
+        wait_for(&mut index, "old");
+        index.refresh_with(&ctx, now + Duration::from_secs(1), Vec::new);
+        assert!(index.pending.is_none());
+        assert_eq!(matching_apps(index.apps(), "old").len(), 1);
+        index.refresh_with(&ctx, now + REFRESH_INTERVAL, || {
+            vec![IndexedApp::new("New app".into(), "new.lnk".into())]
+        });
+        wait_for(&mut index, "new");
+        assert!(matching_apps(index.apps(), "old").is_empty());
+    }
 
     #[test]
     fn search_shows_one_result_for_each_display_name() {
