@@ -11,18 +11,20 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 | 插件 | 输入条件 | 输出 |
 | --- | --- | --- |
 | [计算器](../plugins/calculator/plugin.json) | 无附件时输入公式，例如 `1+2` | 命令列表直接显示结果，点击或按回车可复制 |
-| [翻译](../plugins/translation/plugin.json) | 无附件时直接输入原文 | 中文默认译成英文，其他受支持语言默认译成中文 |
+| [翻译](../plugins/translation/plugin.json) | 无附件时直接输入原文 | 支持选定语种及服务，自动模式下中文译成英文，其他受支持语言译成中文 |
 
 计算器支持小数、括号、四则运算、乘方（`^` 或 `**`）和取余（`%`），也接受全角数字及常见的 `×`、`÷`、`−`。公式可用 `=` 开头。未完成的公式不显示结果，除以零等运算错误会在命令列表里提示。
 
 ### 配置翻译
 
-1. 在火山引擎开通机器翻译资源 `volc.speech.mt`，从新版控制台获取 API 密钥。参阅[火山引擎机器翻译 API 文档](https://docs.volcengine.com/docs/doubao-voice/machine-translation-large-model-api-access-documentation?lang=zh)。
-2. 在项目根目录的 `.env` 中设置 `AURIX_VOLCENGINE_API_KEY`。参阅[插件环境变量](#插件环境变量)。
-3. 在命令面板直接输入原文。匹配的应用排在「翻译」前面，可用方向键选中「翻译」并按回车打开嵌入式功能面板。火山引擎会识别原文语种，简体或繁体中文默认译成英文，其他受支持语言默认译成简体中文。
-4. 在面板内编辑原文，停止输入 0.5 秒后自动重新翻译。译文就绪时按回车或点「复制译文」，即可复制并清空输入。手动清空原文也会回到命令列表。
+| 服务 | 配置 |
+| --- | --- |
+| 火山引擎（默认） | 开通 `volc.speech.mt`，在 `.env` 中设置 `AURIX_VOLCENGINE_API_KEY`。参阅[火山引擎机器翻译 API 文档](https://docs.volcengine.com/docs/doubao-voice/machine-translation-large-model-api-access-documentation?lang=zh)。 |
+| Azure Translator | 在 `.env` 中设置 `AURIX_AZURE_TRANSLATOR_KEY`。区域或多服务资源还需设置 `AURIX_AZURE_TRANSLATOR_REGION`。参阅 [Azure Translator v3 文档](https://learn.microsoft.com/azure/ai-services/translator/text-translation/reference/v3/translate)。 |
 
-调用翻译命令时，原文会发送至火山引擎。每次翻译一条文本，单条上限为 1024 Tokens，超过上限请分段输入。
+在命令面板直接输入原文。匹配的应用排在「翻译」前面，可用方向键选中「翻译」并按回车打开面板。可以选择自动、简体中文、英语、日语或韩语。更改语种或服务后，面板用当前原文重新翻译。编辑原文仍按 0.5 秒防抖。译文就绪时，从原文输入框按回车或点「复制译文」可复制并清空输入。截图识别的译文页也提供同样选项。
+
+原文会发送至所选服务。火山引擎每条文本上限为 1024 Tokens。设置中心写入配置后可按 2.1.2 的接口刷新 `translation` Worker。
 
 ### 插件环境变量
 

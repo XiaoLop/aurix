@@ -348,6 +348,7 @@ impl Palette {
                 let copy_enter = enabled
                     && self.translation.is_ready()
                     && !ime_blocks_navigation
+                    && ctx.memory(|memory| memory.has_focus(input_id))
                     && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
 
                 // Header bar (always visible inside the morphing pill).

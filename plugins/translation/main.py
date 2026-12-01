@@ -2,6 +2,7 @@ import json
 import os
 import unicodedata
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -10,15 +11,53 @@ from xl_tools_runtime.protocol import PluginError
 
 ENDPOINT = "https://openspeech.bytedance.com/api/v3/machine_translation/matx_translate"
 API_KEY_ENV = "AURIX_VOLCENGINE_API_KEY"
+AZURE_ENDPOINT = "https://api.cognitive.microsofttranslator.com/translate"
+TARGETS = {"auto", "zh", "en", "ja", "ko"}
 
 
 def run(command_id, attachments, query, progress):
+    return translate(command_id, attachments, query, "volcengine", "auto", progress)
+
+
+def on_action(command_id, attachments, query, action, reporter):
+    if action["actionId"] != "translate":
+        raise PluginError("未知的翻译动作。")
+    fields = action["fields"]
+    return translate(
+        command_id, attachments, query, fields.get("service"), fields.get("target"), reporter.progress,
+    )
+
+
+def translate(command_id, attachments, query, service, target, progress):
     if command_id != "translate" or attachments or not query.strip():
         raise PluginError("请输入要翻译的文字。")
+    if target not in TARGETS:
+        raise PluginError("请选择受支持的目标语种。")
 
-    api_key = os.environ.get(API_KEY_ENV, os.environ.get("XL_TOOLS_VOLCENGINE_API_KEY", "")).strip()
-    if not api_key:
-        raise PluginError(f"请在项目根目录或 AURIX 安装目录的 .env 中设置 {API_KEY_ENV}。")
+    if service == "volcengine":
+        api_key = os.environ.get(API_KEY_ENV, os.environ.get("XL_TOOLS_VOLCENGINE_API_KEY", "")).strip()
+        if not api_key:
+            raise PluginError(f"请在 AURIX 数据目录或应用目录的 .env 中设置 {API_KEY_ENV}。")
+        progress("正在使用火山引擎翻译…")
+
+        def request(language, source=None):
+            result = request_translation(api_key, query, language, source_language=source)
+            return result.get("translation"), result.get("detected_source_language")
+    elif service == "azure":
+        api_key = os.environ.get("AURIX_AZURE_TRANSLATOR_KEY", "").strip()
+        region = os.environ.get("AURIX_AZURE_TRANSLATOR_REGION", "").strip()
+        if not api_key:
+            raise PluginError("请在 AURIX 数据目录或应用目录的 .env 中设置 AURIX_AZURE_TRANSLATOR_KEY。")
+        progress("正在使用 Azure Translator 翻译…")
+
+        def request(language, source=None):
+            return request_azure_translation(api_key, region, query, language, source_language=source)
+    else:
+        raise PluginError("请选择受支持的翻译服务。")
+
+    if target != "auto":
+        translation, _ = request(target)
+        return checked_translation(translation)
 
     # Choose a likely target for the first request, then use the detected source language.
     has_han = any(
@@ -26,19 +65,19 @@ def run(command_id, attachments, query, progress):
         for char in query
     )
     target = "en" if has_han else "zh"
-    progress("正在使用火山引擎翻译…")
-    result = request_translation(api_key, query, target)
-    detected = result.get("detected_source_language")
+    translation, detected = request(target)
     if not isinstance(detected, str) or not detected.strip():
-        raise PluginError("火山引擎未能识别原文语种。")
+        raise PluginError("翻译服务未能识别原文语种，请手动选择目标语种。")
 
     target_for_source = "en" if detected.lower().split("-", 1)[0] == "zh" else "zh"
     if target != target_for_source:
-        result = request_translation(api_key, query, target_for_source, source_language=detected)
+        translation, _ = request(target_for_source, detected)
+    return checked_translation(translation)
 
-    translation = result.get("translation")
+
+def checked_translation(translation):
     if not isinstance(translation, str) or not translation.strip():
-        raise PluginError("火山引擎响应中缺少译文。")
+        raise PluginError("翻译服务响应中缺少译文。")
     return translation
 
 
@@ -93,3 +132,38 @@ def request_translation(api_key, query, target, *, source_language=None):
     if not isinstance(item, dict):
         raise PluginError("火山引擎响应中缺少译文。")
     return item
+
+
+def request_azure_translation(api_key, region, query, target, *, source_language=None):
+    params = {"api-version": "3.0", "to": "zh-Hans" if target == "zh" else target}
+    if source_language:
+        params["from"] = source_language
+    request = Request(
+        f"{AZURE_ENDPOINT}?{urlencode(params)}",
+        data=json.dumps([{"Text": query}], ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json; charset=UTF-8"},
+        method="POST",
+    )
+    request.add_unredirected_header("Ocp-Apim-Subscription-Key", api_key)
+    if region:
+        request.add_unredirected_header("Ocp-Apim-Subscription-Region", region)
+    try:
+        with urlopen(request, timeout=15) as response:
+            result = json.load(response)
+    except HTTPError as error:
+        error.close()
+        if error.code in (401, 403):
+            raise PluginError("Azure Translator 鉴权失败，请检查密钥、资源区域和权限。") from error
+        if error.code == 429:
+            raise PluginError("Azure Translator 请求过于频繁，请稍后重试。") from error
+        raise PluginError(f"Azure Translator 请求失败（HTTP {error.code}）。") from error
+    except OSError as error:
+        raise PluginError("无法连接 Azure Translator 或请求超时，请检查网络后重试。") from error
+    except ValueError as error:
+        raise PluginError("Azure Translator 返回了无法读取的响应。") from error
+
+    try:
+        item = result[0]
+        return item["translations"][0]["text"], item.get("detectedLanguage", {}).get("language")
+    except (IndexError, KeyError, TypeError, AttributeError) as error:
+        raise PluginError("Azure Translator 响应中缺少译文。") from error

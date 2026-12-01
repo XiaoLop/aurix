@@ -1,26 +1,69 @@
 use std::{
-    sync::mpsc::TryRecvError,
+    sync::{
+        LazyLock,
+        atomic::{AtomicU64, Ordering},
+        mpsc::TryRecvError,
+    },
     time::{Duration, Instant},
 };
 
 use eframe::egui::{self, Context, Ui};
 
-use crate::plugins::{Registry, Task, TaskEvent};
+use crate::plugins::{
+    Registry, Task, TaskEvent,
+    panel::{Choice, PanelAction},
+};
 
-use super::{CORAL, ISLAND_SURFACE, MINT, MUTED, RIM_SOFT, TEXT};
+use super::{CORAL, ISLAND_SURFACE, MINT, MUTED, RIM_SOFT, TEXT, plugin_panel::draw_select};
 
 const EDIT_DELAY: Duration = Duration::from_millis(500);
-pub(super) const HEIGHT: f32 = 166.0;
+pub(super) const HEIGHT: f32 = 196.0;
+static NEXT_PANEL: AtomicU64 = AtomicU64::new(1);
+static TARGETS: LazyLock<[Choice; 5]> = LazyLock::new(|| {
+    [
+        ("auto", "自动"),
+        ("zh", "简体中文"),
+        ("en", "英语"),
+        ("ja", "日语"),
+        ("ko", "韩语"),
+    ]
+    .map(|(value, label)| Choice {
+        value: value.into(),
+        label: label.into(),
+    })
+});
+static SERVICES: LazyLock<[Choice; 2]> = LazyLock::new(|| {
+    [("volcengine", "火山引擎"), ("azure", "Azure Translator")].map(|(value, label)| Choice {
+        value: value.into(),
+        label: label.into(),
+    })
+});
 
 #[derive(Default)]
 pub(in crate::ui) struct Translation {
     session: Option<Session>,
     task: Option<Task>,
+    options: Options,
 }
 
 struct Session {
+    id: String,
     source: String,
     status: Status,
+}
+
+struct Options {
+    target: String,
+    service: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            target: "auto".into(),
+            service: "volcengine".into(),
+        }
+    }
 }
 
 enum Status {
@@ -44,6 +87,7 @@ impl Translation {
     pub(in crate::ui) fn open(&mut self, source: String) {
         self.close();
         self.session = Some(Session {
+            id: format!("translation-{}", NEXT_PANEL.fetch_add(1, Ordering::Relaxed)),
             source,
             status: Status::Waiting(Instant::now()),
         });
@@ -114,7 +158,22 @@ impl Translation {
             session.status = Status::Error("请输入要翻译的文字。".into());
             return;
         };
-        match registry.start(command.id, session.source.clone(), Vec::new(), ctx.clone()) {
+        let action = PanelAction {
+            panel_id: session.id.clone(),
+            action_id: "translate".into(),
+            fields: [
+                ("target".into(), self.options.target.clone()),
+                ("service".into(), self.options.service.clone()),
+            ]
+            .into(),
+        };
+        match registry.act(
+            command.id,
+            session.source.clone(),
+            Vec::new(),
+            action,
+            ctx.clone(),
+        ) {
             Ok(task) => {
                 self.task = Some(task);
                 session.status = Status::Running;
@@ -146,15 +205,50 @@ impl Translation {
         }
     }
 
+    fn options_changed(&mut self, ctx: &Context) {
+        if let Some(session) = &mut self.session {
+            session.status = Status::Waiting(Instant::now());
+        }
+        if let Some(task) = &self.task {
+            task.cancel();
+        }
+        ctx.request_repaint();
+    }
+
+    pub(in crate::ui) fn draw_options(&mut self, ui: &mut Ui) -> bool {
+        let changed = ui
+            .horizontal_wrapped(|ui| {
+                let target = draw_select(
+                    ui,
+                    "translation-target",
+                    "目标语种",
+                    &mut self.options.target,
+                    &*TARGETS,
+                );
+                let service = draw_select(
+                    ui,
+                    "translation-service",
+                    "翻译服务",
+                    &mut self.options.service,
+                    &*SERVICES,
+                );
+                target || service
+            })
+            .inner;
+        if changed {
+            self.options_changed(ui.ctx());
+        }
+        changed
+    }
+
     pub(super) fn draw(
-        &self,
+        &mut self,
         ui: &mut Ui,
         source: &str,
         can_copy: bool,
         enter: bool,
     ) -> Option<String> {
-        let session = self.session.as_ref()?;
-        let status = (&session.source == source).then_some(&session.status);
+        self.session.as_ref()?;
         let mut copy = false;
         egui::Frame::NONE
             .fill(ISLAND_SURFACE)
@@ -164,6 +258,13 @@ impl Translation {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.set_min_height(HEIGHT - 28.0);
+                ui.add_enabled_ui(can_copy, |ui| self.draw_options(ui));
+                ui.add_space(5.0);
+                let status = self
+                    .session
+                    .as_ref()
+                    .filter(|session| session.source == source)
+                    .map(|session| &session.status);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("译文").strong().color(TEXT));
                     if matches!(status, Some(Status::Ready(_))) {
@@ -189,7 +290,7 @@ impl Translation {
                         };
                         egui::ScrollArea::vertical()
                             .id_salt("translation-output")
-                            .max_height(106.0)
+                            .max_height(103.0)
                             .show(ui, |ui| {
                                 ui.add(
                                     egui::Label::new(egui::RichText::new(text).color(color))
@@ -209,8 +310,8 @@ impl Translation {
                     }
                 }
             });
-        match status {
-            Some(Status::Ready(text)) if can_copy && (copy || enter) => Some(text.clone()),
+        match self.output(source) {
+            Some(Ok(text)) if can_copy && (copy || enter) => Some(text.to_owned()),
             _ => None,
         }
     }
@@ -340,5 +441,72 @@ mod tests {
             palette.translation.session.as_ref().unwrap().status,
             Status::Error(_)
         ));
+    }
+
+    #[test]
+    #[ignore = "requires the Python runtime described in README"]
+    fn changing_translation_options_replaces_the_result_and_updates_the_next_action() {
+        use crate::plugins::TestPluginFiles;
+        use std::fs;
+
+        let fixture = TestPluginFiles::for_test();
+        let root = fixture.path().join("plugins");
+        let directory = root.join("translation");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("plugin.json"),
+            include_str!("../../../plugins/translation/plugin.json"),
+        )
+        .unwrap();
+        fs::write(
+            directory.join("main.py"),
+            r#"
+def on_action(command_id, attachments, query, action, reporter):
+    fields = action["fields"]
+    return f"{command_id}:{action['actionId']}:{fields['service']}:{fields['target']}:{query}"
+"#,
+        )
+        .unwrap();
+        let (registry, diagnostics) = Registry::load(&root);
+        assert!(diagnostics.is_empty());
+        let ctx = Context::default();
+        let mut translation = Translation::default();
+        let wait_for_result = |translation: &mut Translation, source: &str| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                translation.update(Some(source), &registry, &ctx);
+                if let Some(result) = translation.output(source) {
+                    return result.unwrap().to_owned();
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        translation.open("Hello".into());
+        assert_eq!(
+            wait_for_result(&mut translation, "Hello"),
+            "translate:translate:volcengine:auto:Hello"
+        );
+
+        translation.options.target = "ja".into();
+        translation.options_changed(&ctx);
+        assert!(translation.output("Hello").is_none());
+        assert_eq!(
+            wait_for_result(&mut translation, "Hello"),
+            "translate:translate:volcengine:ja:Hello"
+        );
+
+        translation.options.service = "azure".into();
+        translation.options_changed(&ctx);
+        assert!(translation.output("Hello").is_none());
+        assert_eq!(
+            wait_for_result(&mut translation, "Hello"),
+            "translate:translate:azure:ja:Hello"
+        );
+        translation.open("Next".into());
+        assert_eq!(
+            wait_for_result(&mut translation, "Next"),
+            "translate:translate:azure:ja:Next"
+        );
     }
 }
