@@ -201,7 +201,17 @@ impl Content {
                 self.draw_preview(ui, preview.shrink(INSET));
                 self.draw_tabs(ui, tabs.shrink2(vec2(INSET, 0.0)));
 
-                let text = self.draw_output(ui, output.shrink2(vec2(INSET, 14.0)));
+                let mut output = output.shrink2(vec2(INSET, 14.0));
+                if self.showing_translation && self.translation.is_open() {
+                    let choices = ui.scope_builder(UiBuilder::new().max_rect(output), |ui| {
+                        self.translation.draw_options(ui)
+                    });
+                    if choices.inner {
+                        self.copied_until = 0.0;
+                    }
+                    output.min.y = (choices.response.rect.bottom() + 8.0).min(output.bottom());
+                }
+                let text = self.draw_output(ui, output);
                 if self.draw_footer(ui, footer.shrink2(vec2(INSET, 0.0)), text.is_some())
                     && let Some(text) = text
                 {

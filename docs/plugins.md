@@ -11,18 +11,20 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 | 插件 | 输入条件 | 输出 |
 | --- | --- | --- |
 | [计算器](../plugins/calculator/plugin.json) | 无附件时输入公式，例如 `1+2` | 命令列表直接显示结果，点击或按回车可复制 |
-| [翻译](../plugins/translation/plugin.json) | 无附件时直接输入原文 | 中文默认译成英文，其他受支持语言默认译成中文 |
+| [翻译](../plugins/translation/plugin.json) | 无附件时直接输入原文 | 支持选定语种及服务，自动模式下中文译成英文，其他受支持语言译成中文 |
 
 计算器支持小数、括号、四则运算、乘方（`^` 或 `**`）和取余（`%`），也接受全角数字及常见的 `×`、`÷`、`−`。公式可用 `=` 开头。未完成的公式不显示结果，除以零等运算错误会在命令列表里提示。
 
 ### 配置翻译
 
-1. 在火山引擎开通机器翻译资源 `volc.speech.mt`，从新版控制台获取 API 密钥。参阅[火山引擎机器翻译 API 文档](https://docs.volcengine.com/docs/doubao-voice/machine-translation-large-model-api-access-documentation?lang=zh)。
-2. 打开 AURIX 设置与工具中心，在「插件与密钥」填写并保存火山引擎翻译 API Key。下一次翻译会读取新值。留空保存可清除有效密钥。
-3. 在命令面板直接输入原文。匹配的应用排在「翻译」前面，可用方向键选中「翻译」并按回车打开嵌入式功能面板。火山引擎会识别原文语种，简体或繁体中文默认译成英文，其他受支持语言默认译成简体中文。
-4. 在面板内编辑原文，停止输入 0.5 秒后自动重新翻译。译文就绪时按回车或点「复制译文」，即可复制并清空输入。手动清空原文也会回到命令列表。
+| 服务 | 配置 |
+| --- | --- |
+| 火山引擎（默认） | 开通 `volc.speech.mt`，在 AURIX 设置与工具中心的「插件与密钥」页填写并保存 API Key。下一次翻译会读取新值，留空保存可清除有效密钥。参阅[火山引擎机器翻译 API 文档](https://docs.volcengine.com/docs/doubao-voice/machine-translation-large-model-api-access-documentation?lang=zh)。 |
+| Azure Translator | 在 `.env` 中设置 `AURIX_AZURE_TRANSLATOR_KEY`。区域或多服务资源还需设置 `AURIX_AZURE_TRANSLATOR_REGION`。参阅 [Azure Translator v3 文档](https://learn.microsoft.com/azure/ai-services/translator/text-translation/reference/v3/translate)。 |
 
-调用翻译命令时，原文会发送至火山引擎。每次翻译一条文本，单条上限为 1024 Tokens，超过上限请分段输入。
+在命令面板直接输入原文。匹配的应用排在「翻译」前面，可用方向键选中「翻译」并按回车打开面板。可以选择自动、简体中文、英语、日语或韩语。更改语种或服务后，面板用当前原文重新翻译。编辑原文仍按 0.5 秒防抖。译文就绪时，从原文输入框按回车或点「复制译文」可复制并清空输入。截图识别的译文页也提供同样选项。
+
+原文会发送至所选服务。火山引擎每条文本上限为 1024 Tokens。设置中心写入配置后可按 2.1.2 的接口刷新 `translation` Worker。
 
 ### 插件环境变量
 
@@ -105,3 +107,26 @@ def run(command_id, attachments, query, progress):
 Rust 与 Python 桥接包通过 UTF-8 JSON 行传递请求、进度、结果和错误。插件的普通标准输出会重定向到标准错误。宿主按插件 ID 复用进程，同一插件的请求串行执行。插件入口在 Worker 启动后加载，模块变量可能跨请求保留，请在每次调用中重新初始化请求级状态。请求提交后最多等待 60 秒，单条协议消息的大小上限为 8 MiB。取消、超时或崩溃时宿主回收该进程，下次请求会启动新进程。空闲 5 分钟也会回收进程。
 
 直接调用 `python -m xl_tools_runtime --entry ...` 时仍可通过 stdin 发送一条请求并关闭 stdin。宿主加 `--worker` 后可在同一连接上发送多条请求。
+
+## View 和 Action 协议（3.1.1）
+
+协议版本仍为 `1`。每条请求带有唯一的 `requestId` 以及 `commandId`、`query`、`attachments`。普通调用使用 `type: "invoke"`，省略 `type` 时也按普通调用处理。所有响应回显当前 `requestId`，进度和视图可在一条请求中发送多次，`result` 或 `error` 负责结束该请求。
+
+插件可提供 `run_panel(command_id, attachments, query, reporter)` 接收普通调用。在其内部调用 `reporter.view({...})` 发出 `type: "view"` 响应的 `view` 对象，调用 `reporter.progress(message)` 更新进度。交互插件可以返回字符串或 `None`，后者发送空结果并完成请求。只提供原有 `run(command_id, attachments, query, progress)` 的插件继续返回结果字符串。
+
+插件可提供 `on_action(command_id, attachments, query, action, reporter)` 处理动作。动作请求使用 `type: "action"` 和 `action` 对象，其中 `panelId` 标识当前面板实例，`actionId` 为按钮 ID，`fields` 为字段 ID 到当前字符串值的映射。每次动作都分配新的 `requestId`，同一个面板的 `panelId` 在首次调用后保持一致。插件可以根据动作发出新视图、进度和结果，也可抛出 `PluginError`。插件应使用传入字段保存表单状态，便于 Worker 重新启动后继续处理动作。
+
+| 视图字段 | 内容 |
+| --- | --- |
+| `title`、`width`、`height` | 标题及可选的独立窗口建议尺寸，单位为逻辑像素 |
+| `controls` | 最多 64 个按顺序显示的控件，每项包含唯一 `id` 和 `type` |
+| `actions` | 最多 12 个按钮，每项包含唯一 `id` 和 `label` |
+| `text` 控件 | `spans` 数组，每项有 `text` 和可选的 `strong`、`italic` |
+| `code` 控件 | `label` 和只读 `code` |
+| `input` 控件 | `label`、可选的 `value` 和 `multiline` |
+| `select` 控件 | `label`、当前 `value` 和 `options`，选项最多 100 个，每项有 `value` 和 `label` |
+| `image` 控件 | `label` 和 `png`，PNG 的字节数组，上限 1 MiB |
+
+运行协议示例见 [面板示例插件](../examples/panel-demo/main.py)和[示例清单](../examples/panel-demo/plugin.json)。可将 `examples/panel-demo/` 复制到开发实例的 `plugins/`，重新加载清单后用「面板示例」打开。
+
+面板首次出现在命令面板内。点击「在新窗口打开」后可以继续编辑表单、查看进度或取消当前任务，原窗口可收起。新视图的 `value` 用来更新表单字段，插件可回显当前值或返回重置后的值。图片在本地解码，最大尺寸为 2048 × 2048 像素。

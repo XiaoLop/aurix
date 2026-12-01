@@ -48,6 +48,20 @@ def load_environment_files(paths):
         os.environ.setdefault(name, value)
 
 
+def dispatch(plugin, request, reporter):
+    command = (request["commandId"], request["attachments"], request["query"])
+    if request.get("type") == "action":
+        handler = plugin.get("on_action")
+        if handler is None:
+            raise PluginError("此插件没有声明面板动作处理程序。")
+        result = handler(*command, request["action"], reporter)
+    elif "run_panel" in plugin:
+        result = plugin["run_panel"](*command, reporter)
+    else:
+        return plugin["run"](*command, reporter.progress)
+    return "" if result is None else result
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--entry", type=Path, required=True)
@@ -58,7 +72,7 @@ def main():
     stdin = sys.stdin.buffer
     output = sys.stdout.buffer
     sys.path.insert(0, str(args.entry.parent))
-    run = None
+    plugin = None
     while True:
         try:
             request = read_request(stdin)
@@ -75,15 +89,10 @@ def main():
         reporter = Reporter(request["requestId"], output)
         try:
             with contextlib.redirect_stdout(sys.stderr):
-                if run is None:
+                if plugin is None:
                     load_environment_files(args.env_file)
-                    run = runpy.run_path(str(args.entry))["run"]
-                text = run(
-                    request["commandId"],
-                    request["attachments"],
-                    request["query"],
-                    reporter.progress,
-                )
+                    plugin = runpy.run_path(str(args.entry))
+                text = dispatch(plugin, request, reporter)
             reporter.result(text)
         except PluginError as error:
             reporter.error(str(error))

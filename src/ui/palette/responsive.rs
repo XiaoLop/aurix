@@ -77,7 +77,7 @@ impl ResponsiveCommands {
         self.tasks.retain(|preview| {
             loop {
                 let result = match preview.task.events.try_recv() {
-                    Ok(TaskEvent::Progress(_)) => continue,
+                    Ok(TaskEvent::Progress(_) | TaskEvent::View(_)) => continue,
                     Ok(TaskEvent::Result(text)) if !text.trim().is_empty() => Some(Ok(text)),
                     Ok(TaskEvent::Error(error)) => Some(Err(error)),
                     Err(std::sync::mpsc::TryRecvError::Empty) => return true,

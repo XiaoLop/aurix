@@ -1,4 +1,5 @@
 mod config;
+pub mod panel;
 mod python;
 #[cfg(test)]
 mod tests;
@@ -15,6 +16,9 @@ use serde::Deserialize;
 use crate::search::pinyin_forms;
 
 pub use config::{PluginConfig, diagnostics_tail};
+use panel::PanelAction;
+#[cfg(test)]
+pub(crate) use python::TaskFiles as TestPluginFiles;
 pub use python::{Task, TaskEvent};
 
 pub fn resource_root() -> io::Result<PathBuf> {
@@ -347,6 +351,35 @@ impl Registry {
         attachments: Vec<Attachment>,
         ctx: eframe::egui::Context,
     ) -> Result<Task, String> {
+        self.submit(id, query, attachments, None, ctx)
+    }
+
+    pub fn act(
+        &self,
+        id: CommandId,
+        query: String,
+        attachments: Vec<Attachment>,
+        action: PanelAction,
+        ctx: eframe::egui::Context,
+    ) -> Result<Task, String> {
+        if !valid_id(&action.panel_id)
+            || !valid_id(&action.action_id)
+            || action.fields.len() > 64
+            || !action.fields.keys().all(|key| valid_id(key))
+        {
+            return Err("插件面板动作无效。".into());
+        }
+        self.submit(id, query, attachments, Some(action), ctx)
+    }
+
+    fn submit(
+        &self,
+        id: CommandId,
+        query: String,
+        attachments: Vec<Attachment>,
+        action: Option<PanelAction>,
+        ctx: eframe::egui::Context,
+    ) -> Result<Task, String> {
         let plugin = self
             .plugins
             .iter()
@@ -370,11 +403,14 @@ impl Registry {
                 let id_for_log = id.plugin.clone();
                 self.workers
                     .start(
-                        id.plugin,
-                        plugin.entry.clone(),
-                        id.command,
-                        query,
-                        attachments,
+                        plugin,
+                        &self.root,
+                        python::Invocation {
+                            command_id: id.command,
+                            query,
+                            attachments,
+                            action,
+                        },
                         ctx,
                     )
                     .inspect_err(|error| log_diagnostics(&[format!("[{id_for_log}] {error}")]))
