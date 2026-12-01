@@ -2133,7 +2133,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_app_is_non_removable_and_click_is_noop() {
+    fn fixed_app_opens_settings_and_remains_non_removable() {
         let mut dock = Dock::default();
         let database = std::env::temp_dir()
             .join(format!("aurix-fixed-dock-app-{}.db", std::process::id()));
@@ -2167,7 +2167,7 @@ mod tests {
             .rect;
         let fixed_pos = fixed_rect.center();
 
-        // Primary click emits no action and opens no panel.
+        // Primary click requests the shared settings window.
         run(
             &mut dock,
             &mut catalog,
@@ -2191,7 +2191,7 @@ mod tests {
                 modifiers: Modifiers::NONE,
             }],
         );
-        assert!(click_action.is_none());
+        assert!(matches!(click_action, Some(Action::OpenSettings)));
         assert!(!dock.has_panel());
 
         // Secondary click must not open a remove/manage menu.
