@@ -20,6 +20,7 @@ Source: "{#PayloadDir}\xl-tools.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\.env"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#PayloadDir}\python\*"; DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs
 Source: "{#PayloadDir}\plugins\*"; DestDir: "{app}\plugins"; Flags: ignoreversion recursesubdirs
+Source: "{#PayloadDir}\ocr\*"; DestDir: "{app}\ocr"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{group}\XL Tools"; Filename: "{app}\xl-tools.exe"; WorkingDir: "{app}"

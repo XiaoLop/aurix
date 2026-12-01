@@ -1,7 +1,7 @@
 mod app_icons;
 mod commands;
 mod responsive;
-mod translation;
+pub(super) mod translation;
 
 use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, pill_button};
 use super::{
@@ -1085,6 +1085,20 @@ mod tests {
             assert!(matches!(
                 palette.results(&registry, &[])[0].action(query),
                 Some(Action::Capture(CaptureMode::Pin)),
+            ), "{query}");
+        }
+        for query in ["截图文字识别", "文字识别", "jtwzsb", "ocr", "jietu wenzi shibie"] {
+            palette.query = query.into();
+            assert!(matches!(
+                palette.results(&registry, &[])[0].action(query),
+                Some(Action::Capture(CaptureMode::Ocr)),
+            ), "{query}");
+        }
+        for query in ["截图翻译", "jtfy", "jietu fanyi", "screenshot translate"] {
+            palette.query = query.into();
+            assert!(matches!(
+                palette.results(&registry, &[])[0].action(query),
+                Some(Action::Capture(CaptureMode::Translate)),
             ), "{query}");
         }
     }

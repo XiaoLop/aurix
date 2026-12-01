@@ -31,6 +31,8 @@ use windows_sys::{
     core::w,
 };
 
+use crate::ui::CaptureMode;
+
 use super::{layered_window::Bitmap, wake_launcher};
 
 mod pin;
@@ -50,7 +52,7 @@ pub(crate) fn copy_image(image: &RgbaImage) -> io::Result<()> {
 
 pub(crate) struct Selection {
     pub image: RgbaImage,
-    pub pin: bool,
+    pub mode: CaptureMode,
     position: POINT,
 }
 
@@ -60,7 +62,11 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn start(launcher: HWND, ctx: eframe::egui::Context, pin: bool) -> io::Result<Self> {
+    pub(super) fn start(
+        launcher: HWND,
+        ctx: eframe::egui::Context,
+        mode: CaptureMode,
+    ) -> io::Result<Self> {
         let instance = unsafe { GetWindowLongPtrW(launcher, GWLP_HINSTANCE) as HINSTANCE };
         register_overlay(instance)?;
         let (origin, width, height) = unsafe {
@@ -118,7 +124,7 @@ impl Capture {
             height,
             launcher,
             ctx,
-            pin,
+            mode,
             cursor: Cell::new(cursor),
             drag: Cell::new(None),
             drag_threshold: unsafe {
@@ -159,9 +165,9 @@ impl Capture {
 
     pub(crate) fn result(&self) -> Option<Option<Selection>> {
         self.overlay.outcome.get().map(|completion| {
-            completion.map(|(rect, pin)| Selection {
+            completion.map(|(rect, mode)| Selection {
                 image: self.overlay.crop(rect),
-                pin,
+                mode,
                 position: POINT {
                     x: self.overlay.origin.x + rect.left,
                     y: self.overlay.origin.y + rect.top,
@@ -185,13 +191,13 @@ struct Overlay {
     height: i32,
     launcher: HWND,
     ctx: eframe::egui::Context,
-    pin: bool,
+    mode: CaptureMode,
     cursor: Cell<Option<POINT>>,
     drag: Cell<Option<SelectionDrag>>,
     drag_threshold: POINT,
     rect: Cell<Option<RECT>>,
     // Outer None means running. Inner None means the user cancelled.
-    outcome: Cell<Option<Option<(RECT, bool)>>>,
+    outcome: Cell<Option<Option<(RECT, CaptureMode)>>>,
 }
 
 impl Overlay {
@@ -234,7 +240,7 @@ impl Overlay {
         }
     }
 
-    fn finish(&self, window: HWND, result: Option<(RECT, bool)>) {
+    fn finish(&self, window: HWND, result: Option<(RECT, CaptureMode)>) {
         if self.outcome.get().is_some() {
             return;
         }
@@ -417,8 +423,14 @@ unsafe extern "system" fn overlay_proc(
             let selection = overlay
                 .selection_at(overlay.client_point(lparam))
                 .map(|rect| {
-                    let pin = overlay.pin || unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0;
-                    (rect, pin)
+                    let mode = if overlay.mode == CaptureMode::Copy
+                        && unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0
+                    {
+                        CaptureMode::Pin
+                    } else {
+                        overlay.mode
+                    };
+                    (rect, mode)
                 });
             overlay.finish(window, selection);
         }

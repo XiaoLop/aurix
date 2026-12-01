@@ -1,4 +1,4 @@
-"""Build the XL Tools Windows installer with its private Python runtime."""
+"""Build the XL Tools Windows installer with private Python and OCR runtimes."""
 
 import argparse
 import hashlib
@@ -19,6 +19,7 @@ PYTHON_VERSION = "3.14.10"
 PYTHON_TAG = "314"
 PYTHON_SHA256 = "90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159"
 BUNDLED_PLUGINS = ("calculator", "image-tools", "pdf-tools", "translation")
+OCR_LANGUAGES = ("chi_sim", "eng")
 
 
 def installer_compiler():
@@ -121,6 +122,57 @@ def stage_runtime(stage, uv):
     )
 
 
+def tesseract_directory(configured):
+    candidates = [Path(configured)] if configured else [
+        *map(Path, os.get_exec_path()),
+        Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Tesseract-OCR",
+        Path(os.environ["ProgramFiles"]) / "Tesseract-OCR",
+    ]
+    for directory in candidates:
+        if directory.is_absolute() and (directory / "tesseract.exe").is_file() and all(
+            (directory / "tessdata" / f"{language}.traineddata").is_file()
+            for language in OCR_LANGUAGES
+        ):
+            return directory
+    raise RuntimeError(
+        "Set XL_TOOLS_TESSERACT_DIR or --tesseract-dir to an absolute path containing "
+        "64-bit Tesseract 5 and tessdata/chi_sim.traineddata and tessdata/eng.traineddata."
+    )
+
+
+def stage_ocr(stage, source):
+    runtime = stage / "payload" / "ocr"
+    models = runtime / "tessdata"
+    models.mkdir(parents=True)
+    executable = runtime / "tesseract.exe"
+    shutil.copyfile(source / executable.name, executable)
+    for library in source.glob("*.dll"):
+        shutil.copyfile(library, runtime / library.name)
+    for language in OCR_LANGUAGES:
+        model = f"{language}.traineddata"
+        shutil.copyfile(source / "tessdata" / model, models / model)
+    for name in ("doc", "licenses", "LICENSE", "LICENSE.txt", "NOTICE", "NOTICE.txt"):
+        notice = source / name
+        if notice.is_dir():
+            shutil.copytree(notice, runtime / name)
+        elif notice.is_file():
+            shutil.copyfile(notice, runtime / name)
+
+    env = os.environ.copy()
+    env.pop("TESSDATA_PREFIX", None)
+    env["PATH"] = str(Path(env["SYSTEMROOT"]) / "System32")
+    options = dict(cwd=runtime, env=env, check=True, text=True, encoding="utf-8", errors="replace")
+    version = subprocess.run([executable, "--version"], capture_output=True, **options).stdout
+    heading = version.partition("\n")[0]
+    if not heading.removeprefix("tesseract ").removeprefix("v").startswith("5."):
+        raise RuntimeError(f"Expected Tesseract 5, got: {heading}")
+    languages = subprocess.run(
+        [executable, "--list-langs", "--tessdata-dir", "tessdata"], capture_output=True, **options,
+    ).stdout.splitlines()
+    if not set(OCR_LANGUAGES).issubset(languages):
+        raise RuntimeError(f"The staged OCR runtime did not list both language models: {languages}")
+
+
 def publish_installer(source, destination):
     # The build temp directory can be on a different drive from the repository.
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
@@ -136,11 +188,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cargo", default="cargo")
     parser.add_argument("--uv", default="uv")
+    parser.add_argument("--tesseract-dir", default=os.environ.get("XL_TOOLS_TESSERACT_DIR"))
     args = parser.parse_args()
 
     if sys.platform != "win32":
         parser.error("Run the packaging command on Windows.")
     compiler = installer_compiler()
+    tesseract = tesseract_directory(args.tesseract_dir)
     with (ROOT / "Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["package"]["version"]
     output_dir = ROOT / "target" / "package"
@@ -151,6 +205,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="xl-tools-package-") as directory:
         stage = Path(directory)
         stage_runtime(stage, args.uv)
+        stage_ocr(stage, tesseract)
         payload = stage / "payload"
         shutil.copyfile(executable, payload / "xl-tools.exe")
         env_file = ROOT / ".env"

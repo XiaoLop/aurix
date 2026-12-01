@@ -28,12 +28,13 @@ use windows_sys::Win32::{
 };
 use winit::{event_loop::EventLoopBuilder, platform::windows::EventLoopBuilderExtWindows};
 
-use crate::plugins::Attachment;
+use crate::{plugins::Attachment, ui::CaptureMode};
 
 mod app_drop;
 mod app_index;
 mod capture;
 mod layered_window;
+mod ocr;
 mod shell;
 mod system_usage;
 mod tray;
@@ -43,6 +44,7 @@ pub use app_drop::AppDrops;
 pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget, matching_apps};
 pub(super) use capture::{Capture, PinnedCapture, copy_image};
 pub(super) use layered_window::LayeredWindow;
+pub(super) use ocr::Ocr;
 pub use shell::{
     BuiltinApp, LaunchError, LaunchOutcome, app_icon, builtin_icon, launch_app, launch_builtin,
     open_path, resolve_shortcut, same_path,
@@ -238,7 +240,7 @@ impl Hotkey {
         ctx: &egui::Context,
         dock: &SideWindow,
         shelf: &SideWindow,
-        pin: bool,
+        mode: CaptureMode,
     ) -> io::Result<Capture> {
         // The egui visibility commands are applied after the update callback.
         for window in [self.window, dock.window, shelf.window] {
@@ -246,7 +248,21 @@ impl Hotkey {
                 unsafe { ShowWindow(window, SW_HIDE) };
             }
         }
-        Capture::start(self.window, ctx.clone(), pin)
+        Capture::start(self.window, ctx.clone(), mode)
+    }
+
+    pub(super) fn recognize_capture(
+        &self,
+        ctx: &egui::Context,
+        image: image::RgbaImage,
+    ) -> io::Result<Ocr> {
+        Ocr::start(self.window, ctx.clone(), image)
+    }
+
+    pub(super) fn repaint_callback(&self, ctx: &egui::Context) -> impl Fn() + Send + Sync + 'static {
+        let window = self.window as usize;
+        let ctx = ctx.clone();
+        move || wake_launcher(window as HWND, &ctx)
     }
 
     pub fn take_tray_action(&self) -> Option<TrayAction> {

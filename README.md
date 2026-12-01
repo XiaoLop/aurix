@@ -4,7 +4,7 @@ XL Tools 是用 Rust 和 egui/eframe 编写的 Windows 桌面工具。顶部命�
 
 ## 安装版
 
-在 64 位 Windows 10 或 Windows 11 上运行 `XL-Tools-<版本>-x64-Setup.exe`。安装仅作用于当前用户。安装完成后，从开始菜单打开 XL Tools，再按 `Alt+X` 唤起面板。安装包包含 Python、计算器、PDF 文本提取和图片尺寸插件及其依赖，可离线安装和使用。
+在 64 位 Windows 10 或 Windows 11 上运行 `XL-Tools-<版本>-x64-Setup.exe`。安装仅作用于当前用户。安装完成后，从开始菜单打开 XL Tools，再按 `Alt+X` 唤起面板。安装包包含截图文字识别所需的 Tesseract 和中英文模型，以及 Python 插件及其依赖，可离线安装和使用。
 
 ## 快速开始
 
@@ -24,6 +24,17 @@ Windows x64 GNU 构建也支持用 LLVM-MinGW 编译 SQLite。`make dev` 和 `ma
 - 将 `.lnk`、`.url` 或 `.exe` 拖入左侧应用栏，即可固定应用或快捷方式。
 - 将文件或文件夹拖入右侧资源架，即可固定并直接打开。
 
+## 开发版截图文字识别
+
+安装 [Windows 版 Tesseract 5](https://tesseract-ocr.github.io/tessdoc/Installation.html)，将 `chi_sim.traineddata` 和 `eng.traineddata` 放在 `tesseract.exe` 同级的 `tessdata` 目录。XL Tools 会检查 `PATH` 和常用安装目录。自定义目录可在运行 `make dev` 前设置并验证：
+
+```powershell
+$env:XL_TOOLS_TESSERACT_DIR = 'C:\Program Files\Tesseract-OCR'
+& "$env:XL_TOOLS_TESSERACT_DIR\tesseract.exe" --list-langs
+```
+
+确认输出包含 `chi_sim` 和 `eng`。识别使用 `-l chi_sim+eng`，可处理同一选区内的中英文混排。[Tesseract 命令行用法](https://tesseract-ocr.github.io/tessdoc/Command-Line-Usage.html)
+
 ## 启用 Python 插件
 
 安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)，然后在当前检出的仓库根目录同步 Python 环境并启动开发版。uv 使用 Python 3.12 或以上版本，并按 `uv.lock` 把运行包和所有已声明的插件依赖装入当前目录的 `.venv`。
@@ -42,6 +53,8 @@ Codex 创建本地托管工作树时，会按根目录的 `.worktreeinclude` 将
 ## 构建 Windows 安装包
 
 在 x64 Windows 上准备上文的 Rust 构建工具、uv，以及 [Inno Setup 6.3 或以上版本](https://jrsoftware.org/inno-setup/downloads)。打包时由 uv 运行构建脚本并安装锁定的插件依赖。构建时需要联网下载随安装包分发的嵌入式 Python。
+
+按开发版说明准备可随产品分发的 x64 Tesseract 5 运行时。打包脚本会复制引擎、同目录 DLL、两个模型和运行时自带的许可材料，验证打包后的引擎能独立列出语言。安装版从安装目录的 `ocr` 子目录加载它们，用户无需另装 Tesseract 或配置 `PATH`。
 
 ```powershell
 make package

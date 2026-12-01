@@ -13,6 +13,7 @@ mod ui;
 
 use std::{
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -68,7 +69,7 @@ struct Launcher {
     motion: Motion,
     layout: Layout,
     palette: ui::Palette,
-    plugins: plugins::Registry,
+    plugins: Arc<plugins::Registry>,
     app_index: platform::AppIndex,
     catalog: catalog::Catalog,
     shelf_catalog: shelf::Shelf,
@@ -84,6 +85,7 @@ struct Launcher {
     shelf_window: platform::SideWindow,
     pending_capture: Option<ui::CaptureMode>,
     capture: Option<platform::Capture>,
+    capture_result: Option<ui::CaptureResult>,
     pinned_captures: Vec<platform::PinnedCapture>,
     started_at: Instant,
 }
@@ -117,7 +119,7 @@ impl Launcher {
             motion: Motion::new(now),
             layout: Layout::for_area(platform::work_area()),
             palette: ui::Palette::default(),
-            plugins,
+            plugins: Arc::new(plugins),
             app_index,
             catalog,
             shelf_catalog,
@@ -133,6 +135,7 @@ impl Launcher {
             shelf_window: platform::SideWindow::new(SHELF_TITLE),
             pending_capture: None,
             capture: None,
+            capture_result: None,
             pinned_captures: Vec::new(),
             started_at: now,
         })
@@ -171,10 +174,19 @@ impl Launcher {
         };
         self.capture = None;
         if let Some(selection) = result {
+            if matches!(selection.mode, ui::CaptureMode::Ocr | ui::CaptureMode::Translate) {
+                self.capture_result = Some(ui::CaptureResult::new(
+                    ctx,
+                    selection.image,
+                    &self.hotkey,
+                    selection.mode,
+                ));
+                return;
+            }
             if let Err(error) = platform::copy_image(&selection.image) {
                 platform::show_error(&format!("无法复制截图：{error}"));
             }
-            if selection.pin {
+            if selection.mode == ui::CaptureMode::Pin {
                 match self.hotkey.pin_capture(ctx, &selection) {
                     Ok(pin) => self.pinned_captures.push(pin),
                     Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
@@ -424,13 +436,13 @@ impl eframe::App for Launcher {
                 &self.pinned_captures,
             );
         }
+        if let Some(panel) = &self.capture_result
+            && !panel.show(ctx, &self.plugins, &self.hotkey)
+        {
+            self.capture_result = None;
+        }
         if !active && let Some(mode) = self.pending_capture.take() {
-            match self.hotkey.start_capture(
-                ctx,
-                &self.dock_window,
-                &self.shelf_window,
-                mode == ui::CaptureMode::Pin,
-            ) {
+            match self.hotkey.start_capture(ctx, &self.dock_window, &self.shelf_window, mode) {
                 Ok(capture) => self.capture = Some(capture),
                 Err(error) => platform::show_error(&format!("无法启动截图：{error}")),
             }

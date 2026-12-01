@@ -13,7 +13,7 @@ const EDIT_DELAY: Duration = Duration::from_millis(500);
 pub(super) const HEIGHT: f32 = 166.0;
 
 #[derive(Default)]
-pub(super) struct Translation {
+pub(in crate::ui) struct Translation {
     session: Option<Session>,
     task: Option<Task>,
 }
@@ -31,7 +31,7 @@ enum Status {
 }
 
 impl Translation {
-    pub(super) fn is_open(&self) -> bool {
+    pub(in crate::ui) fn is_open(&self) -> bool {
         self.session.is_some()
     }
 
@@ -41,7 +41,7 @@ impl Translation {
             .is_some_and(|session| matches!(session.status, Status::Ready(_)))
     }
 
-    pub(super) fn open(&mut self, source: String) {
+    pub(in crate::ui) fn open(&mut self, source: String) {
         self.close();
         self.session = Some(Session {
             source,
@@ -56,7 +56,30 @@ impl Translation {
         }
     }
 
-    pub(super) fn update(&mut self, source: Option<&str>, registry: &Registry, ctx: &Context) {
+    pub(in crate::ui) fn is_pending(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| matches!(session.status, Status::Waiting(_) | Status::Running))
+    }
+
+    pub(in crate::ui) fn output(&self, source: &str) -> Option<Result<&str, &str>> {
+        let session = self
+            .session
+            .as_ref()
+            .filter(|session| session.source == source)?;
+        match &session.status {
+            Status::Ready(text) => Some(Ok(text)),
+            Status::Error(error) => Some(Err(error)),
+            Status::Waiting(_) | Status::Running => None,
+        }
+    }
+
+    pub(in crate::ui) fn update(
+        &mut self,
+        source: Option<&str>,
+        registry: &Registry,
+        ctx: &Context,
+    ) {
         let now = Instant::now();
         if let Some(source) = source
             && let Some(session) = &mut self.session

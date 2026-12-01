@@ -1,12 +1,14 @@
 use eframe::egui::{self, Color32, Context, FontData, FontFamily, Key, Modifiers, Stroke};
 
 mod capture;
+mod capture_result;
 mod dock;
 mod palette;
 mod shelf;
 mod widgets;
 
 pub use capture::CaptureMode;
+pub use capture_result::CaptureResult;
 pub use dock::Dock;
 pub use palette::Palette;
 pub use shelf::Shelf;
