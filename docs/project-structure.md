@@ -27,8 +27,8 @@ aurix/
 │       ├── shelf.rs             右侧资源架
 │       └── widgets.rs            共用图标、绘制和交互组件
 ├── plugins/
-│   ├── pdf-tools/               PDF 文本提取插件
-│   └── image-tools/             图片尺寸插件
+│   ├── calculator/              计算器插件
+│   └── translation/             翻译插件
 ├── python/                     Python 桥接运行包和消息协议
 ├── packaging/windows.iss       Windows 安装程序配置
 ├── scripts/package_windows.py   Windows 发布构建与随附 Python 的准备

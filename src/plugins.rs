@@ -152,6 +152,7 @@ enum QueryRule {
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum QueryLanguage {
+    Any,
     Zh,
     En,
 }
@@ -373,6 +374,7 @@ impl Rules {
                     || values.iter().any(|value| matches_pinyin(value, query, true)),
                 QueryRule::Characters { allowed } => !query.is_empty()
                     && query.chars().all(|ch| ch.is_whitespace() || allowed.contains(ch)),
+                QueryRule::Language { language: QueryLanguage::Any } => query.chars().any(char::is_alphabetic),
                 QueryRule::Language { language } => QueryLanguage::detect(query).as_ref() == Some(language),
             }
     }

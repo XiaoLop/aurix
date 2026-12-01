@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON_VERSION = "3.14.10"
 PYTHON_TAG = "314"
 PYTHON_SHA256 = "90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159"
-BUNDLED_PLUGINS = ("calculator", "image-tools", "pdf-tools", "translation")
+BUNDLED_PLUGINS = ("calculator", "translation")
 OCR_LANGUAGES = ("chi_sim", "eng")
 
 
@@ -64,7 +64,7 @@ def build_application(cargo):
     return executable
 
 
-def stage_runtime(stage, uv):
+def stage_runtime(stage):
     archive = stage / "python.zip"
     url = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip"
     print(f"Downloading embedded Python {PYTHON_VERSION}...", flush=True)
@@ -93,29 +93,10 @@ def stage_runtime(stage, uv):
             source, stage / "payload" / "plugins" / name,
             ignore=shutil.ignore_patterns("__pycache__"),
         )
-    requirements = stage / "requirements.txt"
-    subprocess.run(
-        [
-            uv, "export", "--locked", "--extra", "pdf-tools", "--no-emit-project",
-            "--format", "requirements.txt", "--output-file", requirements, "--quiet",
-        ],
-        cwd=ROOT,
-        check=True,
-    )
-    subprocess.run(
-        [
-            uv, "pip", "install", "--python", sys.executable, "--require-hashes",
-            "--only-binary", ":all:", "--python-platform", "windows",
-            "--python-version", PYTHON_VERSION, "--link-mode", "copy",
-            "--target", packages, "-r", requirements,
-        ],
-        cwd=ROOT,
-        check=True,
-    )
     subprocess.run(
         [
             runtime / "python.exe", "-B", "-c",
-            "import sys, pypdf, xl_tools_runtime.protocol; assert sys.flags.isolated",
+            "import sys, xl_tools_runtime.protocol; assert sys.flags.isolated",
         ],
         cwd=stage,
         check=True,
@@ -187,7 +168,6 @@ def publish_installer(source, destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cargo", default="cargo")
-    parser.add_argument("--uv", default="uv")
     parser.add_argument(
         "--tesseract-dir",
         default=os.environ.get("AURIX_TESSERACT_DIR", os.environ.get("XL_TOOLS_TESSERACT_DIR")),
@@ -207,7 +187,7 @@ def main():
     executable = build_application(args.cargo)
     with tempfile.TemporaryDirectory(prefix="aurix-package-") as directory:
         stage = Path(directory)
-        stage_runtime(stage, args.uv)
+        stage_runtime(stage)
         stage_ocr(stage, tesseract)
         payload = stage / "payload"
         shutil.copyfile(executable, payload / "aurix.exe")

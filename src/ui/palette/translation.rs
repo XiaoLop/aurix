@@ -111,7 +111,7 @@ impl Translation {
             .into_iter()
             .find(|command| command.id.is_translation());
         let Some(command) = command else {
-            session.status = Status::Error("请输入要翻译的中文或英文。".into());
+            session.status = Status::Error("请输入要翻译的文字。".into());
             return;
         };
         match registry.start(command.id, session.source.clone(), Vec::new(), ctx.clone()) {

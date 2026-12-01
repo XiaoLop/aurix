@@ -48,11 +48,11 @@ make dev
 
 Codex 创建本地托管工作树时，会按根目录的 `.worktreeinclude` 将项目已有的 `.env` 复制到新工作树。直接运行 `git worktree add` 时需自行复制。
 
-在命令面板输入 `1+2`，命令列表直接显示 `3`，点击或按回车可复制结果。将一个 PDF 拖入命令面板可选择「提取 PDF 文本」。粘贴一张图片可选择「查看图片尺寸」。也可以用 `AURIX_PYTHON` 指定已安装相关依赖的 Python 解释器绝对路径。
+在命令面板输入 `1+2`，命令列表直接显示 `3`，点击或按回车可复制结果。输入原文后选择「翻译」，中文默认译成英文，其他受支持语言默认译成中文。也可以用 `AURIX_PYTHON` 指定 Python 解释器的绝对路径。
 
 ## 构建 Windows 安装包
 
-在 x64 Windows 上准备上文的 Rust 构建工具、uv，以及 [Inno Setup 6.3 或以上版本](https://jrsoftware.org/inno-setup/downloads)。打包时由 uv 运行构建脚本并安装锁定的插件依赖。构建时需要联网下载随安装包分发的嵌入式 Python。
+在 x64 Windows 上准备上文的 Rust 构建工具、uv，以及 [Inno Setup 6.3 或以上版本](https://jrsoftware.org/inno-setup/downloads)。打包时由 uv 运行构建脚本，构建脚本会联网下载随安装包分发的嵌入式 Python。
 
 按开发版说明准备可随产品分发的 x64 Tesseract 5 运行时。打包脚本会复制引擎、同目录 DLL、两个模型和运行时自带的许可材料，验证打包后的引擎能独立列出语言。安装版从安装目录的 `ocr` 子目录加载它们，用户无需另装 Tesseract 或配置 `PATH`。
 

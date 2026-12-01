@@ -1152,10 +1152,15 @@ mod tests {
         let mut palette = Palette::default();
         frame(&ctx, &mut palette, &registry, egui::RawInput::default());
 
-        for (query, title) in [
-            ("See YOU tomorrow!", "翻译成中文"),
-            ("明天见！", "翻译成英文"),
-            ("明天见，Alex！", "翻译成英文"),
+        for query in [
+            "See YOU tomorrow!",
+            "明天见！",
+            "明天见，Alex！",
+            "明日会いましょう",
+            "안녕하세요",
+            "До завтра!",
+            "إلى الغد!",
+            "été",
         ] {
             assert!(
                 frame(
@@ -1173,7 +1178,7 @@ mod tests {
             let results = palette.results(&registry, &[]);
             assert!(matches!(
                 results.as_slice(),
-                [Candidate::Command(command)] if command.title == title
+                [Candidate::Command(command)] if command.title == "翻译"
             ));
             let action = frame(
                 &ctx,
@@ -1306,7 +1311,7 @@ mod tests {
                 .iter()
                 .map(|result| result.row().0)
                 .collect::<Vec<_>>(),
-            ["Code", "Code Editor", "Visual Studio Code", "翻译成中文"]
+            ["Code", "Code Editor", "Visual Studio Code", "翻译"]
         );
         let action = app_frame(
             &ctx,
@@ -1322,36 +1327,17 @@ mod tests {
             matches!(action, Some(Action::OpenIndexedApp(target, _)) if target == apps[1].target)
         );
         assert!(palette.query.is_empty());
-        app_frame(
-            &ctx,
-            &mut palette,
-            &registry,
-            &apps,
-            egui::RawInput {
-                dropped_files: vec![pdf()],
-                ..Default::default()
-            },
-        );
-        assert!(matches!(
-            palette.results(&registry, &apps).as_slice(),
-            [Candidate::Command(_)]
-        ));
     }
 
     #[test]
     fn ime_commit_and_composition_keys_do_not_run_a_plugin_command() {
         let registry = registry();
-        let mut palette = Palette::default();
+        let mut palette = Palette {
+            query: "你好".into(),
+            ..Default::default()
+        };
         let ctx = Context::default();
-        frame(
-            &ctx,
-            &mut palette,
-            &registry,
-            egui::RawInput {
-                dropped_files: vec![pdf()],
-                ..Default::default()
-            },
-        );
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
         for events in [
             vec![
                 egui::Event::Ime(egui::ImeEvent::Enabled),
@@ -1378,6 +1364,7 @@ mod tests {
                 .is_none()
             );
         }
+        let committed_query = palette.query.clone();
         assert!(matches!(
             frame(
                 &ctx,
@@ -1388,12 +1375,12 @@ mod tests {
                     ..Default::default()
                 }
             ),
-            Some(Action::RunCommand(..))
+            Some(Action::RunCommand(id, query)) if id.is_translation() && query == committed_query
         ));
     }
 
     #[test]
-    fn dropping_a_pdf_matches_the_command_with_or_without_input_text() {
+    fn dropping_a_pdf_keeps_the_attachment_and_query_without_showing_a_command() {
         let registry = registry();
         let ctx = Context::default();
         for query in ["", "保留原始输入"] {
@@ -1411,11 +1398,10 @@ mod tests {
                     ..Default::default()
                 },
             );
-            assert!(matches!(action, Some(Action::RunCommand(id, submitted))
-                if submitted == query && matches!(palette.results(&registry, &[]).as_slice(),
-                    [Candidate::Command(expected)] if expected.id == id)));
+            assert!(action.is_none());
+            assert!(palette.results(&registry, &[]).is_empty());
             assert_eq!(palette.commands.attachments().len(), 1);
-            assert!(palette.query.is_empty());
+            assert_eq!(palette.query, query);
         }
     }
 
