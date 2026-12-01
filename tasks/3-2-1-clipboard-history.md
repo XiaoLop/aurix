@@ -23,3 +23,4 @@
 - 历史保存在 AURIX 数据目录的 `clipboard-history.db`。图片以原尺寸 PNG 和缩略图在同一个 SQLite 事务中保存。每次新增和启动时保留最新条目，超限时从最旧条目开始清理。纯文本上限为 64 KiB，图片上限为 16777216 像素。一次更新同时提供文本和图片时优先保存非空文本。
 - 可在同一目录创建 `clipboard-history.json`，例如 `{"limit":100,"sensitiveApps":["KeePass.exe","C:/Tools/PrivateEditor.exe"]}`。重启后读取，`limit` 默认为 100、最高 1000，设为 0 时清空并停止记录。应用名和完整路径忽略大小写。显式提供 `sensitiveApps` 会替换默认列表（1Password、Bitwarden、KeePass、KeePassXC）。来源不明或标记为排除历史的内容会被跳过。
 - 宿主通过 `Hotkey::start_clipboard_history` 创建监听与存储服务，把 `WM_CLIPBOARDUPDATE` 委托给 `ClipboardUpdates::changed`，并在自己的更新循环中消费历史快照和回贴结果。统一快捷键注册时，接上打开历史的动作，并在唤起前记录 `WindowTarget`。统一设置时，用设置中心的持久化值向剪贴板服务提供保留上限及敏感应用列表。当前分支从 JSON 在启动时加载。
+- 合成自动化测试验证了关键字、最旧条目淘汰、敏感可执行文件名与完整路径过滤、重启持久化以及文字和原图恢复。当前环境的 `CreateWindowStationW` 返回拒绝访问，实际来源窗口归属、快捷键和跨应用回贴待在隔离 Windows 会话验证。
