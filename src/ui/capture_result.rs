@@ -50,9 +50,8 @@ enum Source {
 }
 
 impl CaptureResult {
-    pub fn new(ctx: &Context, image: RgbaImage, hotkey: &Hotkey, mode: CaptureMode) -> Self {
+    pub fn new(ctx: &Context, image: Arc<RgbaImage>, hotkey: &Hotkey, mode: CaptureMode) -> Self {
         let dimensions = format!("{} × {} px", image.width(), image.height());
-        let image = Arc::new(image);
         let pending_preview = Preview::start(ctx, result_viewport(), image.clone(), [2048, 2048]);
         let source = match hotkey.recognize_capture(ctx, image) {
             Ok(ocr) => Source::Reading(ocr),
@@ -65,6 +64,7 @@ impl CaptureResult {
             .with_inner_size(size)
             .with_min_inner_size(vec2(520.0, 290.0).min(size))
             .with_position(area.center() - size / 2.0)
+            .with_always_on_top()
             .with_drag_and_drop(false);
         Self {
             viewport,
@@ -89,25 +89,21 @@ impl CaptureResult {
         let registry = Arc::clone(registry);
         let wake_launcher = hotkey.repaint_callback(ctx);
         // The command palette is hidden while the result window processes its own events.
-        ctx.show_viewport_deferred(
-            result_viewport(),
-            self.viewport.clone(),
-            move |ctx, _| {
-                let mut content = content.lock().unwrap();
-                if ctx.input_mut(|input| {
-                    input.viewport().close_requested()
-                        || input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
-                }) {
-                    *content = None;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                    wake_launcher();
-                }
-                if let Some(content) = content.as_mut() {
-                    content.update(ctx, &registry);
-                    content.draw(ctx);
-                }
-            },
-        );
+        ctx.show_viewport_deferred(result_viewport(), self.viewport.clone(), move |ctx, _| {
+            let mut content = content.lock().unwrap();
+            if ctx.input_mut(|input| {
+                input.viewport().close_requested()
+                    || input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+            }) {
+                *content = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                wake_launcher();
+            }
+            if let Some(content) = content.as_mut() {
+                content.update(ctx, &registry);
+                content.draw(ctx);
+            }
+        });
         true
     }
 }
@@ -115,11 +111,8 @@ impl CaptureResult {
 impl Content {
     fn update(&mut self, ctx: &Context, registry: &Registry) {
         if let Some(color) = self.pending_preview.as_mut().and_then(Preview::take_ready) {
-            self.preview = Some(ctx.load_texture(
-                "screenshot-preview",
-                color,
-                egui::TextureOptions::LINEAR,
-            ));
+            self.preview =
+                Some(ctx.load_texture("screenshot-preview", color, egui::TextureOptions::LINEAR));
             self.pending_preview = None;
         }
         if let Source::Reading(ocr) = &self.source
@@ -144,6 +137,7 @@ impl Content {
     fn draw(&mut self, ctx: &Context) {
         if !self.themed {
             ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.themed = true;
         }
         egui::CentralPanel::default()

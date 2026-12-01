@@ -218,7 +218,7 @@ impl Hotkey {
     pub(super) fn pin_capture(
         &self,
         ctx: &egui::Context,
-        selection: &capture::Selection,
+        selection: capture::Selection,
     ) -> io::Result<PinnedCapture> {
         PinnedCapture::open(self.window, ctx, selection)
     }
