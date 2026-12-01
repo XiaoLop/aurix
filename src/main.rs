@@ -92,6 +92,7 @@ struct Launcher {
     work_area: platform::WorkArea,
     palette: ui::Palette,
     plugins: Arc<plugins::Registry>,
+    plugin_root: std::path::PathBuf,
     app_index: platform::AppIndex,
     catalog: catalog::Catalog,
     shelf_catalog: shelf::Shelf,
@@ -112,6 +113,7 @@ struct Launcher {
     settings_center: ui::SettingsCenter,
     shortcut_settings: ui::ShortcutSettings,
     appearance_settings: ui::AppearanceSettings,
+    plugin_settings: ui::PluginSettings,
 }
 
 impl Launcher {
@@ -133,7 +135,10 @@ impl Launcher {
         let work_area = hotkey.work_area();
         let (catalog, error) = catalog::Catalog::load();
         let (shelf_catalog, shelf_error) = shelf::Shelf::load();
-        let plugin_root = plugins::resource_root()?.join("plugins");
+        let resource_root = plugins::resource_root()?;
+        let plugin_root = resource_root.join("plugins");
+        let plugin_settings =
+            ui::PluginSettings::new(platform::data_dir().as_deref(), &resource_root);
         let (plugins, diagnostics) = plugins::Registry::load(&plugin_root);
         plugins::log_diagnostics(&diagnostics);
         let mut dock = ui::Dock::default();
@@ -158,6 +163,7 @@ impl Launcher {
             work_area,
             palette: ui::Palette::default(),
             plugins: Arc::new(plugins),
+            plugin_root,
             app_index,
             catalog,
             shelf_catalog,
@@ -178,6 +184,7 @@ impl Launcher {
             settings_center: ui::SettingsCenter::default(),
             shortcut_settings,
             appearance_settings,
+            plugin_settings,
         })
     }
 
@@ -482,6 +489,9 @@ impl eframe::App for Launcher {
             Some(ui::Action::Capture(mode)) => self.request_capture(mode, now, ctx),
             Some(ui::Action::OpenSettings) => {
                 self.appearance_settings.refresh_startup();
+                if !self.settings_center.is_open() {
+                    self.plugin_settings.opened();
+                }
                 self.settings_center.open(self.work_area);
             }
             Some(ui::Action::OpenIndexedApp(target, name)) => {
@@ -511,6 +521,7 @@ impl eframe::App for Launcher {
             Some(ui::Action::Quit) => self.quit(ctx),
             None => {}
         }
+        let mut plugin_action = None;
         self.settings_center.show(ctx, |ui| {
             match &self.settings {
                 Ok(settings) => {
@@ -528,7 +539,15 @@ impl eframe::App for Launcher {
             ui.separator();
             self.appearance_settings
                 .draw(ui, self.settings.as_mut().ok());
+            ui.separator();
+            plugin_action = self.plugin_settings.draw(ui, &self.plugins);
         });
+        if matches!(plugin_action, Some(ui::PluginSettingsAction::Reload)) {
+            let (plugins, diagnostics) = plugins::Registry::load(&self.plugin_root);
+            plugins::log_diagnostics(&diagnostics);
+            self.plugins = Arc::new(plugins);
+            self.plugin_settings.report_reload(true, diagnostics.len());
+        }
         let updated = self.appearance_settings.appearance;
         if appearance != updated {
             self.motion.power_saving = updated.power_saving;

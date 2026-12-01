@@ -1,3 +1,4 @@
+mod config;
 mod python;
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,7 @@ use serde::Deserialize;
 
 use crate::search::pinyin_forms;
 
+pub use config::{PluginConfig, diagnostics_tail};
 pub use python::{Task, TaskEvent};
 
 pub fn resource_root() -> io::Result<PathBuf> {
@@ -178,6 +180,12 @@ impl QueryLanguage {
 }
 
 impl Registry {
+    pub fn loaded_plugins(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.plugins
+            .iter()
+            .map(|plugin| (plugin.manifest.id.as_str(), plugin.manifest.commands.len()))
+    }
+
     pub fn load(root: &Path) -> (Self, Vec<String>) {
         let mut errors = Vec::new();
         let entries = match fs::read_dir(root) {

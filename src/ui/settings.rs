@@ -8,6 +8,7 @@ use crate::{
 };
 
 use super::{CORAL, ISLAND_BG, MINT, MUTED};
+pub use plugins::{PluginSettings, PluginSettingsAction};
 
 const TITLE: &str = "AURIX 设置与工具中心";
 
@@ -19,6 +20,10 @@ pub struct SettingsCenter {
 }
 
 impl SettingsCenter {
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub fn open(&mut self, area: WorkArea) {
         if !self.open {
             self.placement = Some(area);
@@ -299,3 +304,4 @@ fn appearance_defaults_and_all_toggles_round_trip() {
     changed.save(&mut settings).unwrap();
     assert_eq!(Appearance::load(&settings).unwrap(), changed);
 }
+mod plugins;

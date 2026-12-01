@@ -12,7 +12,9 @@ pub use capture::CaptureMode;
 pub use capture_result::CaptureResult;
 pub use dock::Dock;
 pub use palette::Palette;
-pub use settings::{AppearanceSettings, SettingsCenter, ShortcutSettings};
+pub use settings::{
+    AppearanceSettings, PluginSettings, PluginSettingsAction, SettingsCenter, ShortcutSettings,
+};
 pub use shelf::Shelf;
 
 const ISLAND_BG: Color32 = Color32::from_rgb(12, 13, 17);
