@@ -31,7 +31,8 @@ pub(super) struct UsageGauges {
 impl UsageGauges {
     pub(super) fn draw(&mut self, ui: &Ui, bounds: Rect, active: bool, reduce_motion: bool) -> f32 {
         let ctx = ui.ctx();
-        if active {
+        if active && reduce_motion {
+            // Regular launcher frames already refresh gauges when animations are enabled.
             ctx.request_repaint_after(USAGE_SAMPLE_INTERVAL);
         }
 
@@ -41,9 +42,6 @@ impl UsageGauges {
         let now = ctx.input(|input| input.time);
         let cpu = self.cpu.update(usage.cpu, animate, now);
         let memory = self.memory.update(usage.memory, animate, now);
-        if self.cpu.is_animating(now) || self.memory.is_animating(now) {
-            crate::request_repaint_in(ctx, crate::IDLE_REPAINT);
-        }
 
         let cards = Rect::from_min_size(
             bounds.min + vec2(14.0, 12.0),
@@ -99,11 +97,6 @@ impl GaugeReading {
         };
         let progress = ((now - started_at) as f32 / TRANSITION_SECONDS).clamp(0.0, 1.0);
         Some(lerp(self.start..=target, progress))
-    }
-
-    fn is_animating(&self, now: f64) -> bool {
-        self.started_at
-            .is_some_and(|started_at| now - started_at < f64::from(TRANSITION_SECONDS))
     }
 }
 
