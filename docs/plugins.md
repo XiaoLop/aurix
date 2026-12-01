@@ -18,7 +18,7 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 ### 配置翻译
 
 1. 在火山引擎开通机器翻译资源 `volc.speech.mt`，从新版控制台获取 API 密钥。参阅[火山引擎机器翻译 API 文档](https://docs.volcengine.com/docs/doubao-voice/machine-translation-large-model-api-access-documentation?lang=zh)。
-2. 在项目根目录的 `.env` 中设置 `AURIX_VOLCENGINE_API_KEY`。参阅[插件环境变量](#插件环境变量)。
+2. 打开 AURIX 设置与工具中心，在「插件与密钥」填写并保存火山引擎翻译 API Key。下一次翻译会读取新值。留空保存可清除有效密钥。
 3. 在命令面板直接输入原文。匹配的应用排在「翻译」前面，可用方向键选中「翻译」并按回车打开嵌入式功能面板。火山引擎会识别原文语种，简体或繁体中文默认译成英文，其他受支持语言默认译成简体中文。
 4. 在面板内编辑原文，停止输入 0.5 秒后自动重新翻译。译文就绪时按回车或点「复制译文」，即可复制并清空输入。手动清空原文也会回到命令列表。
 
@@ -32,7 +32,7 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 ```
 
-每个 Worker 在初始化时读取 `.env`。优先级从高到低依次为继承的进程环境变量、AURIX 数据目录的 `.env`、应用资源目录的 `.env`。资源目录在开发版是仓库目录，在安装版是 `aurix.exe` 所在目录。文件使用一行一个 `NAME=value` 的格式，支持空行、以 `#` 开头的注释行和成对引号包裹的值。
+每个 Worker 在初始化时读取 `.env`。设置中心把 `AURIX_VOLCENGINE_API_KEY` 保存到数据目录的 `.env`，该值优先于继承的同名环境变量和资源目录的配置。其他变量的优先级依次为继承的进程环境变量、AURIX 数据目录的 `.env`、应用资源目录的 `.env`。资源目录在开发版是仓库目录，在安装版是 `aurix.exe` 所在目录。文件使用一行一个 `NAME=value` 的格式，支持空行、以 `#` 开头的注释行和成对引号包裹的值。
 
 `make package` 会把项目的 `.env` 原样放进安装包。Git 会忽略项目根目录的 `.env`。安装包中的变量也可以被读取，包含真实密钥的安装包仅供自用。
 
@@ -40,14 +40,14 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 
 1. 在仓库的 `plugins/` 下创建独立的插件子目录，加入 `plugin.json` 和 Python 入口。
 2. 如果插件需要第三方包，在根目录的 `pyproject.toml` 的 `[project.optional-dependencies]` 中声明依赖，用 `uv lock` 更新 `uv.lock`，再运行 `make sync-plugins`。这个命令会同步运行包和所有已声明的可选依赖。
-3. 在 AURIX 托盘菜单选择「重新加载插件」。清单错误记录在数据目录的 `plugins.log`。
+3. 在 AURIX 设置与工具中心或托盘菜单选择「重新加载插件」。设置中心显示已加载插件和最近诊断。清单错误及执行错误会写入数据目录的 `plugins.log`。
 
 ## 设置中心联调（2.1.2）
 
 | 场景 | 宿主接口与结果 |
 | --- | --- |
 | 用户点击重新扫描清单 | 在宿主更新线程调用 `Registry::reload(&mut self) -> ReloadReport`。`applied` 表示新扫描是否已应用，`changed` 返回新增、修改及移除的插件 ID，`diagnostics` 包含本次扫描的错误并追加到数据目录的 `plugins.log`。清单无效的插件从可用命令中移除。整个目录无法读取时继续使用上次成功扫描的清单。 |
-| 设置中心保存翻译密钥 | 将更新写入 `platform::data_dir()?.join(".env")`（支持从应用资源目录读取默认值）。写入成功后调用 `Registry::refresh_workers(Some(&["translation"]))` 并请求宿主重绘。下一次翻译读取已提交的值。已有进程环境变量优先，无需将配置值写入日志或改变宿主环境。 |
+| 设置中心保存翻译密钥 | `Registry::save_translation_key` 先提交 `.env` 更新，再调用 `Registry::refresh_workers(Some(&["translation"]))`。新 Worker 读取已提交的值，宿主的进程环境保持原值。 |
 | 保存全局插件配置 | 写入成功后调用 `Registry::refresh_workers(None)` 并请求宿主重绘。空 ID 列表不会触发刷新。 |
 
 `Launcher` 持有 `Arc<RwLock<Registry>>`，从设置中心提交更新时可获取 `write()` 守卫并调用上述方法。重载仅刷新发生清单变更的插件 Worker。刷新会取消这些 Worker 尚未完成的请求，后续请求创建新进程并重读环境文件，无关 Worker 继续运行。仅变更密钥或 Python 源码时可直接刷新对应 Worker。设置保存使用支持同目录替换的文件写入方式时，先完成文件替换，再发出刷新。

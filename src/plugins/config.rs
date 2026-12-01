@@ -25,6 +25,15 @@ impl PluginConfig {
         self.user_file.as_deref().unwrap_or(&self.bundled_file)
     }
 
+    pub(super) fn environment_files(&self) -> Vec<PathBuf> {
+        self.user_file
+            .iter()
+            .filter(|path| **path != self.bundled_file)
+            .chain(std::iter::once(&self.bundled_file))
+            .cloned()
+            .collect()
+    }
+
     pub fn api_key(&self) -> io::Result<String> {
         let user = read_optional(self.write_path())?;
         if let Some(value) = value(&user, API_KEY) {
@@ -67,6 +76,25 @@ impl PluginConfig {
     }
 }
 
+pub(super) fn managed_api_key(path: &Path) -> Option<String> {
+    value(&read_optional(path).ok()?, API_KEY).map(str::to_owned)
+}
+
+pub(super) fn redact_api_key(text: &str, managed: Option<&str>) -> String {
+    let mut redacted = text.to_owned();
+    for key in [
+        managed.map(str::to_owned),
+        std::env::var(API_KEY).ok(),
+        std::env::var(LEGACY_API_KEY).ok(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|key| !key.is_empty())
+    {
+        redacted = redacted.replace(&key, "[密钥已隐藏]");
+    }
+    redacted
+}
 fn read_optional(path: &Path) -> io::Result<String> {
     match fs::read_to_string(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),

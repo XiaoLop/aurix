@@ -39,7 +39,10 @@ use windows_sys::Win32::{
     },
 };
 
-use super::Attachment;
+use super::{
+    Attachment, PluginConfig,
+    config::{API_KEY, managed_api_key, redact_api_key},
+};
 
 const VERSION: u32 = 1;
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -145,14 +148,8 @@ impl WorkerPool {
                 interpreter.display()
             ));
         }
-        let bundled_environment = working_dir.join(".env");
-        let mut environment = Vec::new();
-        if let Some(path) = crate::platform::data_dir().map(|directory| directory.join(".env"))
-            && path != bundled_environment
-        {
-            environment.push(path);
-        }
-        environment.push(bundled_environment);
+        let data_dir = crate::platform::data_dir();
+        let config = PluginConfig::new(data_dir.as_deref(), &working_dir);
         self.submit(
             plugin_id,
             Execution {
@@ -160,7 +157,9 @@ impl WorkerPool {
                     interpreter,
                     working_dir,
                     entry,
-                    environment,
+                    environment: config.environment_files(),
+                    managed_environment: Some(config.write_path().to_owned()),
+                    log_path: data_dir.map(|directory| directory.join("plugins.log")),
                 },
                 command_id,
                 query,
@@ -207,10 +206,11 @@ impl WorkerPool {
         let (queue, requests) = mpsc::channel();
         let retired = Arc::new(AtomicBool::new(false));
         let worker_retired = Arc::clone(&retired);
+        let worker_id = plugin_id.clone();
         queue.send(pending).map_err(|_| "无法排入 Python 请求。")?;
         thread::Builder::new()
             .name(format!("python-{plugin_id}"))
-            .spawn(move || run_worker(requests, idle_timeout, &worker_retired))
+            .spawn(move || run_worker(&worker_id, requests, idle_timeout, &worker_retired))
             .map_err(|error| format!("无法启动任务：{error}"))?;
         queues.insert(
             plugin_id,
@@ -240,6 +240,8 @@ struct Launch {
     working_dir: PathBuf,
     entry: PathBuf,
     environment: Vec<PathBuf>,
+    managed_environment: Option<PathBuf>,
+    log_path: Option<PathBuf>,
 }
 
 struct Execution {
@@ -257,7 +259,12 @@ struct Pending {
     ctx: Context,
 }
 
-fn run_worker(requests: Receiver<Pending>, idle_timeout: Duration, retired: &AtomicBool) {
+fn run_worker(
+    plugin_id: &str,
+    requests: Receiver<Pending>,
+    idle_timeout: Duration,
+    retired: &AtomicBool,
+) {
     let mut process = None;
     loop {
         let request = match requests.recv_timeout(idle_timeout) {
@@ -275,6 +282,7 @@ fn run_worker(requests: Receiver<Pending>, idle_timeout: Duration, retired: &Ato
             let _ = request.sender.send(event);
             request.ctx.request_repaint();
         };
+        let log_path = request.execution.launch.log_path.clone();
         let event = match execute(
             request.execution,
             &mut process,
@@ -285,6 +293,18 @@ fn run_worker(requests: Receiver<Pending>, idle_timeout: Duration, retired: &Ato
             Ok(event) => event,
             Err(error) => TaskEvent::Error(error),
         };
+        if let TaskEvent::Error(message) = &event {
+            let managed = process
+                .as_ref()
+                .and_then(|worker| worker.managed_key.as_deref());
+            super::log_to(
+                log_path.as_deref(),
+                &[format!(
+                    "[{plugin_id}] {}",
+                    redact_api_key(message, managed)
+                )],
+            );
+        }
         notify(event);
     }
 }
@@ -387,6 +407,7 @@ fn execute(
 
 struct WorkerProcess {
     launch: Launch,
+    managed_key: Option<String>,
     child: Child,
     job: Option<ProcessJob>,
     input: Option<Sender<Vec<u8>>>,
@@ -399,6 +420,14 @@ impl WorkerProcess {
     fn launch(launch: Launch) -> Result<Self, String> {
         let job = ProcessJob::create().map_err(|error| format!("无法创建 Python 任务：{error}"))?;
         let mut command = Command::new(&launch.interpreter);
+        let managed_key = launch
+            .managed_environment
+            .as_deref()
+            .and_then(managed_api_key);
+        if managed_key.is_some() {
+            // The settings center's explicit value takes precedence for this one key.
+            command.env_remove(API_KEY);
+        }
         command
             .args([
                 "-X",
@@ -450,10 +479,21 @@ impl WorkerProcess {
         let logger = thread::spawn({
             let log = Arc::clone(&log);
             let entry = launch.entry.clone();
-            move || read_log(stderr, &entry, &log)
+            let log_path = launch.log_path.clone();
+            let managed_key = managed_key.clone();
+            move || {
+                read_log(
+                    stderr,
+                    &entry,
+                    log_path.as_deref(),
+                    managed_key.as_deref(),
+                    &log,
+                )
+            }
         });
         Ok(Self {
             launch,
+            managed_key,
             child,
             job: Some(job),
             input: Some(input),
@@ -556,7 +596,13 @@ fn read_responses(stdout: impl Read, sender: mpsc::SyncSender<Result<Response, S
     }
 }
 
-fn read_log(stderr: impl Read, entry: &Path, last_line: &Mutex<String>) {
+fn read_log(
+    stderr: impl Read,
+    entry: &Path,
+    log_path: Option<&Path>,
+    managed_key: Option<&str>,
+    last_line: &Mutex<String>,
+) {
     let mut stderr = BufReader::new(stderr);
     let mut line = Vec::new();
     loop {
@@ -567,8 +613,9 @@ fn read_log(stderr: impl Read, entry: &Path, last_line: &Mutex<String>) {
         }
         let text = String::from_utf8_lossy(&line);
         if !text.trim().is_empty() {
-            *last_line.lock().unwrap() = text.trim_end().to_owned();
-            super::log_diagnostics(&[format!("Python ({}): {}", entry.display(), text.trim_end())]);
+            let text = redact_api_key(text.trim_end(), managed_key);
+            super::log_to(log_path, &[format!("Python ({}): {text}", entry.display())]);
+            *last_line.lock().unwrap() = text;
         }
     }
 }

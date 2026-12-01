@@ -547,9 +547,19 @@ impl eframe::App for Launcher {
             ui.separator();
             plugin_action = self.plugin_settings.draw(ui, &self.plugins.read().unwrap());
         });
-        if matches!(plugin_action, Some(ui::PluginSettingsAction::Reload)) {
-            let report = self.plugins.write().unwrap().reload();
-            self.plugin_settings.report_reload(report.applied, report.diagnostics.len());
+        match plugin_action {
+            Some(ui::PluginSettingsAction::Reload) => {
+                let report = self.plugins.write().unwrap().reload();
+                self.plugin_settings
+                    .report_reload(report.applied, report.diagnostics.len());
+                ctx.request_repaint();
+            }
+            Some(ui::PluginSettingsAction::CredentialsChanged) => {
+                self.plugin_settings
+                    .save_credentials(&mut self.plugins.write().unwrap());
+                ctx.request_repaint();
+            }
+            None => {}
         }
         let updated = self.appearance_settings.appearance;
         if appearance != updated {

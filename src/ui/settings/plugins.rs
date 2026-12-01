@@ -64,6 +64,19 @@ impl PluginSettings {
         });
     }
 
+    pub fn save_credentials(&mut self, registry: &mut Registry) {
+        self.notice = Some(
+            match registry.save_translation_key(&self.config, &self.api_key) {
+                Ok(()) => {
+                    self.saved_key = self.api_key.trim().into();
+                    self.api_key.clone_from(&self.saved_key);
+                    Ok("已保存翻译密钥，下次翻译将使用新设置。".into())
+                }
+                Err(error) => Err(format!("无法保存翻译密钥：{error}")),
+            },
+        );
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, registry: &Registry) -> Option<PluginSettingsAction> {
         let now = Instant::now();
         let refresh_interval = Duration::from_secs(1);
@@ -103,15 +116,7 @@ impl PluginSettings {
                     .desired_width(300.0),
             );
             if ui.button("保存密钥").clicked() {
-                match self.config.save_api_key(&self.api_key) {
-                    Ok(()) => {
-                        self.saved_key = self.api_key.trim().into();
-                        self.api_key.clone_from(&self.saved_key);
-                        self.notice = Some(Ok("已保存翻译密钥。".into()));
-                        action = Some(PluginSettingsAction::CredentialsChanged);
-                    }
-                    Err(error) => self.notice = Some(Err(format!("无法保存翻译密钥：{error}"))),
-                }
+                action = Some(PluginSettingsAction::CredentialsChanged);
             }
         });
         ui.colored_label(MUTED, self.config.write_path().display().to_string());

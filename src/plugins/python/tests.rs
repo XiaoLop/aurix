@@ -7,6 +7,8 @@ fn execution(entry: PathBuf, command_id: &str, attachments: Vec<Attachment>) -> 
             interpreter: interpreter(&runtime_root),
             working_dir: runtime_root,
             environment: vec![entry.parent().unwrap().join(".env")],
+            managed_environment: None,
+            log_path: Some(entry.parent().unwrap().join("plugins.log")),
             entry,
         },
         command_id: command_id.into(),
@@ -28,6 +30,81 @@ fn run(
         &notify,
     )
     .unwrap()
+}
+
+#[test]
+#[ignore = "requires the Python runtime described in README"]
+fn saved_translation_key_reaches_next_worker_and_failure_is_visible_in_diagnostics() {
+    let fixture = TaskFiles::for_test();
+    let root = fixture.path();
+    let data = root.join("data");
+    let log = data.join("plugins.log");
+    let config = super::PluginConfig::new(Some(&data), root);
+    let entry = root.join("main.py");
+    fs::write(
+        &entry,
+        r#"
+import os
+from xl_tools_runtime.protocol import PluginError
+
+def run(command_id, attachments, query, progress):
+    key = os.environ.get("AURIX_VOLCENGINE_API_KEY")
+    if key == "synthetic-rejected":
+        raise PluginError(f"合成鉴权失败 {key}")
+    return f"{os.getpid()}:{key}"
+"#,
+    )
+    .unwrap();
+    fs::write(root.join(".env"), format!("{API_KEY}=synthetic-bundled\n")).unwrap();
+    let mut registry = super::super::Registry::default();
+    let invoke = |registry: &super::super::Registry| {
+        let mut request = execution(entry.clone(), "translate", vec![]);
+        request.launch.environment = config.environment_files();
+        request.launch.managed_environment = Some(config.write_path().to_owned());
+        request.launch.log_path = Some(log.clone());
+        let task = registry
+            .workers
+            .submit(
+                "translation".into(),
+                request,
+                Context::default(),
+                Duration::from_secs(10),
+                Duration::from_secs(30),
+            )
+            .unwrap();
+        task.events.recv_timeout(Duration::from_secs(12)).unwrap()
+    };
+    let result = |registry: &super::super::Registry, expected| {
+        let TaskEvent::Result(output) = invoke(registry) else {
+            panic!("translation fixture did not return a result");
+        };
+        let (pid, key) = output.split_once(':').unwrap();
+        assert_eq!(key, expected);
+        pid.parse::<u32>().unwrap()
+    };
+
+    registry
+        .save_translation_key(&config, "synthetic-initial")
+        .unwrap();
+    let first = result(&registry, "synthetic-initial");
+    assert_eq!(result(&registry, "synthetic-initial"), first);
+    registry
+        .save_translation_key(&config, "synthetic-updated")
+        .unwrap();
+    assert_ne!(result(&registry, "synthetic-updated"), first);
+
+    registry
+        .save_translation_key(&config, "synthetic-rejected")
+        .unwrap();
+    assert!(
+        matches!(invoke(&registry), TaskEvent::Error(message) if message.contains("合成鉴权失败"))
+    );
+    let log = super::super::diagnostics_tail(&log).unwrap();
+    assert!(log.contains("[translation] 合成鉴权失败"));
+    assert!(!log.contains("synthetic-rejected"));
+
+    registry.save_translation_key(&config, "").unwrap();
+    result(&registry, "");
 }
 
 #[test]

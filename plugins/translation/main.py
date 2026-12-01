@@ -18,7 +18,7 @@ def run(command_id, attachments, query, progress):
 
     api_key = os.environ.get(API_KEY_ENV, os.environ.get("XL_TOOLS_VOLCENGINE_API_KEY", "")).strip()
     if not api_key:
-        raise PluginError(f"请在项目根目录或 AURIX 安装目录的 .env 中设置 {API_KEY_ENV}。")
+        raise PluginError("请在 AURIX 设置与工具中心填写火山引擎翻译 API Key。")
 
     # Choose a likely target for the first request, then use the detected source language.
     has_han = any(

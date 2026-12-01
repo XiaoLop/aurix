@@ -192,6 +192,12 @@ impl QueryLanguage {
 }
 
 impl Registry {
+    pub fn save_translation_key(&mut self, config: &PluginConfig, key: &str) -> io::Result<()> {
+        config.save_api_key(key)?;
+        self.refresh_workers(Some(&["translation"]));
+        Ok(())
+    }
+
     pub fn loaded_plugins(&self) -> impl Iterator<Item = (&str, usize)> {
         self.plugins
             .iter()
@@ -360,14 +366,19 @@ impl Registry {
             return Err("当前附件或输入已不符合命令条件。".into());
         }
         match plugin.manifest.runtime {
-            Runtime::Python => self.workers.start(
-                id.plugin,
-                plugin.entry.clone(),
-                id.command,
-                query,
-                attachments,
-                ctx,
-            ),
+            Runtime::Python => {
+                let id_for_log = id.plugin.clone();
+                self.workers
+                    .start(
+                        id.plugin,
+                        plugin.entry.clone(),
+                        id.command,
+                        query,
+                        attachments,
+                        ctx,
+                    )
+                    .inspect_err(|error| log_diagnostics(&[format!("[{id_for_log}] {error}")]))
+            }
         }
     }
 }
@@ -491,17 +502,23 @@ pub fn log_diagnostics(messages: &[String]) {
     if messages.is_empty() {
         return;
     }
-    let write = || -> std::io::Result<()> {
+    let path = crate::platform::data_dir().map(|directory| directory.join("plugins.log"));
+    log_to(path.as_deref(), messages);
+}
+
+fn log_to(path: Option<&Path>, messages: &[String]) {
+    let write = || -> io::Result<()> {
         use std::io::Write;
 
-        let directory =
-            crate::platform::data_dir().ok_or_else(|| std::io::Error::other("找不到数据目录"))?;
-        fs::create_dir_all(&directory)?;
+        let path = path.ok_or_else(|| io::Error::other("找不到数据目录"))?;
+        if let Some(directory) = path.parent() {
+            fs::create_dir_all(directory)?;
+        }
         let mut log = fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(directory.join("plugins.log"))?;
-        writeln!(log, "{}", messages.join("\n"))
+            .open(path)?;
+        log.write_all(format!("{}\n", messages.join("\n")).as_bytes())
     };
     if let Err(error) = write() {
         eprintln!("无法写入插件日志：{error}\n{}", messages.join("\n"));
