@@ -38,6 +38,14 @@ enum Edge {
 }
 
 fn main() {
+    let instance = match platform::SingleInstance::acquire() {
+        Ok(Some(instance)) => instance,
+        Ok(None) => return,
+        Err(error) => {
+            platform::show_error(&format!("无法确认 AURIX 实例：{error}"));
+            return;
+        }
+    };
     let events = Rc::new(platform::HotkeyEvents::default());
     let hook_events = Rc::clone(&events);
     let options = eframe::NativeOptions {
@@ -48,7 +56,7 @@ fn main() {
     if let Err(error) = eframe::run_native(
         "AURIX",
         options,
-        Box::new(move |cc| Ok(Box::new(Launcher::new(cc, events)?))),
+        Box::new(|cc| Ok(Box::new(Launcher::new(cc, events, &instance)?))),
     ) {
         platform::show_error(&error.to_string());
     }
@@ -94,10 +102,11 @@ impl Launcher {
     fn new(
         cc: &eframe::CreationContext<'_>,
         events: Rc<platform::HotkeyEvents>,
+        instance: &platform::SingleInstance,
     ) -> std::io::Result<Self> {
         ui::configure(&cc.egui_ctx);
         let now = Instant::now();
-        let hotkey = platform::Hotkey::register(cc, events)?;
+        let hotkey = platform::Hotkey::register(cc, events, instance)?;
         let palette_window = hotkey.layered_window();
         let (catalog, error) = catalog::Catalog::load();
         let (shelf_catalog, shelf_error) = shelf::Shelf::load();
@@ -174,7 +183,10 @@ impl Launcher {
         };
         self.capture = None;
         if let Some(selection) = result {
-            if matches!(selection.mode, ui::CaptureMode::Ocr | ui::CaptureMode::Translate) {
+            if matches!(
+                selection.mode,
+                ui::CaptureMode::Ocr | ui::CaptureMode::Translate
+            ) {
                 self.capture_result = Some(ui::CaptureResult::new(
                     ctx,
                     selection.image,
@@ -216,9 +228,10 @@ impl eframe::App for Launcher {
             }
             self.change_visibility(!self.motion.open, now);
         }
-        if matches!(tray_action, Some(platform::TrayAction::Open))
-            && self.capture.is_none()
+        if self.capture.is_none()
             && self.pending_capture.is_none()
+            && (self.hotkey.take_activation()
+                || matches!(tray_action, Some(platform::TrayAction::Open)))
         {
             if !self.motion.open {
                 self.app_index.refresh(ctx);
@@ -465,7 +478,10 @@ impl eframe::App for Launcher {
             self.capture_result = None;
         }
         if !active && let Some(mode) = self.pending_capture.take() {
-            match self.hotkey.start_capture(ctx, &self.dock_window, &self.shelf_window, mode) {
+            match self
+                .hotkey
+                .start_capture(ctx, &self.dock_window, &self.shelf_window, mode)
+            {
                 Ok(capture) => self.capture = Some(capture),
                 Err(error) => platform::show_error(&format!("无法启动截图：{error}")),
             }

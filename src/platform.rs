@@ -36,6 +36,7 @@ mod capture;
 mod layered_window;
 mod ocr;
 mod shell;
+mod single_instance;
 mod system_usage;
 mod tray;
 mod windows_entries;
@@ -49,6 +50,8 @@ pub use shell::{
     BuiltinApp, LaunchError, LaunchOutcome, app_icon, builtin_icon, launch_app, launch_builtin,
     open_path, resolve_shortcut, same_path,
 };
+pub use single_instance::SingleInstance;
+use single_instance::{ACTIVATE_MESSAGE, ActivationListener};
 pub use system_usage::{USAGE_SAMPLE_INTERVAL, UsageMonitor};
 pub use tray::TrayAction;
 use tray::{TRAY_COMMAND, Tray};
@@ -61,6 +64,7 @@ const DWMWA_REDIRECTIONBITMAP_ALPHA: u32 = 39;
 #[derive(Default)]
 pub struct HotkeyEvents {
     toggle: Cell<bool>,
+    activate: Cell<bool>,
     capture: Cell<bool>,
     tray_action: Cell<Option<TrayAction>>,
     clipboard: RefCell<Vec<Result<Attachment, String>>>,
@@ -82,6 +86,7 @@ impl HotkeyEvents {
                     WM_HOTKEY if message.wParam == CAPTURE_HOTKEY_ID as usize => {
                         self.capture.set(true);
                     }
+                    ACTIVATE_MESSAGE => self.activate.set(true),
                     TRAY_COMMAND => self
                         .tray_action
                         .set(TrayAction::from_command(message.wParam)),
@@ -166,6 +171,7 @@ fn read_clipboard_image() -> Result<Option<Attachment>, String> {
 pub struct Hotkey {
     window: HWND,
     events: Rc<HotkeyEvents>,
+    _activation: ActivationListener,
     _tray: Option<Tray>,
 }
 
@@ -173,12 +179,14 @@ impl Hotkey {
     pub fn register(
         cc: &eframe::CreationContext<'_>,
         events: Rc<HotkeyEvents>,
+        instance: &SingleInstance,
     ) -> io::Result<Self> {
         let handle = cc.window_handle().map_err(io::Error::other)?;
         let RawWindowHandle::Win32(handle) = handle.as_raw() else {
             return Err(io::Error::other("AURIX requires a Win32 window"));
         };
         let window = handle.hwnd.get() as HWND;
+        let activation = instance.listen(window)?;
         let result =
             unsafe { RegisterHotKey(window, HOTKEY_ID, MOD_ALT | MOD_NOREPEAT, u32::from(b'X')) };
         if result == 0 {
@@ -203,12 +211,17 @@ impl Hotkey {
         Ok(Self {
             window,
             events,
+            _activation: activation,
             _tray: tray,
         })
     }
 
     pub fn take_toggle(&self) -> bool {
         self.events.toggle.replace(false)
+    }
+
+    pub fn take_activation(&self) -> bool {
+        self.events.activate.replace(false)
     }
 
     pub fn take_capture(&self) -> bool {
@@ -259,7 +272,10 @@ impl Hotkey {
         Ocr::start(self.window, ctx.clone(), image)
     }
 
-    pub(super) fn repaint_callback(&self, ctx: &egui::Context) -> impl Fn() + Send + Sync + 'static {
+    pub(super) fn repaint_callback(
+        &self,
+        ctx: &egui::Context,
+    ) -> impl Fn() + Send + Sync + 'static {
         let window = self.window as usize;
         let ctx = ctx.clone();
         move || wake_launcher(window as HWND, &ctx)
