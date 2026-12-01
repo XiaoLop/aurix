@@ -53,6 +53,9 @@ pub fn configure(ctx: &Context) {
                     .entry(FontFamily::Proportional)
                     .or_default()
                     .push(name.into());
+                if name == "Microsoft YaHei" {
+                    fonts.families.entry(FontFamily::Monospace).or_default().push(name.into());
+                }
                 loaded_count += 1;
             }
         }

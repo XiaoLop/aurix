@@ -191,13 +191,37 @@ impl PluginPanel {
             Status::Ready | Status::Result(_) => {}
         });
         ui.separator();
-        let mut selected_action = None;
+        let editing = self.task.is_none();
+        let selected_action = if self.view.actions.is_empty() {
+            None
+        } else {
+            egui::TopBottomPanel::bottom(egui::Id::new((&self.id, "plugin-panel-actions")))
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                    top: 7,
+                    ..egui::Margin::ZERO
+                }))
+                .show_inside(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let mut selected = None;
+                        for action in &self.view.actions {
+                            if ui
+                                .add_enabled(editing, egui::Button::new(&action.label))
+                                .clicked()
+                            {
+                                selected = Some(action.id.clone());
+                            }
+                        }
+                        selected
+                    })
+                    .inner
+                })
+                .inner
+        };
         egui::ScrollArea::vertical()
             .id_salt((&self.id, "plugin-panel-controls"))
             .max_height((ui.available_height() - 4.0).max(48.0))
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                let editing = self.task.is_none();
                 for control in &self.view.controls {
                     ui.push_id(control.id(), |ui| {
                         draw_control(ui, control, &mut self.fields, &mut self.images, editing)
@@ -212,19 +236,6 @@ impl PluginPanel {
                         }
                     });
                     ui.add(egui::Label::new(result).wrap().selectable(true));
-                }
-                if !self.view.actions.is_empty() {
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        for action in &self.view.actions {
-                            if ui
-                                .add_enabled(editing, egui::Button::new(&action.label))
-                                .clicked()
-                            {
-                                selected_action = Some(action.id.clone());
-                            }
-                        }
-                    });
                 }
             });
         if let Some(action) = selected_action {
