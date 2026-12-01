@@ -458,7 +458,7 @@ impl Palette {
                     &header_painter,
                     pos2(status_pill.left() + 19.0, status_pill.center().y),
                     Align2::LEFT_CENTER,
-                    "Live",
+                    "运行中",
                     11.0,
                     MINT,
                 );
@@ -524,11 +524,12 @@ impl Palette {
                                 let hide = pill_button(
                                     body_ui,
                                     hide_rect,
-                                    "Hide windows",
+                                    "隐藏 AURIX 窗口",
                                     enabled,
                                     false,
                                     13,
-                                );
+                                )
+                                .on_hover_text("隐藏 AURIX 窗口");
                                 icon(&bp, Icon::Close, hide.rect.center(), 13.0, MUTED);
                                 hide_now = hide.clicked();
 
@@ -854,9 +855,9 @@ impl Palette {
                                             pos2(island.left() + 20.0, footer_y + 20.0),
                                             Align2::LEFT_CENTER,
                                             match &results[self.selected] {
-                                                Candidate::Responsive(_, Ok(_)) => "↑ ↓  导航    ·    Enter  复制结果",
-                                                Candidate::Responsive(_, Err(_)) => "↑ ↓  导航",
-                                                _ => "↑ ↓  Navigate    ·    Enter  Select",
+                                                Candidate::Responsive(_, Ok(_)) => "↑ ↓  切换候选    ·    Enter  复制结果",
+                                                Candidate::Responsive(_, Err(_)) => "↑ ↓  切换候选",
+                                                _ => "↑ ↓  切换候选    ·    Enter  执行",
                                             },
                                             11.5,
                                             MUTED,
@@ -875,7 +876,7 @@ impl Palette {
                                             &lp,
                                             pos2(island.right() - 20.0, footer_y + 20.0),
                                             Align2::RIGHT_CENTER,
-                                            "Esc  Collapse",
+                                            "Esc  隐藏窗口",
                                             11.5,
                                             DIM,
                                         );
