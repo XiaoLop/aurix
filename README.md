@@ -26,7 +26,7 @@ Windows x64 GNU 构建也支持用 LLVM-MinGW 编译 SQLite。`make dev` 和 `ma
 
 ## 开发版截图文字识别
 
-安装 [Windows 版 Tesseract 5](https://tesseract-ocr.github.io/tessdoc/Installation.html)，将 `chi_sim.traineddata` 和 `eng.traineddata` 放在 `tesseract.exe` 同级的 `tessdata` 目录。AURIX 会检查 `PATH` 和常用安装目录。自定义目录可在运行 `make dev` 前设置并验证：
+安装 [Windows 版 Tesseract 5](https://tesseract-ocr.github.io/tessdoc/Installation.html)，将所需的 `.traineddata` 文件放在 `tesseract.exe` 同级的 `tessdata` 目录。安装 `chi_sim` 和 `eng` 后，识别默认同时使用简体中文和英文。AURIX 会检查 `PATH` 和常用安装目录。使用自定义目录时，可在运行 `make dev` 前设置并验证。
 
 ```powershell
 $env:AURIX_TESSERACT_DIR = 'C:\Program Files\Tesseract-OCR'

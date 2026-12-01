@@ -49,7 +49,7 @@ impl Translation {
         });
     }
 
-    pub(super) fn close(&mut self) {
+    pub(in crate::ui) fn close(&mut self) {
         self.session = None;
         if let Some(task) = &self.task {
             task.cancel();

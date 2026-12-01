@@ -185,7 +185,7 @@ impl Launcher {
         use ui::CaptureMode::{Copy, Ocr, Pin, Translate};
         match selection.action {
             Mode(mode @ (Ocr | Translate)) => {
-                self.capture_result = Some(ui::CaptureResult::new(ctx, Arc::new(selection.image), &self.hotkey, mode));
+                self.capture_result = Some(ui::CaptureResult::new(ctx, Arc::new(selection.image), mode));
             }
             Save => {
                 if let Err(error) = self.hotkey.save_capture(&selection.image) {
@@ -235,7 +235,7 @@ impl eframe::App for Launcher {
         self.finish_capture(ctx);
         if let Some((image, mode)) = pin_request {
             self.change_visibility(false, now);
-            self.capture_result = Some(ui::CaptureResult::new(ctx, image, &self.hotkey, mode));
+            self.capture_result = Some(ui::CaptureResult::new(ctx, image, mode));
         }
         if self.hotkey.take_toggle() && self.capture.is_none() && self.pending_capture.is_none() {
             if !self.motion.open {

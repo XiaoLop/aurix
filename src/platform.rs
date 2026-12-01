@@ -255,14 +255,6 @@ impl Hotkey {
         Capture::start(self.window, ctx.clone(), mode)
     }
 
-    pub(super) fn recognize_capture(
-        &self,
-        ctx: &egui::Context,
-        image: std::sync::Arc<image::RgbaImage>,
-    ) -> io::Result<Ocr> {
-        Ocr::start(self.window, ctx.clone(), image)
-    }
-
     pub(super) fn repaint_callback(&self, ctx: &egui::Context) -> impl Fn() + Send + Sync + 'static {
         let window = self.window as usize;
         let ctx = ctx.clone();
