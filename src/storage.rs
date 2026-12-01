@@ -6,6 +6,8 @@ use std::{
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 
+pub mod search_usage;
+
 pub const DATABASE_FILE: &str = "aurix.db";
 pub const LEGACY_DATABASE_FILE: &str = "xl-tools.db";
 

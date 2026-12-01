@@ -72,6 +72,7 @@ pub enum Action {
     OpenIndexedApp(crate::platform::SearchTarget, String),
     RunCommand(crate::plugins::CommandId, String),
     CopyCommandResult(String),
+    CopyResponsiveResult(crate::plugins::CommandId, String),
     Capture(CaptureMode),
     Hide,
     Quit,

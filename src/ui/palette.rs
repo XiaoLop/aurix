@@ -12,6 +12,7 @@ use eframe::egui::{
     self, Align2, Color32, Context, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke,
     StrokeKind, UiBuilder, Vec2, pos2, vec2,
 };
+use std::{cmp::Reverse, path::Path};
 
 #[cfg(test)]
 use std::path::PathBuf;
@@ -19,6 +20,7 @@ use std::path::PathBuf;
 use crate::{
     platform::{IndexedApp, LaunchError, PowerAction, SearchTarget, matching_apps},
     plugins::{Attachment, Command, CommandId, Registry, Trigger},
+    storage::search_usage::{SearchUsage, timestamp},
 };
 
 use app_icons::AppIcons;
@@ -81,7 +83,10 @@ impl Candidate<'_> {
             Self::Command(command) => {
                 Some(Action::RunCommand(command.id.clone(), query.to_owned()))
             }
-            Self::Responsive(_, Ok(text)) => Some(Action::CopyCommandResult(text.clone())),
+            Self::Responsive(command, Ok(text)) => Some(Action::CopyResponsiveResult(
+                command.id.clone(),
+                text.clone(),
+            )),
             Self::Responsive(_, Err(_)) => None,
             Self::Capture(mode) => Some(Action::Capture(*mode)),
         }
@@ -138,10 +143,32 @@ pub struct Palette {
     responsive: ResponsiveCommands,
     translation: Translation,
     app_icons: AppIcons,
+    usage: SearchUsage,
     logo: Option<egui::TextureHandle>,
 }
 
 impl Palette {
+    pub fn load_usage(&mut self, path: &Path) {
+        match SearchUsage::open(path) {
+            Ok(usage) => self.usage = usage,
+            Err(error) => eprintln!("[搜索] {error}"),
+        }
+    }
+
+    pub fn record_app_launch(&mut self, target: &SearchTarget) {
+        self.record_usage(target.usage_key());
+    }
+
+    pub fn record_command_use(&mut self, id: &CommandId) {
+        self.record_usage(id.usage_key());
+    }
+
+    fn record_usage(&mut self, key: String) {
+        if let Err(error) = self.usage.record(key, timestamp()) {
+            eprintln!("[搜索] {error}");
+        }
+    }
+
     pub fn viewport_height(&self) -> f32 {
         self.viewport_height
     }
@@ -184,8 +211,12 @@ impl Palette {
             self.translation.open(query);
             ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
             ctx.request_repaint();
+            self.record_command_use(&id);
         } else {
-            self.commands.start(registry, id, query, ctx);
+            let key = id.usage_key();
+            if self.commands.start(registry, id, query, ctx) {
+                self.record_usage(key);
+            }
         }
     }
 
@@ -942,9 +973,19 @@ impl Palette {
 
     fn results<'a>(&self, registry: &'a Registry, apps: &'a [IndexedApp]) -> Vec<Candidate<'a>> {
         let attachments = self.commands.attachments();
-        let commands = registry.matching(&self.query, &attachments);
+        let mut commands = registry.matching(&self.query, &attachments);
+        let now = timestamp();
+        let normalized_query = self.query.trim().to_lowercase();
+        commands.sort_by_cached_key(|command| {
+            (
+                !normalized_query.is_empty() && !command.matches_title(&normalized_query),
+                Reverse(self.usage.boost(&command.id.usage_key(), now)),
+            )
+        });
         let apps = if attachments.is_empty() {
-            matching_apps(apps, &self.query)
+            matching_apps(apps, &self.query, |target| {
+                self.usage.boost(&target.usage_key(), now)
+            })
         } else {
             Vec::new()
         };
@@ -1377,7 +1418,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(matches!(action, Some(Action::CopyCommandResult(text)) if text == "21"));
+        assert!(matches!(action, Some(Action::CopyResponsiveResult(_, text)) if text == "21"));
         assert_eq!(palette.query, "1+20");
     }
 
@@ -1433,6 +1474,55 @@ mod tests {
             matches!(action, Some(Action::OpenIndexedApp(target, _)) if target == apps[1].target)
         );
         assert!(palette.query.is_empty());
+    }
+
+    #[test]
+    fn palette_prefers_used_commands_with_similar_text_matches() {
+        let directory =
+            std::env::temp_dir().join(format!("aurix-ranking-fixture-{}", std::process::id()));
+        let plugin = directory.join("fixture");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("main.py"), "").unwrap();
+        let commands: Vec<_> = [
+            ("exact", "fixture"),
+            ("unused", "Fixture Alpha"),
+            ("recent", "Fixture Beta"),
+            ("frequent", "Fixture Gamma"),
+        ]
+        .into_iter()
+        .map(|(id, title)| {
+            serde_json::json!({
+                "id": id, "title": title,
+                "match": { "query": { "mode": "exact", "values": ["fixture"] } },
+            })
+        })
+        .collect();
+        let manifest = serde_json::json!({
+            "schemaVersion": 1, "id": "fixture", "runtime": "python",
+            "entry": "main.py", "commands": commands,
+        });
+        std::fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
+        let (registry, errors) = Registry::load(&directory);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let mut palette = Palette {
+            query: "fixture".into(),
+            ..Default::default()
+        };
+        let matches = registry.matching(&palette.query, &[]);
+        palette.record_command_use(&matches[2].id);
+        for _ in 0..4 {
+            palette.record_command_use(&matches[3].id);
+        }
+        let results = palette.results(&registry, &[]);
+        assert_eq!(
+            results.iter().map(|item| item.row().0).collect::<Vec<_>>(),
+            ["fixture", "Fixture Gamma", "Fixture Beta", "Fixture Alpha",]
+        );
+        std::fs::remove_file(plugin.join("plugin.json")).unwrap();
+        std::fs::remove_file(plugin.join("main.py")).unwrap();
+        std::fs::remove_dir(plugin).unwrap();
+        std::fs::remove_dir(directory).unwrap();
     }
 
     #[test]

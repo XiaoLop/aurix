@@ -148,9 +148,15 @@ impl Commands {
         false
     }
 
-    pub fn start(&mut self, registry: &Registry, id: CommandId, query: String, ctx: &Context) {
+    pub fn start(
+        &mut self,
+        registry: &Registry,
+        id: CommandId,
+        query: String,
+        ctx: &Context,
+    ) -> bool {
         if self.task.is_some() {
-            return;
+            return false;
         }
         let attachments = self
             .attachments
@@ -165,6 +171,7 @@ impl Commands {
             Err(error) => self.status = Some(Status::Error(error)),
         }
         ctx.request_repaint();
+        self.task.is_some()
     }
 
     pub fn poll(&mut self) {

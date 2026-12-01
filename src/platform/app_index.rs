@@ -2,7 +2,11 @@ use std::{
     collections::HashSet,
     ffi::OsString,
     fs,
-    os::windows::{ffi::OsStringExt, fs::MetadataExt, process::CommandExt},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::MetadataExt,
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -49,6 +53,35 @@ pub enum SearchTarget {
 }
 
 impl SearchTarget {
+    pub fn usage_key(&self) -> String {
+        fn path_key(path: &Path) -> String {
+            if let Some(path) = path.to_str() {
+                return format!("utf8:{path}");
+            }
+            let wide: String = path
+                .as_os_str()
+                .encode_wide()
+                .map(|unit| format!("{unit:04x}"))
+                .collect();
+            format!("utf16:{wide}")
+        }
+
+        match self {
+            Self::Shortcut(path) => format!("app:shortcut:{}", path_key(path)),
+            Self::Shell(uri) => format!("app:shell:{uri}"),
+            Self::Tool(path, args) => {
+                let path = path_key(path);
+                format!(
+                    "app:tool:{}:{path}:{}",
+                    path.len(),
+                    args.unwrap_or_default()
+                )
+            }
+            Self::Power(PowerAction::Shutdown) => "app:power:shutdown".into(),
+            Self::Power(PowerAction::Restart) => "app:power:restart".into(),
+        }
+    }
+
     pub fn launch(&self) -> Result<bool, LaunchError> {
         match self {
             Self::Shortcut(path) => launch_app(path).map(|_| true),
@@ -220,7 +253,11 @@ impl AppIndex {
     }
 }
 
-pub fn matching_apps<'a>(apps: &'a [IndexedApp], query: &str) -> Vec<&'a IndexedApp> {
+pub fn matching_apps<'a>(
+    apps: &'a [IndexedApp],
+    query: &str,
+    boost: impl Fn(&SearchTarget) -> usize,
+) -> Vec<&'a IndexedApp> {
     let query = query
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -265,22 +302,32 @@ pub fn matching_apps<'a>(apps: &'a [IndexedApp], query: &str) -> Vec<&'a Indexed
                         })
                         .min()
                 })?;
-            Some((rank, position, app))
+            let score = position as i128 * 4 - boost(&app.target) as i128;
+            Some((rank, score, position, app))
         })
         .collect::<Vec<_>>();
-    matches.sort_unstable_by(|(rank_a, pos_a, a), (rank_b, pos_b, b)| {
-        (rank_a, pos_a, &a.search_name, !a.is_system, &a.target).cmp(&(
-            rank_b,
-            pos_b,
-            &b.search_name,
-            !b.is_system,
-            &b.target,
-        ))
+    matches.sort_unstable_by(|(rank_a, score_a, pos_a, a), (rank_b, score_b, pos_b, b)| {
+        (
+            rank_a,
+            score_a,
+            pos_a,
+            &a.search_name,
+            !a.is_system,
+            &a.target,
+        )
+            .cmp(&(
+                rank_b,
+                score_b,
+                pos_b,
+                &b.search_name,
+                !b.is_system,
+                &b.target,
+            ))
     });
     let mut names = HashSet::new();
     matches
         .into_iter()
-        .map(|(_, _, app)| app)
+        .map(|(_, _, _, app)| app)
         .filter(|app| names.insert(app.search_name.as_str()))
         .collect()
 }
@@ -502,6 +549,37 @@ mod tests {
     };
 
     use super::*;
+
+    fn matching_apps<'a>(apps: &'a [IndexedApp], query: &str) -> Vec<&'a IndexedApp> {
+        super::matching_apps(apps, query, |_| 0)
+    }
+
+    #[test]
+    fn usage_breaks_close_app_matches_without_displacing_an_exact_match() {
+        use crate::storage::search_usage::SearchUsage;
+
+        let apps = [
+            IndexedApp::new("Code".into(), "exact.lnk".into()),
+            IndexedApp::new("Code Alpha".into(), "alpha.lnk".into()),
+            IndexedApp::new("Code Beta".into(), "beta.lnk".into()),
+            IndexedApp::new("Code Gamma".into(), "gamma.lnk".into()),
+            IndexedApp::new("Unrelated".into(), "other.lnk".into()),
+        ];
+        let now = 90 * 24 * 60 * 60;
+        let mut usage = SearchUsage::default();
+        usage.record(apps[2].target.usage_key(), now - 1).unwrap();
+        for _ in 0..4 {
+            usage.record(apps[3].target.usage_key(), now - 1).unwrap();
+        }
+        usage.record(apps[4].target.usage_key(), now).unwrap();
+        let names: Vec<_> = super::matching_apps(&apps, "code", |target| {
+            usage.boost(&target.usage_key(), now)
+        })
+        .into_iter()
+        .map(|app| app.name.as_str())
+        .collect();
+        assert_eq!(names, ["Code", "Code Gamma", "Code Beta", "Code Alpha"]);
+    }
 
     #[test]
     fn search_shows_one_result_for_each_display_name() {

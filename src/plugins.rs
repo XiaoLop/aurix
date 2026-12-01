@@ -58,6 +58,10 @@ pub struct CommandId {
 }
 
 impl CommandId {
+    pub fn usage_key(&self) -> String {
+        format!("command:{}/{}", self.plugin, self.command)
+    }
+
     pub(crate) fn is_translation(&self) -> bool {
         self.plugin == "translation"
     }
@@ -69,6 +73,13 @@ pub struct Command<'a> {
     pub description: &'a str,
     pub trigger: Trigger,
     pub is_fallback: bool,
+}
+
+impl Command<'_> {
+    pub fn matches_title(&self, normalized_query: &str) -> bool {
+        self.title.to_lowercase() == normalized_query
+            || matches_pinyin(self.title, normalized_query, false)
+    }
 }
 
 #[derive(Default)]
@@ -239,10 +250,7 @@ impl Registry {
             })
             .collect();
         if !query.is_empty() {
-            matches.sort_by_cached_key(|command| {
-                command.title.to_lowercase() != query
-                    && !matches_pinyin(command.title, &query, false)
-            });
+            matches.sort_by_cached_key(|command| !command.matches_title(&query));
         }
         matches
     }

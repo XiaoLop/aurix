@@ -104,6 +104,10 @@ impl Launcher {
         let plugin_root = plugins::resource_root()?.join("plugins");
         let (plugins, diagnostics) = plugins::Registry::load(&plugin_root);
         plugins::log_diagnostics(&diagnostics);
+        let mut palette = ui::Palette::default();
+        if let Some(path) = storage::database_path() {
+            palette.load_usage(&path);
+        }
         let mut dock = ui::Dock::default();
         if let Some(error) = error {
             dock.set_notice("无法读取应用列表", error);
@@ -118,7 +122,7 @@ impl Launcher {
             hotkey,
             motion: Motion::new(now),
             work_area: platform::work_area(),
-            palette: ui::Palette::default(),
+            palette,
             plugins: Arc::new(plugins),
             app_index,
             catalog,
@@ -424,10 +428,17 @@ impl eframe::App for Launcher {
                 self.palette.run_command(&self.plugins, id, query, ctx);
             }
             Some(ui::Action::CopyCommandResult(text)) => ctx.copy_text(text),
+            Some(ui::Action::CopyResponsiveResult(id, text)) => {
+                ctx.copy_text(text);
+                self.palette.record_command_use(&id);
+            }
             Some(ui::Action::Capture(mode)) => self.request_capture(mode, now, ctx),
             Some(ui::Action::OpenIndexedApp(target, name)) => {
                 match target.launch() {
-                    Ok(true) => self.change_visibility(false, now),
+                    Ok(true) => {
+                        self.palette.record_app_launch(&target);
+                        self.change_visibility(false, now);
+                    }
                     Ok(false) => {}
                     Err(error) => self.palette.show_app_launch_error(&name, &error),
                 }
