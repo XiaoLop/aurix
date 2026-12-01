@@ -1135,7 +1135,9 @@ impl Dock {
             Panel::Notice { .. } => vec2(336.0, 238.0),
         };
         let area = work_area.logical();
-        let panel_x = position.x.clamp(area.left(), (area.right() - panel_size.x).max(area.left()));
+        let panel_x = position
+            .x
+            .clamp(area.left(), (area.right() - panel_size.x).max(area.left()));
         let panel_y = (position.y + self.panel_offset_y)
             .clamp(area.top(), (area.bottom() - panel_size.y).max(area.top()));
         let panel_pos = pos2(panel_x, panel_y);

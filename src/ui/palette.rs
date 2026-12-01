@@ -876,8 +876,11 @@ impl Palette {
         };
         let mut results = Vec::new();
         if attachments.is_empty() {
-            let settings_query: String = self.query.split_whitespace().flat_map(str::chars).collect();
-            if ["设置aurix", "aurix设置", "shezhi"].contains(&settings_query.to_lowercase().as_str()) {
+            let settings_query: String =
+                self.query.split_whitespace().flat_map(str::chars).collect();
+            if ["设置aurix", "aurix设置", "shezhi"]
+                .contains(&settings_query.to_lowercase().as_str())
+            {
                 results.push(Candidate::Settings);
             }
             results.extend(
@@ -1126,12 +1129,20 @@ mod tests {
         let registry = registry();
         for query in ["设置 AURIX", "shezhi", "SHEZHI"] {
             let ctx = Context::default();
-            let mut palette = Palette { query: query.into(), ..Default::default() };
-            frame(&ctx, &mut palette, &registry, egui::RawInput::default());
-            let action = frame(&ctx, &mut palette, &registry, egui::RawInput {
-                events: vec![key(Key::Enter)],
+            let mut palette = Palette {
+                query: query.into(),
                 ..Default::default()
-            });
+            };
+            frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+            let action = frame(
+                &ctx,
+                &mut palette,
+                &registry,
+                egui::RawInput {
+                    events: vec![key(Key::Enter)],
+                    ..Default::default()
+                },
+            );
             assert!(matches!(action, Some(Action::OpenSettings)), "{query}");
             assert!(palette.query.is_empty());
         }

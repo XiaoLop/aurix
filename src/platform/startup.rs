@@ -151,9 +151,9 @@ mod tests {
                 "Software\\AppDataLow\\Software\\AURIX_Startup_Test_{}",
                 std::process::id()
             )
-                .encode_utf16()
-                .chain([0])
-                .collect(),
+            .encode_utf16()
+            .chain([0])
+            .collect(),
         );
         let path = key.0.as_ptr();
         let executable = || Ok(r"C:\synthetic app\aurix.exe".into());

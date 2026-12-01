@@ -251,9 +251,12 @@ impl Shelf {
             if self.usage_enabled && enabled && self.usage_gauges.is_none() {
                 self.usage_gauges = Some(UsageGauges::default());
             }
-            let usage_bottom = self.usage_gauges.as_mut().map_or(bounds.top() + 8.0, |gauges| {
-                gauges.draw(ui, bounds, enabled, reduce_motion)
-            });
+            let usage_bottom = self
+                .usage_gauges
+                .as_mut()
+                .map_or(bounds.top() + 8.0, |gauges| {
+                    gauges.draw(ui, bounds, enabled, reduce_motion)
+                });
             self.draw_contents(ui, catalog, enabled, bounds, usage_bottom, &mut action);
             action
         })
