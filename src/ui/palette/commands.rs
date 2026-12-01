@@ -5,6 +5,7 @@ use crate::plugins::{Attachment, CommandId, Registry, Task, TaskEvent};
 use super::super::preview::Preview as PendingPreview;
 
 pub const TASK_HEIGHT: f32 = 146.0;
+pub(super) const ATTACHMENT_ROW_HEIGHT: f32 = 36.0;
 
 pub struct AttachmentChip {
     pub index: usize,
@@ -81,7 +82,12 @@ impl Commands {
     }
 
     pub fn attachment_height(&self) -> f32 {
-        if self.notice.is_some() { 22.0 } else { 0.0 }
+        let row = if self.attachments.len() > 1 {
+            ATTACHMENT_ROW_HEIGHT
+        } else {
+            0.0
+        };
+        row + if self.notice.is_some() { 22.0 } else { 0.0 }
     }
 
     pub fn task_height(&self) -> f32 {
@@ -108,7 +114,6 @@ impl Commands {
             }
         };
         self.notice = None;
-        self.attachments.clear();
         self.attachments.push(Preview {
             attachment,
             pending: None,

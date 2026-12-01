@@ -114,3 +114,42 @@ fn exact_and_empty_queries_can_match_text_attachments() {
     assert!(!empty.matches("", "", &[&input, &input, &input]));
     assert!(!empty.matches("", "format", &[&input]));
 }
+
+#[test]
+fn batch_matching_and_execution_validate_the_same_count_limits() {
+    let root = TaskFiles::for_test();
+    fixture(
+        root.path(),
+        "batch",
+        manifest(
+            "batch",
+            "main.py",
+            serde_json::json!([{
+                "id": "all",
+                "title": "批量处理",
+                "match": {
+                    "attachments": { "kinds": ["file"], "min": 2, "max": 3 },
+                    "query": { "mode": "any" }
+                }
+            }]),
+        ),
+    );
+    let (registry, errors) = Registry::load(root.path());
+    assert!(errors.is_empty());
+    let files: Vec<_> = (0..4)
+        .map(|index| Attachment::File(format!("file-{index}.png").into()))
+        .collect();
+    let matches = |count| {
+        registry.matching("", &files[..count].iter().collect::<Vec<_>>())
+    };
+    assert!(matches(1).is_empty());
+    assert_eq!(matches(3).len(), 1);
+    assert!(matches(4).is_empty());
+    let error = registry.start(
+        matches(2)[0].id.clone(),
+        String::new(),
+        files,
+        eframe::egui::Context::default(),
+    );
+    assert!(matches!(error, Err(message) if message.contains("不符合命令条件")));
+}

@@ -22,7 +22,7 @@ use crate::{
 };
 
 use app_icons::AppIcons;
-use commands::Commands;
+use commands::{ATTACHMENT_ROW_HEIGHT, Commands};
 use responsive::ResponsiveCommands;
 use translation::Translation;
 
@@ -158,7 +158,7 @@ impl Palette {
             changed |= self.commands.attach(ctx, attachment);
         }
         let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-        if let Some(path) = dropped.into_iter().filter_map(|file| file.path).next() {
+        for path in dropped.into_iter().filter_map(|file| file.path) {
             let attachment = std::path::absolute(path)
                 .map(Attachment::File)
                 .map_err(|error| format!("无法读取拖入的文件路径：{error}"));
@@ -400,6 +400,7 @@ impl Palette {
                             );
                             let chips = self.commands.chips();
                             let has_attachments = !chips.is_empty();
+                            let inline_chip = (chips.len() == 1).then(|| &chips[0]);
                             let has_query = !self.query.is_empty();
                             let input_right_inset = if has_query { 38.0 } else { 12.0 };
 
@@ -461,7 +462,7 @@ impl Palette {
                                     StrokeKind::Inside,
                                 );
 
-                                if let Some(chip) = chips.first() {
+                                if let Some(chip) = inline_chip {
                                     let max_w = (search.width() - input_right_inset - 60.0).max(40.0);
                                     let (w, rm) = draw_inline_attachment_chip(
                                         body_ui,
@@ -493,7 +494,7 @@ impl Palette {
                                         if focused { MINT } else { MUTED },
                                     );
                                 }
-                            } else if let Some(chip) = chips.first() {
+                            } else if let Some(chip) = inline_chip {
                                 let galley_w = (chip.caption.chars().count() as f32 * 7.5).min(100.0);
                                 chips_w = 26.0 + galley_w + 22.0;
                             }
@@ -503,7 +504,7 @@ impl Palette {
                                 ctx.request_repaint();
                             }
 
-                            let input_min_x = if has_attachments {
+                            let input_min_x = if inline_chip.is_some() {
                                 (search.left() + 8.0 + chips_w + 6.0).min(search.right() - input_right_inset - 30.0)
                             } else if translating {
                                 search.left() + 48.0
@@ -561,7 +562,21 @@ impl Palette {
                                 inputs_changed |= body_ui
                                     .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
                                         ui.set_clip_rect(rect.intersect(body_rect));
-                                        self.commands.draw_attachments(ui)
+                                        let mut removed = false;
+                                        if chips.len() > 1 {
+                                            let strip = Rect::from_min_size(
+                                                rect.min,
+                                                vec2(rect.width(), ATTACHMENT_ROW_HEIGHT),
+                                            );
+                                            if let Some(index) =
+                                                draw_attachment_row(ui, strip, &chips, enabled)
+                                                && !inputs_changed
+                                            {
+                                                removed = self.commands.remove_attachment(index);
+                                            }
+                                            ui.advance_cursor_after_rect(strip);
+                                        }
+                                        self.commands.draw_attachments(ui) || removed
                                     })
                                     .inner;
                                 if inputs_changed {
@@ -889,6 +904,43 @@ fn keycap(painter: &Painter, rect: Rect, text: &str) {
     );
 }
 
+fn draw_attachment_row(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    chips: &[commands::AttachmentChip],
+    enabled: bool,
+) -> Option<usize> {
+    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(rect));
+        egui::ScrollArea::horizontal()
+            .id_salt("attachments")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let mut remove = None;
+                ui.horizontal(|ui| {
+                    for chip in chips {
+                        let min = ui.next_widget_position();
+                        let (width, clicked) = draw_inline_attachment_chip(
+                            ui,
+                            &ui.painter().clone(),
+                            min + vec2(0.0, 13.0),
+                            chip,
+                            152.0,
+                            enabled,
+                        );
+                        ui.allocate_space(vec2(width, 26.0));
+                        if clicked {
+                            remove = Some(chip.index);
+                        }
+                    }
+                });
+                remove
+            })
+            .inner
+    })
+    .inner
+}
+
 fn draw_inline_attachment_chip(
     ui: &mut egui::Ui,
     bp: &Painter,
@@ -946,7 +998,7 @@ fn draw_inline_attachment_chip(
         ),
         vec2(text_w, galley.rect.height()),
     );
-    bp.with_clip_rect(text_rect).galley(
+    bp.with_clip_rect(bp.clip_rect().intersect(text_rect)).galley(
         text_rect.min,
         galley,
         TEXT,
@@ -1435,13 +1487,12 @@ mod tests {
         let registry = registry();
         let mut palette = Palette::default();
         let ctx = Context::default();
-        // Dropping multiple files only attaches one file
         frame(
             &ctx,
             &mut palette,
             &registry,
             egui::RawInput {
-                dropped_files: vec![pdf(), pdf()],
+                dropped_files: vec![pdf()],
                 ..Default::default()
             },
         );
@@ -1461,6 +1512,40 @@ mod tests {
             },
         );
         assert_eq!(palette.commands.chips().len(), 0);
+    }
+
+    #[test]
+    fn dropping_a_batch_and_removing_one_preserves_the_other_files() {
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        let mut dropped = vec![pdf()];
+        for name in ["two.pdf", "three.pdf"] {
+            let mut file = pdf();
+            file.path.as_mut().unwrap().set_file_name(name);
+            dropped.push(file);
+        }
+        frame(
+            &ctx,
+            &mut palette,
+            &Registry::default(),
+            egui::RawInput {
+                dropped_files: dropped,
+                ..Default::default()
+            },
+        );
+        let captions = |palette: &Palette| {
+            palette
+                .commands
+                .chips()
+                .into_iter()
+                .map(|chip| chip.caption)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(captions(&palette), ["报告.PdF", "two.pdf", "three.pdf"]);
+        assert_eq!(palette.commands.attachment_height(), ATTACHMENT_ROW_HEIGHT);
+        assert!(palette.commands.remove_attachment(1));
+        assert_eq!(captions(&palette), ["报告.PdF", "three.pdf"]);
+        assert_eq!(palette.commands.attachments().len(), 2);
     }
 
     #[test]
