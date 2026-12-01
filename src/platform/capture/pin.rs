@@ -1,14 +1,23 @@
 use std::{
-    cell::Cell, ffi::OsString, io, os::windows::ffi::OsStringExt, path::PathBuf, ptr, rc::Rc,
-    sync::OnceLock,
+    cell::Cell,
+    ffi::OsString,
+    io,
+    os::windows::ffi::OsStringExt,
+    path::PathBuf,
+    ptr,
+    rc::Rc,
+    sync::{Arc, OnceLock},
 };
 
 use eframe::egui::Context;
-use image::ImageFormat;
+use image::RgbaImage;
 use windows_sys::{
     Win32::{
-        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::Gdi::{BeginPaint, BitBlt, EndPaint, PAINTSTRUCT, SRCCOPY, UpdateWindow},
+        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WPARAM},
+        Graphics::Gdi::{
+            BeginPaint, EndPaint, HALFTONE, InvalidateRect, PAINTSTRUCT, SRCCOPY, SetBrushOrgEx,
+            SetStretchBltMode, StretchBlt, UpdateWindow,
+        },
         UI::{
             Controls::Dialogs::{
                 CommDlgExtendedError, GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR,
@@ -18,22 +27,26 @@ use windows_sys::{
             WindowsAndMessaging::{
                 AppendMenuW, CREATESTRUCTW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
                 DestroyMenu, DestroyWindow, GW_HWNDNEXT, GWL_EXSTYLE, GWLP_HINSTANCE,
-                GWLP_USERDATA, GetCursorPos, GetMessagePos, GetWindow, GetWindowLongPtrW,
-                HTCAPTION, IDC_ARROW, IsWindowVisible, LoadCursorW, MB_ICONERROR, MB_OK, MF_STRING,
-                MessageBoxW, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOOWNERZORDER, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
-                SetWindowPos, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-                TrackPopupMenu, WM_CLOSE, WM_CONTEXTMENU, WM_ERASEBKGND, WM_KEYDOWN,
-                WM_LBUTTONDOWN, WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT,
-                WM_RBUTTONUP, WM_WINDOWPOSCHANGED, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_POPUP,
+                GWLP_USERDATA, GetClientRect, GetCursorPos, GetMessagePos, GetSystemMetrics,
+                GetWindow, GetWindowLongPtrW, GetWindowRect, HTCAPTION, IDC_ARROW, IsWindowVisible,
+                LWA_ALPHA, LoadCursorW, MB_ICONERROR, MB_OK, MF_STRING, MessageBoxW,
+                RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+                SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+                ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_CLOSE,
+                WM_CONTEXTMENU, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL,
+                WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP,
+                WM_WINDOWPOSCHANGED, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
     core::w,
 };
 
-use super::{Bitmap, Selection, copy_image, crop_bitmap, wake_launcher};
+use crate::ui::CaptureMode;
+
+use super::{Bitmap, Selection, copy_image, save_image, wake_launcher};
 
 pub(crate) struct PinnedCapture {
     window: HWND,
@@ -44,11 +57,11 @@ impl PinnedCapture {
     pub(in crate::platform) fn open(
         launcher: HWND,
         ctx: &Context,
-        selection: &Selection,
+        selection: Selection,
     ) -> io::Result<Self> {
         let instance = unsafe { GetWindowLongPtrW(launcher, GWLP_HINSTANCE) as HINSTANCE };
         register_window(instance)?;
-        let image = &selection.image;
+        let image = Arc::new(selection.image);
         let mut bitmap = Bitmap::new(image.width(), image.height())?;
         let stride = image.width() as usize * 4;
         for (src, dest) in image
@@ -63,8 +76,11 @@ impl PinnedCapture {
         }
         let view = Rc::new(PinView {
             bitmap,
-            width: image.width() as i32,
-            height: image.height() as i32,
+            image,
+            opacity: Cell::new(1.0),
+            scale: Cell::new(1.0),
+            pass_through: Cell::new(false),
+            result_request: Cell::new(None),
             closed: Cell::new(false),
             launcher_windows: Cell::new([launcher, ptr::null_mut(), ptr::null_mut()]),
             launcher,
@@ -72,14 +88,14 @@ impl PinnedCapture {
         });
         let window = unsafe {
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
                 w!("AurixPinnedCapture"),
                 w!("AURIX 贴图"),
                 WS_POPUP,
                 selection.position.x,
                 selection.position.y,
-                view.width,
-                view.height,
+                view.image.width() as i32,
+                view.image.height() as i32,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,
@@ -89,8 +105,12 @@ impl PinnedCapture {
         if window.is_null() {
             return Err(io::Error::last_os_error());
         }
+        if let Err(error) = view.set_opacity(window, 1.0) {
+            unsafe { DestroyWindow(window) };
+            return Err(error);
+        }
         unsafe {
-            ShowWindow(window, SW_SHOW);
+            ShowWindow(window, SW_SHOWNOACTIVATE);
             UpdateWindow(window);
         }
         Ok(Self { window, view })
@@ -98,6 +118,17 @@ impl PinnedCapture {
 
     pub(crate) fn is_open(&self) -> bool {
         !self.view.closed.get()
+    }
+
+    pub(crate) fn restore_mouse(&self) -> io::Result<()> {
+        self.view.set_pass_through(self.window, false)
+    }
+
+    pub(crate) fn take_result_request(&self) -> Option<(Arc<RgbaImage>, CaptureMode)> {
+        self.view
+            .result_request
+            .take()
+            .map(|mode| (self.view.image.clone(), mode))
     }
 
     pub(in crate::platform) fn keep_below(&self, launcher_windows: [HWND; 3]) {
@@ -114,8 +145,11 @@ impl Drop for PinnedCapture {
 
 struct PinView {
     bitmap: Bitmap,
-    width: i32,
-    height: i32,
+    image: Arc<RgbaImage>,
+    opacity: Cell<f64>,
+    scale: Cell<f64>,
+    pass_through: Cell<bool>,
+    result_request: Cell<Option<CaptureMode>>,
     closed: Cell<bool>,
     launcher_windows: Cell<[HWND; 3]>,
     launcher: HWND,
@@ -162,26 +196,133 @@ impl PinView {
         let mut paint = PAINTSTRUCT::default();
         unsafe {
             let dc = BeginPaint(window, &mut paint);
-            let rect = paint.rcPaint;
-            BitBlt(
-                dc,
-                rect.left,
-                rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-                self.bitmap.dc(),
-                rect.left,
-                rect.top,
-                SRCCOPY,
-            );
+            let mut rect = RECT::default();
+            if GetClientRect(window, &mut rect) != 0 {
+                SetStretchBltMode(dc, HALFTONE);
+                SetBrushOrgEx(dc, 0, 0, ptr::null_mut());
+                StretchBlt(
+                    dc,
+                    0,
+                    0,
+                    rect.right,
+                    rect.bottom,
+                    self.bitmap.dc(),
+                    0,
+                    0,
+                    self.image.width() as i32,
+                    self.image.height() as i32,
+                    SRCCOPY,
+                );
+            }
             EndPaint(window, &paint);
         }
+    }
+
+    fn wheel(
+        &self,
+        window: HWND,
+        steps: f64,
+        adjust_opacity: bool,
+        cursor: POINT,
+    ) -> io::Result<()> {
+        if adjust_opacity {
+            return self.set_opacity(window, (self.opacity.get() + 0.08 * steps).clamp(0.2, 1.0));
+        }
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(window, &mut rect) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let width = f64::from(self.image.width());
+        let height = f64::from(self.image.height());
+        let limit = unsafe {
+            (f64::from(GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1)) * 2.0 / width)
+                .min(f64::from(GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1)) * 2.0 / height)
+                .clamp(1.0, 8.0)
+        };
+        let min = (36.0 / width.max(height)).clamp(0.1, 1.0);
+        let scale = (self.scale.get() * 1.12_f64.powf(steps)).clamp(min, limit);
+        let new_width = (width * scale).round().max(1.0) as i32;
+        let new_height = (height * scale).round().max(1.0) as i32;
+        let anchor = |cursor: i32, start: i32, previous: i32, next: i32| {
+            let fraction = (f64::from(cursor - start) / f64::from(previous.max(1))).clamp(0.0, 1.0);
+            cursor - (fraction * f64::from(next)).round() as i32
+        };
+        let x = anchor(
+            cursor.x.clamp(rect.left, rect.right),
+            rect.left,
+            rect.right - rect.left,
+            new_width,
+        );
+        let y = anchor(
+            cursor.y.clamp(rect.top, rect.bottom),
+            rect.top,
+            rect.bottom - rect.top,
+            new_height,
+        );
+        if unsafe {
+            SetWindowPos(
+                window,
+                ptr::null_mut(),
+                x,
+                y,
+                new_width,
+                new_height,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        self.scale.set(scale);
+        unsafe { InvalidateRect(window, ptr::null(), 0) };
+        Ok(())
+    }
+
+    fn set_opacity(&self, window: HWND, opacity: f64) -> io::Result<()> {
+        if unsafe {
+            SetLayeredWindowAttributes(window, 0, (opacity * 255.0).round() as u8, LWA_ALPHA)
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        self.opacity.set(opacity);
+        Ok(())
+    }
+
+    fn set_pass_through(&self, window: HWND, enabled: bool) -> io::Result<()> {
+        if self.pass_through.get() == enabled {
+            return Ok(());
+        }
+        let previous = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+        let mask = WS_EX_TRANSPARENT as isize;
+        let updated = if enabled {
+            previous | mask
+        } else {
+            previous & !mask
+        };
+        unsafe { SetLastError(0) };
+        if unsafe { SetWindowLongPtrW(window, GWL_EXSTYLE, updated) } == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(0) {
+                return Err(error);
+            }
+        }
+        self.pass_through.set(enabled);
+        Ok(())
+    }
+
+    fn request_result(&self, mode: CaptureMode) {
+        self.result_request.set(Some(mode));
+        wake_launcher(self.launcher, &self.ctx);
     }
 
     fn menu(&self, window: HWND) -> io::Result<()> {
         const COPY: u32 = 1;
         const SAVE: u32 = 2;
         const CLOSE: u32 = 3;
+        const OCR: u32 = 4;
+        const TRANSLATE: u32 = 5;
+        const PASS_THROUGH: u32 = 6;
 
         let mut cursor = POINT::default();
         if unsafe { GetCursorPos(&mut cursor) } == 0 {
@@ -192,9 +333,16 @@ impl PinView {
             return Err(io::Error::last_os_error());
         }
         let action = unsafe {
-            let added = [(COPY, w!("复制")), (SAVE, w!("保存")), (CLOSE, w!("关闭"))]
-                .into_iter()
-                .all(|(id, title)| AppendMenuW(menu, MF_STRING, id as usize, title) != 0);
+            let added = [
+                (COPY, w!("复制")),
+                (SAVE, w!("保存")),
+                (OCR, w!("识别文字 (OCR)")),
+                (TRANSLATE, w!("翻译")),
+                (PASS_THROUGH, w!("鼠标穿透（在托盘恢复）")),
+                (CLOSE, w!("关闭")),
+            ]
+            .into_iter()
+            .all(|(id, title)| AppendMenuW(menu, MF_STRING, id as usize, title) != 0);
             let action = if added {
                 SetForegroundWindow(window);
                 Ok(TrackPopupMenu(
@@ -216,36 +364,19 @@ impl PinView {
             return Ok(());
         }
         match action {
-            COPY => copy_image(&self.image())?,
-            SAVE => {
-                if let Some(path) = save_path(window)? {
-                    self.image()
-                        .save_with_format(path, ImageFormat::Png)
-                        .map_err(io::Error::other)?;
-                }
-            }
+            COPY => copy_image(&self.image)?,
+            SAVE => save_image(window, &self.image)?,
+            OCR => self.request_result(CaptureMode::Ocr),
+            TRANSLATE => self.request_result(CaptureMode::Translate),
+            PASS_THROUGH => self.set_pass_through(window, true)?,
             CLOSE => self.close(window),
             _ => {}
         }
         Ok(())
     }
-
-    fn image(&self) -> image::RgbaImage {
-        crop_bitmap(
-            self.bitmap.pixels(),
-            self.width as usize,
-            self.height as usize,
-            RECT {
-                left: 0,
-                top: 0,
-                right: self.width,
-                bottom: self.height,
-            },
-        )
-    }
 }
 
-fn save_path(window: HWND) -> io::Result<Option<PathBuf>> {
+pub(super) fn save_path(window: HWND) -> io::Result<Option<PathBuf>> {
     let mut path = vec![0u16; 32768];
     for (dest, value) in path.iter_mut().zip("截图.png".encode_utf16()) {
         *dest = value;
@@ -323,6 +454,17 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_ERASEBKGND => return 1,
         WM_PAINT => view.paint(window),
+        WM_MOUSEWHEEL => {
+            const CONTROL: usize = 0x0008;
+            let steps = f64::from((wparam >> 16) as i16) / 120.0;
+            let cursor = POINT {
+                x: i32::from(lparam as i16),
+                y: i32::from((lparam >> 16) as i16),
+            };
+            if let Err(error) = view.wheel(window, steps, wparam & CONTROL != 0, cursor) {
+                eprintln!("无法调整贴图：{error}");
+            }
+        }
         WM_LBUTTONDOWN => {
             // Let Windows move the borderless window as if its title bar were dragged.
             return unsafe {
@@ -369,7 +511,10 @@ unsafe extern "system" fn window_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GW_HWNDPREV, HWND_TOPMOST, SWP_SHOWWINDOW};
+    use crate::platform::SelectionAction;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GW_HWNDPREV, GetLayeredWindowAttributes, HWND_TOPMOST, SWP_SHOWWINDOW,
+    };
 
     struct TestWindow(HWND);
 
@@ -424,5 +569,59 @@ mod tests {
             unsafe { GetWindowLongPtrW(pin.0, GWL_EXSTYLE) } & WS_EX_TOPMOST as isize,
             0
         );
+    }
+
+    #[test]
+    fn native_pin_changes_scale_alpha_and_hit_style_and_reuses_original_pixels() {
+        let launcher = TestWindow::open();
+        let image = RgbaImage::from_pixel(160, 80, image::Rgba([19, 44, 99, 255]));
+        let pin = PinnedCapture::open(
+            launcher.0,
+            &Context::default(),
+            Selection {
+                image,
+                action: SelectionAction::Mode(CaptureMode::Pin),
+                position: POINT {
+                    x: -32_000,
+                    y: -32_000,
+                },
+            },
+        )
+        .unwrap();
+        let cursor = POINT {
+            x: -31_950,
+            y: -31_980,
+        };
+        pin.view.wheel(pin.window, 2.0, false, cursor).unwrap();
+        let mut window = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(pin.window, &mut window) }, 0);
+        assert!(window.right - window.left > 160);
+        assert!(window.bottom - window.top > 80);
+        pin.view.wheel(pin.window, -2.0, true, cursor).unwrap();
+        let mut alpha = 0;
+        assert_ne!(
+            unsafe {
+                GetLayeredWindowAttributes(pin.window, ptr::null_mut(), &mut alpha, ptr::null_mut())
+            },
+            0
+        );
+        assert!(alpha < 255);
+        pin.view.set_pass_through(pin.window, true).unwrap();
+        assert_ne!(
+            unsafe { GetWindowLongPtrW(pin.window, GWL_EXSTYLE) } & WS_EX_TRANSPARENT as isize,
+            0
+        );
+        pin.restore_mouse().unwrap();
+        assert_eq!(
+            unsafe { GetWindowLongPtrW(pin.window, GWL_EXSTYLE) } & WS_EX_TRANSPARENT as isize,
+            0
+        );
+        for mode in [CaptureMode::Ocr, CaptureMode::Translate] {
+            pin.view.request_result(mode);
+            let (image, requested) = pin.take_result_request().unwrap();
+            assert!(requested == mode);
+            assert_eq!(image.dimensions(), (160, 80));
+            assert_eq!(image.get_pixel(0, 0).0, [19, 44, 99, 255]);
+        }
     }
 }

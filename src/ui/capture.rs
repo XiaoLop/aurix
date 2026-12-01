@@ -18,10 +18,10 @@ impl CaptureMode {
 
     pub(super) fn description(self) -> &'static str {
         match self {
-            Self::Copy => "框选后复制到剪贴板，按住 Shift 松开可悬浮",
-            Self::Pin => "框选后复制到剪贴板，并打开置顶贴图",
-            Self::Ocr => "框选后在独立面板查看截图和识别文字",
-            Self::Translate => "框选后在独立面板查看截图和译文",
+            Self::Copy => "调整选区后按 Enter 复制，按住 Shift 松开可悬浮",
+            Self::Pin => "调整选区后按 Enter 复制并打开置顶贴图",
+            Self::Ocr => "调整选区后按 Enter 识别文字",
+            Self::Translate => "调整选区后按 Enter 查看译文",
         }
     }
 

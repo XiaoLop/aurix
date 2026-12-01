@@ -226,26 +226,34 @@ impl Launcher {
             return;
         };
         self.capture = None;
-        if let Some(selection) = result {
-            if matches!(
-                selection.mode,
-                ui::CaptureMode::Ocr | ui::CaptureMode::Translate
-            ) {
-                self.capture_result = Some(ui::CaptureResult::new(
-                    ctx,
-                    selection.image,
-                    &self.hotkey,
-                    selection.mode,
-                ));
+        let selection = match result {
+            Ok(Some(selection)) => selection,
+            Ok(None) => return,
+            Err(error) => {
+                platform::show_error(&format!("无法生成截图：{error}"));
                 return;
             }
-            if let Err(error) = platform::copy_image(&selection.image) {
-                platform::show_error(&format!("无法复制截图：{error}"));
+        };
+        use platform::SelectionAction::{Mode, Save};
+        use ui::CaptureMode::{Copy, Ocr, Pin, Translate};
+        match selection.action {
+            Mode(mode @ (Ocr | Translate)) => {
+                self.capture_result = Some(ui::CaptureResult::new(ctx, Arc::new(selection.image), mode, self.hotkey.work_area()));
             }
-            if selection.mode == ui::CaptureMode::Pin {
-                match self.hotkey.pin_capture(ctx, &selection) {
-                    Ok(pin) => self.pinned_captures.push(pin),
-                    Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
+            Save => {
+                if let Err(error) = self.hotkey.save_capture(&selection.image) {
+                    platform::show_error(&format!("无法保存截图：{error}"));
+                }
+            }
+            Mode(mode @ (Copy | Pin)) => {
+                if let Err(error) = platform::copy_image(&selection.image) {
+                    platform::show_error(&format!("无法复制截图：{error}"));
+                }
+                if mode == Pin {
+                    match self.hotkey.pin_capture(ctx, selection) {
+                        Ok(pin) => self.pinned_captures.push(pin),
+                        Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
+                    }
                 }
             }
         }
@@ -270,9 +278,25 @@ impl eframe::App for Launcher {
             self.change_visibility(true, now);
             ctx.request_repaint();
         }
+        let mut pin_request = None;
+        for pin in &self.pinned_captures {
+            if matches!(tray_action, Some(platform::TrayAction::RestorePinMouse))
+                && pin.is_open()
+                && let Err(error) = pin.restore_mouse()
+            {
+                platform::show_error(&format!("无法恢复贴图鼠标操作：{error}"));
+            }
+            if let Some(request) = pin.take_result_request() {
+                pin_request = Some(request);
+            }
+        }
         self.pinned_captures
             .retain(platform::PinnedCapture::is_open);
         self.finish_capture(ctx);
+        if let Some((image, mode)) = pin_request {
+            self.change_visibility(false, now);
+            self.capture_result = Some(ui::CaptureResult::new(ctx, image, mode, self.hotkey.work_area()));
+        }
         if self.hotkey.take_toggle() && self.capture.is_none() && self.pending_capture.is_none() {
             if !self.motion.open {
                 self.app_index.refresh(ctx);

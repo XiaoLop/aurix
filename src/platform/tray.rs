@@ -37,6 +37,7 @@ pub enum TrayAction {
     Open = 1,
     Exit = 2,
     ReloadPlugins = 3,
+    RestorePinMouse = 4,
 }
 
 impl TrayAction {
@@ -45,6 +46,7 @@ impl TrayAction {
             value if value == Self::Open as usize => Some(Self::Open),
             value if value == Self::Exit as usize => Some(Self::Exit),
             value if value == Self::ReloadPlugins as usize => Some(Self::ReloadPlugins),
+            value if value == Self::RestorePinMouse as usize => Some(Self::RestorePinMouse),
             _ => None,
         }
     }
@@ -206,6 +208,12 @@ fn show_menu(window: HWND) {
                 MF_STRING,
                 TrayAction::ReloadPlugins as usize,
                 w!("重新加载插件"),
+            ) != 0
+            && AppendMenuW(
+                menu,
+                MF_STRING,
+                TrayAction::RestorePinMouse as usize,
+                w!("恢复贴图鼠标操作"),
             ) != 0
             && AppendMenuW(menu, MF_STRING, TrayAction::Exit as usize, w!("退出")) != 0
         {

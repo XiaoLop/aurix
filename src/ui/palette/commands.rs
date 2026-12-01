@@ -2,9 +2,11 @@ use eframe::egui::{self, Context, TextureHandle, Ui};
 
 use crate::plugins::{Attachment, CommandId, Registry, Task, TaskEvent};
 
+use super::super::preview::Preview as PendingPreview;
 use super::plugin_panel::{self, CommandTarget, PanelEvent, PluginPanel};
 
 pub const TASK_HEIGHT: f32 = 146.0;
+pub(super) const ATTACHMENT_ROW_HEIGHT: f32 = 36.0;
 
 pub struct AttachmentChip {
     pub index: usize,
@@ -31,6 +33,7 @@ struct Running {
 
 struct Preview {
     attachment: Attachment,
+    pending: Option<PendingPreview>,
     thumbnail: Option<TextureHandle>,
 }
 
@@ -87,7 +90,12 @@ impl Commands {
     }
 
     pub fn attachment_height(&self) -> f32 {
-        if self.notice.is_some() { 22.0 } else { 0.0 }
+        let row = if self.attachments.len() > 1 {
+            ATTACHMENT_ROW_HEIGHT
+        } else {
+            0.0
+        };
+        row + if self.notice.is_some() { 22.0 } else { 0.0 }
     }
 
     pub fn task_height(&self) -> f32 {
@@ -120,30 +128,41 @@ impl Commands {
                 return false;
             }
         };
-        let thumbnail = if let Attachment::Image(image) = &attachment {
-            let scale = (46.0 / image.width() as f32)
-                .min(28.0 / image.height() as f32)
-                .min(1.0);
-            let width = (image.width() as f32 * scale).round().max(1.0) as u32;
-            let height = (image.height() as f32 * scale).round().max(1.0) as u32;
-            let image = image::imageops::thumbnail(&**image, width, height);
-            let color = egui::ColorImage::from_rgba_unmultiplied(
-                [image.width() as usize, image.height() as usize],
-                image.as_raw(),
-            );
-            Some(ctx.load_texture("附件缩略图", color, egui::TextureOptions::LINEAR))
-        } else {
-            None
-        };
         self.notice = None;
-        self.attachments.clear();
         self.attachments.push(Preview {
             attachment,
-            thumbnail,
+            pending: None,
+            thumbnail: None,
         });
         self.attachment_revision += 1;
         ctx.request_repaint();
         true
+    }
+
+    pub(super) fn update_previews(&mut self, ctx: &Context, visible: bool) {
+        for item in &mut self.attachments {
+            if !visible {
+                item.pending = None;
+                continue;
+            }
+            if item.thumbnail.is_some() {
+                continue;
+            }
+            let Attachment::Image(image) = &item.attachment else {
+                continue;
+            };
+            if item.pending.is_none() {
+                item.pending = PendingPreview::start(ctx, ctx.viewport_id(), image.clone(), [46, 28]);
+            }
+            if let Some(color) = item.pending.as_mut().and_then(PendingPreview::take_ready) {
+                item.thumbnail = Some(ctx.load_texture(
+                    "附件缩略图",
+                    color,
+                    egui::TextureOptions::LINEAR,
+                ));
+                item.pending = None;
+            }
+        }
     }
 
     pub fn draw_attachments(&mut self, ui: &mut Ui) -> bool {

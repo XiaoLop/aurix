@@ -21,7 +21,7 @@ pub struct WorkArea {
 }
 
 impl WorkArea {
-    pub(super) fn for_cursor(window: HWND) -> Self {
+    pub(crate) fn for_cursor(window: HWND) -> Self {
         let mut cursor = POINT::default();
         let monitor = unsafe {
             if GetCursorPos(&mut cursor) != 0 {

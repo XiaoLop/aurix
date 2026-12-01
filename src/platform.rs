@@ -42,7 +42,7 @@ mod windows_entries;
 use app_drop::AppDropTarget;
 pub use app_drop::AppDrops;
 pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget, matching_apps};
-pub(super) use capture::{Capture, PinnedCapture, copy_image};
+pub(super) use capture::{Capture, PinnedCapture, SelectionAction, copy_image};
 pub(super) use layered_window::LayeredWindow;
 pub use monitor::WorkArea;
 pub(super) use ocr::Ocr;
@@ -233,9 +233,13 @@ impl Hotkey {
     pub(super) fn pin_capture(
         &self,
         ctx: &egui::Context,
-        selection: &capture::Selection,
+        selection: capture::Selection,
     ) -> io::Result<PinnedCapture> {
         PinnedCapture::open(self.window, ctx, selection)
+    }
+
+    pub(super) fn save_capture(&self, image: &image::RgbaImage) -> io::Result<()> {
+        capture::save_image(self.window, image)
     }
 
     pub(super) fn keep_windows_above_pins(
@@ -266,18 +270,7 @@ impl Hotkey {
         Capture::start(self.window, ctx.clone(), mode)
     }
 
-    pub(super) fn recognize_capture(
-        &self,
-        ctx: &egui::Context,
-        image: image::RgbaImage,
-    ) -> io::Result<Ocr> {
-        Ocr::start(self.window, ctx.clone(), image)
-    }
-
-    pub(super) fn repaint_callback(
-        &self,
-        ctx: &egui::Context,
-    ) -> impl Fn() + Send + Sync + 'static {
+    pub(super) fn repaint_callback(&self, ctx: &egui::Context) -> impl Fn() + Send + Sync + 'static {
         let window = self.window as usize;
         let ctx = ctx.clone();
         move || wake_launcher(window as HWND, &ctx)
