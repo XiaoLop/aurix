@@ -3,7 +3,7 @@ mod commands;
 mod responsive;
 pub(super) mod translation;
 
-use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, pill_button};
+use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, load_logo, pill_button};
 use super::{
     Action, CORAL, CYAN, CaptureMode, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED,
     RIM, RIM_SOFT, TEXT, VIOLET,
@@ -136,6 +136,7 @@ pub struct Palette {
     responsive: ResponsiveCommands,
     translation: Translation,
     app_icons: AppIcons,
+    logo: Option<egui::TextureHandle>,
 }
 
 impl Palette {
@@ -330,10 +331,16 @@ impl Palette {
 
                 // Header bar (always visible inside the morphing pill).
                 let header_painter = painter.with_clip_rect(island.shrink(1.0));
-                draw_daozai_orb(
-                    &header_painter,
-                    pos2(island.left() + 28.0, island.top() + 24.0),
-                    time,
+                let logo = self.logo.get_or_insert_with(|| load_logo(ctx));
+                let bob = 1.5 * (time * 2.4).sin();
+                header_painter.image(
+                    logo.id(),
+                    Rect::from_center_size(
+                        pos2(island.left() + 28.0, island.top() + 24.0 + bob),
+                        Vec2::splat(28.0),
+                    ),
+                    Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                    Color32::WHITE,
                 );
                 label(
                     &header_painter,
@@ -863,32 +870,6 @@ impl Palette {
     }
 }
 
-fn draw_daozai_orb(painter: &Painter, center: Pos2, time: f32) {
-    let bob = (time * 2.4).sin() * 1.1;
-    let body = Rect::from_center_size(center + vec2(0.0, bob), vec2(28.0, 20.0));
-    painter.rect(
-        body,
-        10,
-        ISLAND_SURFACE,
-        Stroke::new(1.0_f32, MINT.gamma_multiply(0.55)),
-        StrokeKind::Inside,
-    );
-    // Blink every ~3.4 seconds just like Daozai's idle companion micro-animation.
-    let cycle = time % 3.4;
-    let blinking = cycle > 3.22 && cycle < 3.36;
-    for dx in [-4.5_f32, 4.5_f32] {
-        let eye = body.center() + vec2(dx, -0.5);
-        if blinking {
-            painter.line_segment(
-                [eye - vec2(2.0, 0.0), eye + vec2(2.0, 0.0)],
-                Stroke::new(1.5_f32, MINT),
-            );
-        } else {
-            painter.circle_filled(eye, 1.9, MINT);
-        }
-    }
-}
-
 fn keycap(painter: &Painter, rect: Rect, text: &str) {
     painter.rect(
         rect,
@@ -1067,6 +1048,41 @@ mod tests {
             path: Some(std::path::PathBuf::from(r"D:\资料 备份\报告.PdF")),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn logo_stays_in_the_header_and_floats_while_searching() {
+        let ctx = Context::default();
+        let registry = registry();
+        let mut palette = Palette::default();
+        let logo_bounds = |palette: &mut Palette, time: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 384.0))),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                palette.draw(ctx, &registry, &[], 1.0, 1.0, time, true, true, false);
+            });
+            let logo_id = palette.logo.as_ref().unwrap().id();
+            let mut bounds = Rect::NOTHING;
+            for shape in ctx.tessellate(output.shapes, output.pixels_per_point) {
+                if let egui::epaint::Primitive::Mesh(mesh) = shape.primitive
+                    && mesh.texture_id == logo_id
+                {
+                    bounds = bounds.union(mesh.calc_bounds());
+                }
+            }
+            bounds
+        };
+
+        let resting = logo_bounds(&mut palette, 0.0);
+        assert_eq!(resting.center(), pos2(40.0, 34.0));
+        assert_eq!(resting.size(), Vec2::splat(28.0));
+        palette.query.push('x');
+        let floating = logo_bounds(&mut palette, 0.65);
+        assert_eq!(floating.center().x, resting.center().x);
+        assert!(floating.center().y > resting.center().y);
+        assert!(floating.bottom() < 60.0); // The search field starts at y = 60.
     }
 
     #[test]

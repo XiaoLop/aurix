@@ -28,6 +28,7 @@ ifneq ($(wildcard $(subst $(space),\$(space),$(llvm-mingw-bin)/x86_64-w64-mingw3
 ifneq ($(wildcard $(subst $(space),\$(space),$(llvm-mingw-bin)/llvm-ar.exe)),)
 dev package: export CC_x86_64_pc_windows_gnu ?= $(subst /,\,$(llvm-mingw-bin)/x86_64-w64-mingw32-clang.exe)
 dev package: export AR_x86_64_pc_windows_gnu ?= $(subst /,\,$(llvm-mingw-bin)/llvm-ar.exe)
+dev package: export WINDRES ?= $(subst /,\,$(llvm-mingw-bin)/x86_64-w64-mingw32-windres.exe)
 endif
 endif
 

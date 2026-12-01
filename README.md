@@ -1,4 +1,4 @@
-# XL Tools
+# <img src="assets/logo.png" width="48" height="48" align="center" alt=""> XL Tools
 
 XL Tools 是用 Rust 和 egui/eframe 编写的 Windows 桌面工具。顶部命令面板用于搜索并启动 Windows 应用、打开系统入口和执行本地插件。左侧应用栏用于固定和启动常用应用，右侧资源架用于固定和打开文件、文件夹。
 

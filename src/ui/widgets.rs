@@ -2,8 +2,23 @@ use super::{ISLAND_ACTIVE, ISLAND_BG, ISLAND_HOVER, MINT, RIM};
 use crate::{Edge, SIDE_INSET, SIDE_RADIUS};
 use eframe::egui::{
     self, Align2, Color32, Context, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense,
-    Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Stroke, StrokeKind, TextureHandle, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
+
+pub(super) fn load_logo(ctx: &Context) -> TextureHandle {
+    let image = image::load_from_memory(include_bytes!("../../assets/logo.png"))
+        .expect("invalid embedded XL Tools logo")
+        .thumbnail(112, 112)
+        .into_rgba8();
+    ctx.load_texture(
+        "XL Tools logo",
+        egui::ColorImage::from_rgba_unmultiplied(
+            [image.width() as usize, image.height() as usize],
+            image.as_raw(),
+        ),
+        egui::TextureOptions::LINEAR,
+    )
+}
 
 pub(super) fn edge_surface<T>(
     ctx: &Context,

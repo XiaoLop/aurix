@@ -16,7 +16,7 @@ use crate::{
     platform::{self, BuiltinApp},
 };
 
-use super::widgets::{Icon, edge_surface, icon, label, pill_button};
+use super::widgets::{Icon, edge_surface, icon, label, load_logo, pill_button};
 use super::{
     Action, CORAL, CYAN, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT, MUTED,
     RIM, RIM_SOFT, TEXT, child_window_keys,
@@ -27,6 +27,9 @@ const HOVER_SIZE: f32 = 36.0;
 const HOVER_SHIFT_X: f32 = 6.0;
 const APP_HEIGHT: f32 = 52.0;
 const SEPARATOR_HEIGHT: f32 = 22.0;
+const PINNED_FOOTER_SEPARATOR_HEIGHT: f32 = 12.0;
+const PINNED_FOOTER_HEIGHT: f32 = PINNED_FOOTER_SEPARATOR_HEIGHT + APP_HEIGHT;
+const FIXED_APP_ID: &str = "dock-fixed-app-placeholder";
 const LIST_PADDING: f32 = 16.0;
 const ANIM_TAU: f32 = 0.045;
 const MAX_PREVIEW_ICON_CACHE: usize = 24;
@@ -37,6 +40,7 @@ type LoadedPreviewIcon = (PathBuf, u32, Option<egui::ColorImage>);
 
 pub struct Dock {
     icons: HashMap<AppId, CachedIcon>,
+    fixed_app_icon: Option<TextureHandle>,
     locate: Option<AppId>,
     highlighted: Option<AppId>,
     dragging: Option<AppId>,
@@ -60,6 +64,7 @@ impl Default for Dock {
         let (preview_icon_tx, preview_icon_rx) = mpsc::channel();
         Self {
             icons: HashMap::new(),
+            fixed_app_icon: None,
             locate: None,
             highlighted: None,
             dragging: None,
@@ -158,7 +163,10 @@ impl Dock {
             .iter()
             .map(|item| row_height(&item.target))
             .sum::<f32>();
-        (rows + self.drop_preview.len() as f32 * APP_HEIGHT + LIST_PADDING * 2.0)
+        (rows
+            + self.drop_preview.len() as f32 * APP_HEIGHT
+            + PINNED_FOOTER_HEIGHT
+            + LIST_PADDING * 2.0)
             .max(Self::MIN_HEIGHT)
     }
 
@@ -472,8 +480,8 @@ impl Dock {
 
         let list = ScrollArea::vertical()
             .id_salt("pinned-apps")
-            .max_height(ui.available_height())
-            .auto_shrink([false, false])
+            .max_height((ui.available_height() - PINNED_FOOTER_HEIGHT).max(0.0))
+            .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .scroll_source(egui::scroll_area::ScrollSource {
                 drag: false,
@@ -744,6 +752,8 @@ impl Dock {
                 }
             });
 
+        any_animating |= self.draw_fixed_app_slot(ui, catalog.items().len(), slide, enabled);
+
         self.row_centers.clear();
         self.row_centers
             .extend(rows.iter().map(|row| row.center().y));
@@ -971,6 +981,63 @@ impl Dock {
         }
     }
 
+    /// Draw the permanent, non-removable fixed app icon anchored below the catalog list.
+    fn draw_fixed_app_slot(&mut self, ui: &mut Ui, index: usize, slide: f32, enabled: bool) -> bool {
+        let (sep_slot, _) = ui.allocate_exact_size(
+            vec2(ui.available_width(), PINNED_FOOTER_SEPARATOR_HEIGHT),
+            Sense::hover(),
+        );
+        let (_, _, enter_alpha) = item_motion(slide, index);
+        if enter_alpha > 0.01 && ui.is_rect_visible(sep_slot) {
+            let y = sep_slot.center().y;
+            let half_w = 17.0_f32.min(sep_slot.width() * 0.35);
+            ui.painter().line_segment(
+                [
+                    pos2(sep_slot.center().x - half_w, y),
+                    pos2(sep_slot.center().x + half_w, y),
+                ],
+                Stroke::new(1.0_f32, RIM_SOFT.gamma_multiply(enter_alpha)),
+            );
+        }
+
+        let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), APP_HEIGHT), Sense::hover());
+        let row = Rect::from_center_size(slot.center(), vec2(50.0_f32.min(slot.width()), 45.0));
+        let response = ui.interact(
+            row,
+            Id::new(FIXED_APP_ID),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "XL 常驻应用")
+        });
+        let hovered = enabled && self.dragging.is_none() && response.hovered();
+        let texture = self
+            .fixed_app_icon
+            .get_or_insert_with(|| load_logo(ui.ctx()))
+            .clone();
+        let animating = ui.is_rect_visible(row)
+            && paint_dock_tile(
+                ui,
+                Id::new("dock-fixed-app-hover"),
+                index,
+                slide,
+                row,
+                hovered,
+                false,
+                Some(&texture),
+                Icon::Terminal,
+            );
+        // Non-removable placeholder slot: clicking intentionally performs no action yet.
+        let _ = response
+            .on_hover_text("XL 应用（常驻 · 暂未绑定功能）")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        animating
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn paint_slot(
         &mut self,
@@ -983,53 +1050,21 @@ impl Dock {
         highlighted: bool,
         fallback: Icon,
     ) -> bool {
-        let hover_t = ui
-            .ctx()
-            .animate_bool_responsive(Id::new(("dock-hover", key)), hovered);
-        let (_, _, enter_alpha) = item_motion(slide, index);
-        if enter_alpha <= 0.01 {
-            return hover_t > 0.0 && hover_t < 1.0;
-        }
-        let (enter_x, enter_scale, _) = item_motion(slide, index);
-        let painter = ui.painter();
-        let card_rect = rect.translate(vec2(enter_x + 2.5 * hover_t, 0.0));
-        let card_alpha = if highlighted { 1.0 } else { hover_t };
-        if card_alpha > 0.01 {
-            let stroke_color = if highlighted {
-                MINT.gamma_multiply(enter_alpha)
-            } else {
-                RIM_SOFT.gamma_multiply(hover_t * enter_alpha)
-            };
-            painter.rect(
-                card_rect,
-                14,
-                ISLAND_HOVER.gamma_multiply(card_alpha * enter_alpha),
-                Stroke::new(1.0_f32, stroke_color),
-                StrokeKind::Inside,
-            );
-        }
-        if hover_t > 0.01 {
-            let bar_h = 16.0 * hover_t * enter_scale;
-            let bar = Rect::from_center_size(
-                pos2(card_rect.left() + 2.0, card_rect.center().y),
-                vec2(2.5, bar_h),
-            );
-            painter.rect_filled(
-                bar,
-                2,
-                MINT.lerp_to_gamma(CYAN, 0.4)
-                    .gamma_multiply(hover_t * enter_alpha),
-            );
-        }
-
-        let icon_center = rect.center() + vec2(enter_x + HOVER_SHIFT_X * hover_t, 0.0);
-        let icon_size = (ICON_SIZE + (HOVER_SIZE - ICON_SIZE) * hover_t) * enter_scale;
         let texture = self
             .icons
             .get(&key)
             .and_then(|cached| cached.texture.as_ref());
-        paint_app_icon(ui, texture, icon_center, icon_size, enter_alpha, fallback);
-        hover_t > 0.0 && hover_t < 1.0
+        paint_dock_tile(
+            ui,
+            Id::new(("dock-hover", key)),
+            index,
+            slide,
+            rect,
+            hovered,
+            highlighted,
+            texture,
+            fallback,
+        )
     }
 
     fn remove(&mut self, catalog: &mut Catalog, id: AppId) {
@@ -1575,6 +1610,61 @@ fn paint_separator_insert_indicator(painter: &egui::Painter, center: Pos2) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+fn paint_dock_tile(
+    ui: &Ui,
+    hover_id: Id,
+    index: usize,
+    slide: f32,
+    rect: Rect,
+    hovered: bool,
+    highlighted: bool,
+    texture: Option<&TextureHandle>,
+    fallback: Icon,
+) -> bool {
+    let hover_t = ui.ctx().animate_bool_responsive(hover_id, hovered);
+    let (_, _, enter_alpha) = item_motion(slide, index);
+    if enter_alpha <= 0.01 {
+        return hover_t > 0.0 && hover_t < 1.0;
+    }
+    let (enter_x, enter_scale, _) = item_motion(slide, index);
+    let painter = ui.painter();
+    let card_rect = rect.translate(vec2(enter_x + 2.5 * hover_t, 0.0));
+    let card_alpha = if highlighted { 1.0 } else { hover_t };
+    if card_alpha > 0.01 {
+        let stroke_color = if highlighted {
+            MINT.gamma_multiply(enter_alpha)
+        } else {
+            RIM_SOFT.gamma_multiply(hover_t * enter_alpha)
+        };
+        painter.rect(
+            card_rect,
+            14,
+            ISLAND_HOVER.gamma_multiply(card_alpha * enter_alpha),
+            Stroke::new(1.0_f32, stroke_color),
+            StrokeKind::Inside,
+        );
+    }
+    if hover_t > 0.01 {
+        let bar_h = 16.0 * hover_t * enter_scale;
+        let bar = Rect::from_center_size(
+            pos2(card_rect.left() + 2.0, card_rect.center().y),
+            vec2(2.5, bar_h),
+        );
+        painter.rect_filled(
+            bar,
+            2,
+            MINT.lerp_to_gamma(CYAN, 0.4)
+                .gamma_multiply(hover_t * enter_alpha),
+        );
+    }
+
+    let icon_center = rect.center() + vec2(enter_x + HOVER_SHIFT_X * hover_t, 0.0);
+    let icon_size = (ICON_SIZE + (HOVER_SIZE - ICON_SIZE) * hover_t) * enter_scale;
+    paint_app_icon(ui, texture, icon_center, icon_size, enter_alpha, fallback);
+    hover_t > 0.0 && hover_t < 1.0
+}
+
 fn paint_app_icon(
     ui: &Ui,
     texture: Option<&TextureHandle>,
@@ -2024,5 +2114,93 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![0.0, 0.0, 0.0, 0.0]
         );
+    }
+
+    #[test]
+    fn fixed_app_is_non_removable_and_click_is_noop() {
+        let mut dock = Dock::default();
+        let database = std::env::temp_dir()
+            .join(format!("xl-tools-fixed-dock-app-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&database);
+        let mut catalog = Catalog::for_test(database.clone());
+        let ctx = egui::Context::default();
+
+        let run = |dock: &mut Dock, catalog: &mut Catalog, events| {
+            let mut action = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(76.0, 424.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    action =
+                        dock.draw(ctx, catalog, 1.0, true, true, platform::AppDrops::default());
+                },
+            );
+            action
+        };
+
+        let base_height = dock.height(&catalog);
+        assert!(base_height > LIST_PADDING * 2.0 + APP_HEIGHT * 2.0 + SEPARATOR_HEIGHT);
+
+        run(&mut dock, &mut catalog, vec![]);
+        let fixed_rect = ctx
+            .read_response(Id::new(FIXED_APP_ID))
+            .expect("fixed dock app should be rendered")
+            .rect;
+        let fixed_pos = fixed_rect.center();
+
+        // Primary click emits no action and opens no panel.
+        run(
+            &mut dock,
+            &mut catalog,
+            vec![
+                Event::PointerMoved(fixed_pos),
+                Event::PointerButton {
+                    pos: fixed_pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let click_action = run(
+            &mut dock,
+            &mut catalog,
+            vec![Event::PointerButton {
+                pos: fixed_pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(click_action.is_none());
+        assert!(!dock.has_panel());
+
+        // Secondary click must not open a remove/manage menu.
+        run(
+            &mut dock,
+            &mut catalog,
+            vec![Event::PointerButton {
+                pos: fixed_pos,
+                button: PointerButton::Secondary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        run(
+            &mut dock,
+            &mut catalog,
+            vec![Event::PointerButton {
+                pos: fixed_pos,
+                button: PointerButton::Secondary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(!dock.has_panel());
+        assert!(dock.fixed_app_icon.is_some());
+        std::fs::remove_file(database).unwrap();
     }
 }
