@@ -245,7 +245,7 @@ impl PinView {
     }
 }
 
-fn save_path(window: HWND) -> io::Result<Option<PathBuf>> {
+pub(super) fn save_path(window: HWND) -> io::Result<Option<PathBuf>> {
     let mut path = vec![0u16; 32768];
     for (dest, value) in path.iter_mut().zip("截图.png".encode_utf16()) {
         *dest = value;

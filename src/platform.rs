@@ -42,7 +42,7 @@ mod windows_entries;
 use app_drop::AppDropTarget;
 pub use app_drop::AppDrops;
 pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget, matching_apps};
-pub(super) use capture::{Capture, PinnedCapture, copy_image};
+pub(super) use capture::{Capture, PinnedCapture, SelectionAction, copy_image};
 pub(super) use layered_window::LayeredWindow;
 pub(super) use ocr::Ocr;
 pub use shell::{
@@ -221,6 +221,10 @@ impl Hotkey {
         selection: &capture::Selection,
     ) -> io::Result<PinnedCapture> {
         PinnedCapture::open(self.window, ctx, selection)
+    }
+
+    pub(super) fn save_capture(&self, image: &image::RgbaImage) -> io::Result<()> {
+        capture::save_image(self.window, image)
     }
 
     pub(super) fn keep_windows_above_pins(

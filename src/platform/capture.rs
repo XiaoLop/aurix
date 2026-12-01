@@ -1,6 +1,10 @@
-use std::{cell::Cell, io, ptr, sync::OnceLock};
+use std::{
+    cell::{Cell, RefCell},
+    io, ptr,
+    sync::OnceLock,
+};
 
-use image::RgbaImage;
+use image::{ImageFormat, RgbaImage};
 use windows_sys::{
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -9,22 +13,26 @@ use windows_sys::{
             Gdi::{
                 BLACK_BRUSH, BeginPaint, BitBlt, CAPTUREBLT, EndPaint, FillRect, FrameRect,
                 GdiFlush, GetDC, GetStockObject, InvalidateRect, PAINTSTRUCT, ReleaseDC, SRCCOPY,
-                UpdateWindow, WHITE_BRUSH,
+                SetViewportOrgEx, UpdateWindow, WHITE_BRUSH,
             },
         },
         UI::{
             Input::KeyboardAndMouse::{
-                GetCapture, GetKeyState, ReleaseCapture, SetCapture, VK_ESCAPE, VK_SHIFT,
+                GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_C, VK_CONTROL,
+                VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_Z,
             },
+            Shell::{DefSubclassProc, SetWindowSubclass},
             WindowsAndMessaging::{
-                CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HINSTANCE,
-                GWLP_USERDATA, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, IDC_CROSS,
-                LoadCursorW, RegisterClassW, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG,
-                SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOW,
-                SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
-                WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE, WM_ERASEBKGND,
-                WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT,
-                WM_RBUTTONDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL,
+                GWLP_HINSTANCE, GWLP_USERDATA, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW,
+                GetWindowTextLengthW, GetWindowTextW, IDC_CROSS, LoadCursorW, RegisterClassW,
+                SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+                SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOW, SendMessageW, SetForegroundWindow,
+                SetWindowLongPtrW, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CANCELMODE,
+                WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN,
+                WNDCLASSW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -36,7 +44,11 @@ use crate::ui::CaptureMode;
 use super::{layered_window::Bitmap, wake_launcher};
 
 mod pin;
+mod tools;
 pub(crate) use pin::PinnedCapture;
+use tools::{Button, Edges, Mark, Tool, Toolbar, contains, monitor_rect, place};
+
+const TEXT_FINISHED: u32 = WM_APP + 1;
 
 pub(crate) fn copy_image(image: &RgbaImage) -> io::Result<()> {
     arboard::Clipboard::new()
@@ -52,8 +64,23 @@ pub(crate) fn copy_image(image: &RgbaImage) -> io::Result<()> {
 
 pub(crate) struct Selection {
     pub image: RgbaImage,
-    pub mode: CaptureMode,
+    pub action: SelectionAction,
     position: POINT,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelectionAction {
+    Mode(CaptureMode),
+    Save,
+}
+
+pub(crate) fn save_image(window: HWND, image: &RgbaImage) -> io::Result<()> {
+    if let Some(path) = pin::save_path(window)? {
+        image
+            .save_with_format(path, ImageFormat::Png)
+            .map_err(io::Error::other)?;
+    }
+    Ok(())
 }
 
 pub(crate) struct Capture {
@@ -134,6 +161,12 @@ impl Capture {
                 }
             },
             rect: Cell::new(None),
+            selected: Cell::new(false),
+            tool: Cell::new(Tool::Edges),
+            marks: RefCell::new(Vec::new()),
+            draft: RefCell::new(None),
+            resizing: Cell::new(None),
+            text: Cell::new(None),
             outcome: Cell::new(None),
         });
         let window = unsafe {
@@ -141,7 +174,7 @@ impl Capture {
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 w!("AurixCaptureOverlay"),
                 w!("AURIX 截图"),
-                WS_POPUP,
+                WS_POPUP | WS_CLIPCHILDREN,
                 origin.x,
                 origin.y,
                 width,
@@ -163,16 +196,20 @@ impl Capture {
         Ok(Self { window, overlay })
     }
 
-    pub(crate) fn result(&self) -> Option<Option<Selection>> {
+    pub(crate) fn result(&self) -> Option<io::Result<Option<Selection>>> {
         self.overlay.outcome.get().map(|completion| {
-            completion.map(|(rect, mode)| Selection {
-                image: self.overlay.crop(rect),
-                mode,
-                position: POINT {
-                    x: self.overlay.origin.x + rect.left,
-                    y: self.overlay.origin.y + rect.top,
-                },
-            })
+            completion
+                .map(|(rect, action)| {
+                    Ok(Selection {
+                        image: self.overlay.crop(rect)?,
+                        action,
+                        position: POINT {
+                            x: self.overlay.origin.x + rect.left,
+                            y: self.overlay.origin.y + rect.top,
+                        },
+                    })
+                })
+                .transpose()
         })
     }
 }
@@ -196,8 +233,14 @@ struct Overlay {
     drag: Cell<Option<SelectionDrag>>,
     drag_threshold: POINT,
     rect: Cell<Option<RECT>>,
+    selected: Cell<bool>,
+    tool: Cell<Tool>,
+    marks: RefCell<Vec<Mark>>,
+    draft: RefCell<Option<Mark>>,
+    resizing: Cell<Option<(Edges, RECT, POINT)>>,
+    text: Cell<Option<(HWND, POINT)>>,
     // Outer None means running. Inner None means the user cancelled.
-    outcome: Cell<Option<Option<(RECT, CaptureMode)>>>,
+    outcome: Cell<Option<Option<(RECT, SelectionAction)>>>,
 }
 
 impl Overlay {
@@ -228,24 +271,76 @@ impl Overlay {
 
     fn move_cursor(&self, window: HWND, cursor: POINT) {
         let previous_cursor = self.cursor.replace(Some(cursor));
-        for point in previous_cursor.into_iter().chain([cursor]) {
-            for band in crosshair_bands(point, self.width, self.height, 1) {
-                unsafe { InvalidateRect(window, &band, 0) };
+        let previous_rect = self.rect.get();
+        let editing = self.selected.get();
+        let [old_dimensions, old_magnifier] = self.indicators(previous_rect, previous_cursor);
+        let old_toolbar = if self.resizing.get().is_some() {
+            previous_rect
+                .and_then(|rect| self.toolbar(rect))
+                .map(|toolbar| toolbar.bounds)
+        } else {
+            None
+        };
+        if let Some((edges, original, start)) = self.resizing.get() {
+            self.rect.set(Some(edges.adjust(
+                original,
+                start,
+                cursor,
+                self.width,
+                self.height,
+            )));
+        } else if let Some(draft) = self.draft.borrow_mut().as_mut() {
+            if let Some(rect) = previous_rect {
+                draft.extend(within_selection(cursor, rect));
+            }
+        } else if !editing {
+            self.rect.set(self.selection_at(cursor));
+        }
+        if !editing {
+            for point in previous_cursor.into_iter().chain([cursor]) {
+                for band in crosshair_bands(point, self.width, self.height, 1) {
+                    unsafe { InvalidateRect(window, &band, 0) };
+                }
             }
         }
-        let rect = self.selection_at(cursor);
-        let previous_rect = self.rect.replace(rect);
-        for rect in previous_rect.iter().chain(rect.iter()) {
-            unsafe { InvalidateRect(window, rect, 0) };
+        let rect = self.rect.get();
+        if !editing || self.resizing.get().is_some() || self.draft.borrow().is_some() {
+            for rect in previous_rect.iter().chain(rect.iter()) {
+                unsafe { InvalidateRect(window, rect, 0) };
+            }
+        }
+        let [dimensions, magnifier] = self.indicators(rect, Some(cursor));
+        let toolbar = rect.and_then(|rect| self.toolbar(rect));
+        let toolbar_dirty = toolbar.as_ref().and_then(|toolbar| {
+            (self.resizing.get().is_some()
+                || previous_cursor.is_some_and(|point| contains(toolbar.bounds, point))
+                || contains(toolbar.bounds, cursor))
+            .then_some(toolbar.bounds)
+        });
+        for region in [
+            old_dimensions,
+            old_magnifier,
+            dimensions,
+            magnifier,
+            old_toolbar,
+            toolbar_dirty,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            unsafe { InvalidateRect(window, &region, 0) };
         }
     }
 
-    fn finish(&self, window: HWND, result: Option<(RECT, CaptureMode)>) {
+    fn finish(&self, window: HWND, result: Option<(RECT, SelectionAction)>) {
         if self.outcome.get().is_some() {
             return;
         }
         self.outcome.set(Some(result));
         self.drag.set(None);
+        self.resizing.set(None);
+        self.draft.replace(None);
+        self.finish_text(window, false);
         unsafe {
             if GetCapture() == window {
                 ReleaseCapture();
@@ -253,6 +348,212 @@ impl Overlay {
             ShowWindow(window, SW_HIDE);
         }
         wake_launcher(self.launcher, &self.ctx);
+    }
+
+    fn screen(&self, point: POINT) -> RECT {
+        monitor_rect(
+            self.origin,
+            point,
+            RECT {
+                left: 0,
+                top: 0,
+                right: self.width,
+                bottom: self.height,
+            },
+        )
+    }
+
+    fn toolbar(&self, rect: RECT) -> Option<Toolbar> {
+        self.selected.get().then(|| {
+            Toolbar::new(
+                rect,
+                self.screen(POINT {
+                    x: rect.right - 1,
+                    y: rect.bottom - 1,
+                }),
+            )
+        })
+    }
+
+    fn indicators(&self, selection: Option<RECT>, cursor: Option<POINT>) -> [Option<RECT>; 2] {
+        let dimensions = selection.map(|rect| {
+            let screen = self.screen(POINT {
+                x: rect.left,
+                y: rect.top,
+            });
+            let top = if rect.top - 26 < screen.top {
+                rect.top + 4
+            } else {
+                rect.top - 26
+            };
+            place(rect.left, top, 240, 22, screen)
+        });
+        let magnifier = cursor
+            .filter(|_| !self.selected.get() || self.tool.get() == Tool::Color)
+            .filter(|&cursor| {
+                selection
+                    .and_then(|rect| self.toolbar(rect))
+                    .is_none_or(|toolbar| !contains(toolbar.bounds, cursor))
+            })
+            .map(|cursor| {
+                let screen = self.screen(cursor);
+                let x = if cursor.x + 224 > screen.right {
+                    cursor.x - 224
+                } else {
+                    cursor.x + 14
+                };
+                let y = if cursor.y + 154 > screen.bottom {
+                    cursor.y - 154
+                } else {
+                    cursor.y + 14
+                };
+                place(x, y, 210, 140, screen)
+            });
+        [dimensions, magnifier]
+    }
+
+    fn sample(&self, cursor: POINT) -> [u8; 3] {
+        sample_bitmap(
+            self.desktop.pixels(),
+            self.width as usize,
+            self.height as usize,
+            cursor,
+        )
+    }
+
+    fn copy_color(&self, rgb_format: bool) -> io::Result<()> {
+        if let Some(point) = self.cursor.get() {
+            arboard::Clipboard::new()
+                .and_then(|mut clipboard| {
+                    clipboard.set_text(tools::color_text(self.sample(point), rgb_format))
+                })
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    fn begin(&self, window: HWND, cursor: POINT) {
+        self.finish_text(window, true);
+        if self.selected.get()
+            && let Some(rect) = self.rect.get()
+        {
+            if let Some(toolbar) = self.toolbar(rect)
+                && contains(toolbar.bounds, cursor)
+            {
+                match toolbar.hit(cursor) {
+                    Some(Button::Tool(tool)) => self.tool.set(tool),
+                    Some(Button::Action(action)) => self.finish(window, Some((rect, action))),
+                    None => {}
+                }
+            } else if let Some(edges) = Edges::hit(rect, cursor)
+                .filter(|_| self.tool.get() == Tool::Edges || !contains(rect, cursor))
+            {
+                self.resizing.set(Some((edges, rect, cursor)));
+                unsafe { SetCapture(window) };
+            } else if contains(rect, cursor) {
+                if self.tool.get() == Tool::Text {
+                    self.start_text(window, cursor, rect);
+                } else if let Some(draft) = Mark::start(self.tool.get(), cursor) {
+                    self.draft.replace(Some(draft));
+                    unsafe { SetCapture(window) };
+                }
+            }
+        } else {
+            self.drag.set(Some(SelectionDrag {
+                start: cursor,
+                dragged: false,
+            }));
+            self.move_cursor(window, cursor);
+            unsafe { SetCapture(window) };
+        }
+        unsafe { InvalidateRect(window, ptr::null(), 0) };
+    }
+
+    fn release(&self, window: HWND, cursor: POINT) {
+        self.move_cursor(window, cursor);
+        if self.drag.take().is_some() {
+            let Some(rect) = self.rect.get() else {
+                self.finish(window, None);
+                return;
+            };
+            if self.mode == CaptureMode::Copy && unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0 {
+                self.finish(
+                    window,
+                    Some((rect, SelectionAction::Mode(CaptureMode::Pin))),
+                );
+                return;
+            }
+            self.selected.set(true);
+        }
+        self.resizing.set(None);
+        if let Some(mark) = self.draft.take().filter(Mark::is_visible) {
+            self.marks.borrow_mut().push(mark);
+        }
+        unsafe {
+            if GetCapture() == window {
+                ReleaseCapture();
+            }
+            InvalidateRect(window, ptr::null(), 0);
+        }
+    }
+
+    fn start_text(&self, window: HWND, cursor: POINT, selection: RECT) {
+        let field = place(
+            cursor.x,
+            cursor.y,
+            210.min(selection.right - selection.left),
+            24.min(selection.bottom - selection.top),
+            selection,
+        );
+        let edit = unsafe {
+            CreateWindowExW(
+                0,
+                w!("EDIT"),
+                ptr::null(),
+                WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL as u32,
+                field.left,
+                field.top,
+                field.right - field.left,
+                field.bottom - field.top,
+                window,
+                ptr::null_mut(),
+                GetWindowLongPtrW(window, GWLP_HINSTANCE) as HINSTANCE,
+                ptr::null(),
+            )
+        };
+        if !edit.is_null() {
+            if unsafe { SetWindowSubclass(edit, Some(text_proc), 1, window as usize) } != 0 {
+                self.text.set(Some((
+                    edit,
+                    POINT {
+                        x: field.left + 2,
+                        y: field.top + 2,
+                    },
+                )));
+                unsafe { SetFocus(edit) };
+            } else {
+                unsafe { DestroyWindow(edit) };
+            }
+        }
+    }
+
+    fn finish_text(&self, window: HWND, commit: bool) {
+        let Some((edit, point)) = self.text.take() else {
+            return;
+        };
+        if commit {
+            let length = unsafe { GetWindowTextLengthW(edit) };
+            let mut text = vec![0; length as usize + 1];
+            let written = unsafe { GetWindowTextW(edit, text.as_mut_ptr(), length + 1) };
+            text.truncate(written as usize);
+            if !text.is_empty() {
+                self.marks.borrow_mut().push(Mark::Text(point, text));
+            }
+        }
+        unsafe {
+            DestroyWindow(edit);
+            InvalidateRect(window, ptr::null(), 0);
+        }
     }
 
     fn paint(&self, window: HWND) {
@@ -286,9 +587,21 @@ impl Overlay {
                         rect.top,
                         SRCCOPY,
                     );
+                    tools::draw_marks(
+                        dc,
+                        rect,
+                        self.marks.borrow().iter().chain(self.draft.borrow().iter()),
+                        |point| self.sample(point),
+                    );
                     FrameRect(dc, &rect, GetStockObject(WHITE_BRUSH));
+                    if let Some(toolbar) = self.toolbar(rect) {
+                        toolbar.draw(dc, self.cursor.get(), self.tool.get(), self.mode);
+                    }
                 }
-                if let Some(cursor) = self.cursor.get() {
+                let cursor = self.cursor.get();
+                if !self.selected.get()
+                    && let Some(cursor) = cursor
+                {
                     for (radius, stock) in [(1, BLACK_BRUSH), (0, WHITE_BRUSH)] {
                         let brush = GetStockObject(stock);
                         for band in crosshair_bands(cursor, self.width, self.height, radius) {
@@ -296,21 +609,109 @@ impl Overlay {
                         }
                     }
                 }
+                let [dimensions, magnifier] = self.indicators(self.rect.get(), cursor);
+                if let (Some(bounds), Some(rect)) = (dimensions, self.rect.get()) {
+                    tools::draw_dimensions(dc, bounds, rect, self.origin);
+                }
+                if let (Some(bounds), Some(cursor)) = (magnifier, cursor) {
+                    tools::draw_magnifier(dc, bounds, cursor, |point| self.sample(point));
+                }
             }
             EndPaint(window, &paint);
         }
     }
 
-    fn crop(&self, rect: RECT) -> RgbaImage {
+    fn crop(&self, rect: RECT) -> io::Result<RgbaImage> {
+        let marks = self.marks.borrow();
+        if !marks.is_empty() {
+            return composite(&self.desktop, rect, &marks, |point| self.sample(point));
+        }
         // Synchronize queued GDI operations before reading the DIB directly.
         unsafe { GdiFlush() };
-        crop_bitmap(
+        Ok(crop_bitmap(
             self.desktop.pixels(),
             self.width as usize,
             self.height as usize,
             rect,
-        )
+        ))
     }
+}
+
+fn composite(
+    desktop: &Bitmap,
+    rect: RECT,
+    marks: &[Mark],
+    sample: impl Fn(POINT) -> [u8; 3],
+) -> io::Result<RgbaImage> {
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    let output = Bitmap::new(width as u32, height as u32)?;
+    unsafe {
+        if BitBlt(
+            output.dc(),
+            0,
+            0,
+            width,
+            height,
+            desktop.dc(),
+            rect.left,
+            rect.top,
+            SRCCOPY,
+        ) == 0
+            || SetViewportOrgEx(output.dc(), -rect.left, -rect.top, ptr::null_mut()) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    tools::draw_marks(output.dc(), rect, marks.iter(), sample);
+    unsafe { GdiFlush() };
+    Ok(crop_bitmap(
+        output.pixels(),
+        width as usize,
+        height as usize,
+        RECT {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        },
+    ))
+}
+
+fn within_selection(cursor: POINT, rect: RECT) -> POINT {
+    POINT {
+        x: cursor.x.clamp(rect.left, rect.right - 1),
+        y: cursor.y.clamp(rect.top, rect.bottom - 1),
+    }
+}
+
+fn sample_bitmap(pixels: &[u8], width: usize, height: usize, cursor: POINT) -> [u8; 3] {
+    let x = cursor.x.clamp(0, width as i32 - 1) as usize;
+    let y = cursor.y.clamp(0, height as i32 - 1) as usize;
+    let offset = ((height - 1 - y) * width + x) * 4;
+    [pixels[offset + 2], pixels[offset + 1], pixels[offset]]
+}
+
+unsafe extern "system" fn text_proc(
+    edit: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    owner: usize,
+) -> LRESULT {
+    if msg == WM_CHAR && (wparam == usize::from(VK_RETURN) || wparam == usize::from(VK_ESCAPE)) {
+        unsafe {
+            SendMessageW(
+                owner as HWND,
+                TEXT_FINISHED,
+                usize::from(wparam == usize::from(VK_RETURN)),
+                0,
+            )
+        };
+        return 0;
+    }
+    unsafe { DefSubclassProc(edit, msg, wparam, lparam) }
 }
 
 #[derive(Clone, Copy)]
@@ -408,35 +809,49 @@ unsafe extern "system" fn overlay_proc(
         WM_ERASEBKGND => return 1,
         WM_PAINT => overlay.paint(window),
         WM_LBUTTONDOWN if overlay.outcome.get().is_none() => {
-            let cursor = overlay.client_point(lparam);
-            overlay.drag.set(Some(SelectionDrag {
-                start: cursor,
-                dragged: false,
-            }));
-            overlay.move_cursor(window, cursor);
-            unsafe { SetCapture(window) };
+            overlay.begin(window, overlay.client_point(lparam));
         }
         WM_MOUSEMOVE if overlay.outcome.get().is_none() => {
             overlay.move_cursor(window, overlay.client_point(lparam));
         }
-        WM_LBUTTONUP if overlay.drag.get().is_some() => {
-            let selection = overlay
-                .selection_at(overlay.client_point(lparam))
-                .map(|rect| {
-                    let mode = if overlay.mode == CaptureMode::Copy
-                        && unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0
-                    {
-                        CaptureMode::Pin
-                    } else {
-                        overlay.mode
-                    };
-                    (rect, mode)
-                });
-            overlay.finish(window, selection);
+        WM_LBUTTONUP if overlay.outcome.get().is_none() => {
+            overlay.release(window, overlay.client_point(lparam));
+        }
+        TEXT_FINISHED => {
+            overlay.finish_text(window, wparam != 0);
+            unsafe { SetFocus(window) };
         }
         WM_KEYDOWN if wparam == usize::from(VK_ESCAPE) => overlay.finish(window, None),
+        WM_KEYDOWN if wparam == usize::from(VK_RETURN) && overlay.selected.get() => {
+            overlay.finish_text(window, true);
+            overlay.finish(
+                window,
+                overlay
+                    .rect
+                    .get()
+                    .map(|rect| (rect, SelectionAction::Mode(overlay.mode))),
+            );
+        }
+        WM_KEYDOWN if wparam == usize::from(VK_C) => {
+            if let Err(error) = overlay.copy_color(unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0)
+            {
+                eprintln!("无法复制颜色：{error}");
+            }
+        }
+        WM_KEYDOWN
+            if wparam == usize::from(VK_Z) && unsafe { GetKeyState(i32::from(VK_CONTROL)) } < 0 =>
+        {
+            overlay.marks.borrow_mut().pop();
+            unsafe { InvalidateRect(window, ptr::null(), 0) };
+        }
         WM_ACTIVATE if (wparam & 0xffff) as u32 == WA_INACTIVE => overlay.finish(window, None),
-        WM_CAPTURECHANGED if overlay.drag.get().is_some() => overlay.finish(window, None),
+        WM_CAPTURECHANGED
+            if overlay.drag.get().is_some()
+                || overlay.resizing.get().is_some()
+                || overlay.draft.borrow().is_some() =>
+        {
+            overlay.finish(window, None)
+        }
         WM_CLOSE | WM_RBUTTONDOWN | WM_CANCELMODE | WM_DISPLAYCHANGE => {
             overlay.finish(window, None)
         }
@@ -523,5 +938,58 @@ mod tests {
                 53, 52, 51, 255, 63, 62, 61, 255, 23, 22, 21, 255, 33, 32, 31, 255
             ]
         );
+    }
+
+    #[test]
+    fn annotated_pixels_are_composed_for_every_output_action() {
+        let background = Bitmap::new(240, 100).unwrap();
+        let p = |x, y| POINT { x, y };
+        let selected = RECT {
+            left: 10,
+            top: 10,
+            right: 230,
+            bottom: 90,
+        };
+        let marks = [
+            Mark::Rectangle(p(15, 22), p(39, 49)),
+            Mark::Arrow(p(54, 32), p(79, 42)),
+            Mark::Pen(vec![p(92, 30), p(112, 45)]),
+            Mark::Mosaic(p(124, 20), p(147, 49)),
+            Mark::Text(p(162, 24), "Aurix".encode_utf16().collect()),
+        ];
+        let annotated = composite(&background, selected, &marks, |_| [50, 80, 110]).unwrap();
+        assert_eq!(annotated.dimensions(), (220, 80));
+        for (left, right) in [(5, 30), (44, 70), (82, 103), (114, 138), (152, 200)] {
+            assert!(annotated.enumerate_pixels().any(|(x, _, pixel)| {
+                (left..right).contains(&x) && pixel.0[..3].iter().any(|&channel| channel != 0)
+            }));
+        }
+        assert_eq!(annotated.get_pixel(116, 13).0, [50, 80, 110, 255]);
+        assert_eq!(annotated.get_pixel(0, 0).0, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn resizing_is_clamped_and_color_uses_the_original_bgra_pixel() {
+        let selected = RECT {
+            left: 10,
+            top: 20,
+            right: 90,
+            bottom: 70,
+        };
+        let start = POINT { x: 89, y: 70 };
+        let adjusted = Edges::hit(selected, start).unwrap().adjust(
+            selected,
+            start,
+            POINT { x: 130, y: 0 },
+            100,
+            80,
+        );
+        assert_eq!(
+            (adjusted.left, adjusted.top, adjusted.right, adjusted.bottom),
+            (10, 20, 100, 21)
+        );
+        let color = sample_bitmap(&[0, 0, 0, 0, 10, 20, 30, 0], 1, 2, POINT { x: 0, y: 0 });
+        assert_eq!(tools::color_text(color, false), "#1E140A");
+        assert_eq!(tools::color_text(color, true), "rgb(30, 20, 10)");
     }
 }

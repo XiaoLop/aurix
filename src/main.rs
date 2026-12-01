@@ -173,23 +173,34 @@ impl Launcher {
             return;
         };
         self.capture = None;
-        if let Some(selection) = result {
-            if matches!(selection.mode, ui::CaptureMode::Ocr | ui::CaptureMode::Translate) {
-                self.capture_result = Some(ui::CaptureResult::new(
-                    ctx,
-                    selection.image,
-                    &self.hotkey,
-                    selection.mode,
-                ));
+        let selection = match result {
+            Ok(Some(selection)) => selection,
+            Ok(None) => return,
+            Err(error) => {
+                platform::show_error(&format!("无法生成截图：{error}"));
                 return;
             }
-            if let Err(error) = platform::copy_image(&selection.image) {
-                platform::show_error(&format!("无法复制截图：{error}"));
+        };
+        use platform::SelectionAction::{Mode, Save};
+        use ui::CaptureMode::{Copy, Ocr, Pin, Translate};
+        match selection.action {
+            Mode(mode @ (Ocr | Translate)) => {
+                self.capture_result = Some(ui::CaptureResult::new(ctx, selection.image, &self.hotkey, mode));
             }
-            if selection.mode == ui::CaptureMode::Pin {
-                match self.hotkey.pin_capture(ctx, &selection) {
-                    Ok(pin) => self.pinned_captures.push(pin),
-                    Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
+            Save => {
+                if let Err(error) = self.hotkey.save_capture(&selection.image) {
+                    platform::show_error(&format!("无法保存截图：{error}"));
+                }
+            }
+            Mode(mode @ (Copy | Pin)) => {
+                if let Err(error) = platform::copy_image(&selection.image) {
+                    platform::show_error(&format!("无法复制截图：{error}"));
+                }
+                if mode == Pin {
+                    match self.hotkey.pin_capture(ctx, &selection) {
+                        Ok(pin) => self.pinned_captures.push(pin),
+                        Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
+                    }
                 }
             }
         }
