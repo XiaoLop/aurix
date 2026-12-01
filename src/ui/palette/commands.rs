@@ -177,6 +177,7 @@ impl Commands {
                     self.status = Some(Status::Running(message));
                     continue;
                 }
+                Ok(TaskEvent::View(_)) => continue,
                 Ok(TaskEvent::Result(text)) => Status::Result(text),
                 Ok(TaskEvent::Error(message)) => Status::Error(message),
                 Ok(TaskEvent::Cancelled) => Status::Notice("任务已取消。".into()),

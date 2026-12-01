@@ -9,9 +9,12 @@ fn execution(entry: PathBuf, command_id: &str, attachments: Vec<Attachment>) -> 
             environment: vec![entry.parent().unwrap().join(".env")],
             entry,
         },
-        command_id: command_id.into(),
-        query: "  中文要求  ".into(),
-        attachments,
+        invocation: Invocation {
+            command_id: command_id.into(),
+            query: "  中文要求  ".into(),
+            attachments,
+            action: None,
+        },
     }
 }
 
@@ -22,6 +25,7 @@ fn run(
 ) -> TaskEvent {
     execute(
         execution,
+        NEXT_REQUEST.fetch_add(1, Ordering::Relaxed),
         process,
         &|| false,
         Instant::now() + Duration::from_secs(10),
@@ -129,6 +133,7 @@ def run(command_id, attachments, query, progress):
     let mut process = None;
     let cancelled = execute(
         execution(entry.clone(), "slow", vec![]),
+        NEXT_REQUEST.fetch_add(1, Ordering::Relaxed),
         &mut process,
         &|| cancel.load(Ordering::Relaxed),
         Instant::now() + Duration::from_secs(10),
@@ -148,6 +153,7 @@ def run(command_id, attachments, query, progress):
 
     let timed_out = execute(
         execution(entry.clone(), "slow", vec![]),
+        NEXT_REQUEST.fetch_add(1, Ordering::Relaxed),
         &mut process,
         &|| false,
         Instant::now() + Duration::from_millis(500),
@@ -168,6 +174,7 @@ def run(command_id, attachments, query, progress):
     ] {
         let outcome = execute(
             execution(entry.clone(), command, vec![]),
+            NEXT_REQUEST.fetch_add(1, Ordering::Relaxed),
             &mut process,
             &|| false,
             Instant::now() + Duration::from_secs(10),
@@ -212,7 +219,7 @@ def run(command_id, attachments, query, progress):
     let pool = WorkerPool::default();
     let submit = |id: &str, query: &str, expected: &str| {
         let mut execution = execution(entry.clone(), "calculate", vec![]);
-        execution.query = query.into();
+        execution.invocation.query = query.into();
         let start = Instant::now();
         let task = pool
             .submit(
@@ -316,4 +323,79 @@ def run(command_id, attachments, query, progress):
         TaskEvent::Cancelled
     ));
     assert_eq!(stable, result(&submit(&registry, "keep", "get")));
+}
+
+#[test]
+#[ignore = "requires the Python runtime described in README"]
+fn panel_demo_round_trips_views_and_actions_with_fresh_request_ids() {
+    use crate::plugins::panel::Control;
+
+    let fixture = TaskFiles::for_test();
+    let root = fixture.path().join("plugins");
+    let directory = root.join("demo");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&directory).unwrap();
+    fs::write(
+        directory.join("plugin.json"),
+        include_str!("../../../examples/panel-demo/plugin.json"),
+    )
+    .unwrap();
+    fs::write(
+        directory.join("main.py"),
+        include_str!("../../../examples/panel-demo/main.py"),
+    )
+    .unwrap();
+    let (registry, diagnostics) = crate::plugins::Registry::load(&root);
+    assert!(diagnostics.is_empty());
+    let query = "panel demo".to_owned();
+    let command = registry.matching(&query, &[]).remove(0).id;
+    let ctx = Context::default();
+    let initial = registry
+        .start(command.clone(), query.clone(), vec![], ctx.clone())
+        .unwrap();
+    let receive = |task: &Task| task.events.recv_timeout(Duration::from_secs(8)).unwrap();
+    let TaskEvent::View(view) = receive(&initial) else {
+        panic!("expected an initial view")
+    };
+    assert_eq!(view.controls.len(), 5);
+    assert_eq!(view.actions.len(), 2);
+    assert!(matches!(receive(&initial), TaskEvent::Result(result) if result.is_empty()));
+
+    let act = |action: &str| {
+        registry
+            .act(
+                command.clone(),
+                query.clone(),
+                vec![],
+                PanelAction {
+                    panel_id: initial.request_id().to_owned(),
+                    action_id: action.into(),
+                    fields: [
+                        ("note".into(), "合成输入".into()),
+                        ("mode".into(), "blue".into()),
+                    ]
+                    .into(),
+                },
+                ctx.clone(),
+            )
+            .unwrap()
+    };
+    let submitted = act("submit");
+    assert_ne!(initial.request_id(), submitted.request_id());
+    assert!(matches!(receive(&submitted), TaskEvent::Progress(text) if text.contains("表单")));
+    let TaskEvent::View(view) = receive(&submitted) else {
+        panic!("expected an updated view")
+    };
+    assert!(
+        matches!(&view.controls[0], Control::Text { spans, .. } if spans[1].text.contains(initial.request_id()))
+    );
+    assert!(matches!(&view.controls[1], Control::Input { value, .. } if value == "合成输入"));
+    assert!(matches!(&view.controls[2], Control::Select { value, .. } if value == "blue"));
+    assert!(matches!(receive(&submitted), TaskEvent::Result(result) if result.is_empty()));
+    assert!(matches!(receive(&act("bad-action")), TaskEvent::Error(text) if text.contains("无效")));
+    let reset = act("reset");
+    assert!(
+        matches!(receive(&reset), TaskEvent::View(view) if matches!(&view.controls[1], Control::Input { value, .. } if value == "示例内容"))
+    );
+    assert!(matches!(receive(&reset), TaskEvent::Result(result) if result.is_empty()));
 }

@@ -129,7 +129,7 @@ impl Translation {
         };
         let status = loop {
             match task.events.try_recv() {
-                Ok(TaskEvent::Progress(_)) => continue,
+                Ok(TaskEvent::Progress(_) | TaskEvent::View(_)) => continue,
                 Ok(TaskEvent::Result(text)) => break Status::Ready(text),
                 Ok(TaskEvent::Error(error)) => break Status::Error(error),
                 Ok(TaskEvent::Cancelled) | Err(TryRecvError::Disconnected) => {

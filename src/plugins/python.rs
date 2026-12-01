@@ -39,7 +39,10 @@ use windows_sys::Win32::{
     },
 };
 
-use super::Attachment;
+use super::{
+    Attachment, Plugin,
+    panel::{PanelAction, View},
+};
 
 const VERSION: u32 = 1;
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -49,6 +52,7 @@ static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 pub enum TaskEvent {
     Progress(String),
+    View(View),
     Result(String),
     Error(String),
     Cancelled,
@@ -56,10 +60,15 @@ pub enum TaskEvent {
 
 pub struct Task {
     cancel: Arc<AtomicBool>,
+    request_id: String,
     pub events: Receiver<TaskEvent>,
 }
 
 impl Task {
+    pub fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
@@ -79,6 +88,15 @@ struct Request {
     command_id: String,
     attachments: Vec<Input>,
     query: String,
+    #[serde(flatten)]
+    kind: RequestKind,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum RequestKind {
+    Invoke,
+    Action { action: PanelAction },
 }
 
 #[derive(Serialize)]
@@ -101,6 +119,7 @@ struct Response {
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Message {
     Progress { message: String },
+    View { view: View },
     Result { text: String },
     Error { message: String },
 }
@@ -124,11 +143,9 @@ impl Drop for WorkerQueue {
 impl WorkerPool {
     pub(super) fn start(
         &self,
-        plugin_id: String,
-        entry: PathBuf,
-        command_id: String,
-        query: String,
-        attachments: Vec<Attachment>,
+        plugin: &Plugin,
+        plugin_root: &Path,
+        invocation: Invocation,
         ctx: Context,
     ) -> Result<Task, String> {
         let working_dir =
@@ -145,7 +162,7 @@ impl WorkerPool {
                 interpreter.display()
             ));
         }
-        let bundled_environment = working_dir.join(".env");
+        let bundled_environment = plugin_root.parent().unwrap_or(&working_dir).join(".env");
         let mut environment = Vec::new();
         if let Some(path) = crate::platform::data_dir().map(|directory| directory.join(".env"))
             && path != bundled_environment
@@ -154,17 +171,15 @@ impl WorkerPool {
         }
         environment.push(bundled_environment);
         self.submit(
-            plugin_id,
+            plugin.manifest.id.clone(),
             Execution {
                 launch: Launch {
                     interpreter,
                     working_dir,
-                    entry,
+                    entry: plugin.entry.clone(),
                     environment,
                 },
-                command_id,
-                query,
-                attachments,
+                invocation,
             },
             ctx,
             TIMEOUT,
@@ -192,15 +207,21 @@ impl WorkerPool {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut pending = Pending {
             execution,
+            number: NEXT_REQUEST.fetch_add(1, Ordering::Relaxed),
             cancel: Arc::clone(&cancel),
             deadline: Instant::now() + timeout,
             sender,
             ctx,
         };
+        let task = Task {
+            cancel,
+            events,
+            request_id: pending.number.to_string(),
+        };
         let mut queues = self.queues.lock().unwrap();
         if let Some(queue) = queues.get(&plugin_id) {
             match queue.requests.send(pending) {
-                Ok(()) => return Ok(Task { cancel, events }),
+                Ok(()) => return Ok(task),
                 Err(error) => pending = error.0,
             }
         }
@@ -219,7 +240,7 @@ impl WorkerPool {
                 retired,
             },
         );
-        Ok(Task { cancel, events })
+        Ok(task)
     }
 }
 
@@ -244,13 +265,19 @@ struct Launch {
 
 struct Execution {
     launch: Launch,
-    command_id: String,
-    query: String,
-    attachments: Vec<Attachment>,
+    invocation: Invocation,
+}
+
+pub(super) struct Invocation {
+    pub command_id: String,
+    pub query: String,
+    pub attachments: Vec<Attachment>,
+    pub action: Option<PanelAction>,
 }
 
 struct Pending {
     execution: Execution,
+    number: u64,
     cancel: Arc<AtomicBool>,
     deadline: Instant,
     sender: Sender<TaskEvent>,
@@ -277,6 +304,7 @@ fn run_worker(requests: Receiver<Pending>, idle_timeout: Duration, retired: &Ato
         };
         let event = match execute(
             request.execution,
+            request.number,
             &mut process,
             &|| request.cancel.load(Ordering::Relaxed) || retired.load(Ordering::Relaxed),
             request.deadline,
@@ -291,15 +319,16 @@ fn run_worker(requests: Receiver<Pending>, idle_timeout: Duration, retired: &Ato
 
 fn execute(
     execution: Execution,
+    number: u64,
     process: &mut Option<WorkerProcess>,
     cancelled: &impl Fn() -> bool,
     deadline: Instant,
     notify: &impl Fn(TaskEvent),
 ) -> Result<TaskEvent, String> {
-    let number = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
     let mut files = None;
-    let mut inputs = Vec::with_capacity(execution.attachments.len());
-    for (index, attachment) in execution.attachments.into_iter().enumerate() {
+    let invocation = execution.invocation;
+    let mut inputs = Vec::with_capacity(invocation.attachments.len());
+    for (index, attachment) in invocation.attachments.into_iter().enumerate() {
         if let Some(event) = stop_requested(cancelled, deadline) {
             return Ok(event);
         }
@@ -326,9 +355,12 @@ fn execute(
     let request = Request {
         version: VERSION,
         request_id: request_id.clone(),
-        command_id: execution.command_id,
+        command_id: invocation.command_id,
         attachments: inputs,
-        query: execution.query,
+        query: invocation.query,
+        kind: invocation
+            .action
+            .map_or(RequestKind::Invoke, |action| RequestKind::Action { action }),
     };
 
     let mut line = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
@@ -516,6 +548,8 @@ fn supervise(
                 }
                 match response.message {
                     Message::Progress { message } => notify(TaskEvent::Progress(message)),
+                    Message::View { view } if view.valid() => notify(TaskEvent::View(view)),
+                    Message::View { .. } => return Err("Python 返回的面板视图无效。".into()),
                     Message::Result { text } => {
                         return Ok(Supervised::Complete(TaskEvent::Result(text)));
                     }

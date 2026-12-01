@@ -1,10 +1,12 @@
 import json
+import re
 from pathlib import Path
 
 
 VERSION = 1
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
+PANEL_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class PluginError(Exception):
@@ -27,6 +29,21 @@ def read_request(stdin):
             raise ValueError(f"{field} 必须是字符串")
     if not request["requestId"] or not request["commandId"]:
         raise ValueError("请求 ID 和命令 ID 不能为空")
+    kind = request.get("type", "invoke")
+    if kind == "action":
+        action = request.get("action")
+        if not isinstance(action, dict):
+            raise ValueError("action 必须是对象")
+        for name in ("panelId", "actionId"):
+            if not isinstance(action.get(name), str) or not PANEL_ID.fullmatch(action[name]):
+                raise ValueError(f"无效的 {name}")
+        fields = action.get("fields")
+        if not isinstance(fields, dict) or len(fields) > 64 or not all(
+            PANEL_ID.fullmatch(key) and isinstance(value, str) for key, value in fields.items()
+        ):
+            raise ValueError("无效的面板字段")
+    elif kind != "invoke":
+        raise ValueError("不支持的请求类型")
     attachments = request.get("attachments")
     if not isinstance(attachments, list):
         raise ValueError("attachments 必须是列表")
@@ -49,19 +66,30 @@ class Reporter:
         self.output = output
 
     def progress(self, message):
-        self._send("progress", "message", message)
+        self._send_text("progress", "message", message)
+
+    def view(self, view):
+        if not isinstance(view, dict):
+            raise PluginError("插件视图必须是对象。")
+        self._send("view", "view", view)
 
     def result(self, text):
-        self._send("result", "text", text)
+        self._send_text("result", "text", text)
 
     def error(self, message):
-        self._send("error", "message", message)
+        self._send_text("error", "message", message)
 
-    def _send(self, kind, field, value):
+    def _send_text(self, kind, field, value):
         if not isinstance(value, str):
             raise PluginError("插件消息必须是文本。")
+        self._send(kind, field, value)
+
+    def _send(self, kind, field, value):
         payload = {"requestId": self.request_id, "type": kind, field: value}
-        line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        try:
+            line = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+        except (TypeError, ValueError) as error:
+            raise PluginError("插件消息包含无法编码的内容。") from error
         if len(line) > MAX_RESPONSE_BYTES:
             raise PluginError("插件输出过大。请缩小输入后重试。")
         self.output.write(line)
