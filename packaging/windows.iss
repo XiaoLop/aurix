@@ -11,6 +11,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputBaseFilename=XL-Tools-{#AppVersion}-x64-Setup
+SetupIconFile=..\assets\setup-icon.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
