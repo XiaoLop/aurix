@@ -130,6 +130,8 @@ pub struct Palette {
     query: String,
     selected: usize,
     selected_key: Option<ResultKey>,
+    first_visible: usize,
+    wheel_remainder: f32,
     composing: bool,
     viewport_height: f32,
     commands: Commands,
@@ -224,6 +226,90 @@ impl Palette {
         }
         let visible_rows = result_count.min(VISIBLE_RESULTS) as f32;
         ROW_TOP_OFFSET + visible_rows * ROW_STEP - (ROW_STEP - ROW_HEIGHT) + 14.0 + FOOTER_HEIGHT
+    }
+
+    fn scroll_results(&mut self, ui: &mut egui::Ui, rows: Rect, count: usize, enabled: bool) {
+        let last_start = count.saturating_sub(VISIBLE_RESULTS);
+        if last_start == 0 {
+            self.first_visible = 0;
+            self.wheel_remainder = 0.0;
+            return;
+        }
+
+        let wheel = ui.input(|input| {
+            if !enabled
+                || !input
+                    .pointer
+                    .hover_pos()
+                    .is_some_and(|pos| rows.intersect(ui.clip_rect()).contains(pos))
+            {
+                return None;
+            }
+            Some(
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::MouseWheel {
+                            unit,
+                            delta,
+                            modifiers,
+                        } if *modifiers == Modifiers::NONE => Some(
+                            -delta.y
+                                * match unit {
+                                    egui::MouseWheelUnit::Point => 1.0 / ROW_STEP,
+                                    egui::MouseWheelUnit::Line => 1.0,
+                                    egui::MouseWheelUnit::Page => VISIBLE_RESULTS as f32,
+                                },
+                        ),
+                        _ => None,
+                    })
+                    .sum::<f32>(),
+            )
+        });
+        if let Some(delta) = wheel {
+            self.wheel_remainder += delta;
+            let steps = self.wheel_remainder.trunc() as isize;
+            self.wheel_remainder = self.wheel_remainder.fract();
+            self.selected = self.selected.saturating_add_signed(steps).min(count - 1);
+        } else {
+            self.wheel_remainder = 0.0;
+        }
+
+        let rail = Rect::from_min_max(pos2(rows.right() - 6.0, rows.top()), rows.right_bottom());
+        let thumb_height = (rail.height() * VISIBLE_RESULTS as f32 / count as f32).max(16.0);
+        let travel = rail.height() - thumb_height;
+        if enabled {
+            let response = ui.interact(
+                rail.expand2(vec2(4.0, 0.0)),
+                ui.id().with("result-scrollbar"),
+                Sense::click_and_drag(),
+            );
+            if (response.clicked() || response.dragged())
+                && let Some(pointer) = response.interact_pointer_pos()
+            {
+                let fraction =
+                    ((pointer.y - rail.top() - thumb_height * 0.5) / travel).clamp(0.0, 1.0);
+                self.first_visible = (fraction * last_start as f32).round() as usize;
+                self.selected = self
+                    .selected
+                    .clamp(self.first_visible, self.first_visible + VISIBLE_RESULTS - 1);
+            }
+        }
+        self.first_visible = self.first_visible.clamp(
+            self.selected.saturating_sub(VISIBLE_RESULTS - 1),
+            self.selected.min(last_start),
+        );
+        let thumb_top = rail.top() + travel * self.first_visible as f32 / last_start as f32;
+        ui.painter().rect_filled(rail, 3, RIM_SOFT);
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                pos2(rail.left(), thumb_top),
+                vec2(rail.width(), thumb_height),
+            ),
+            3,
+            DIM,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -633,6 +719,19 @@ impl Palette {
                                                     (self.selected + count + keys.1 % count
                                                         - keys.0 % count)
                                                         % count;
+                                                let rows = Rect::from_min_size(
+                                                    pos2(
+                                                        island.left() + 16.0,
+                                                        island.top() + ROW_TOP_OFFSET + attachment_height,
+                                                    ),
+                                                    vec2(
+                                                        (island.width() - 32.0).max(80.0),
+                                                        (count.min(VISIBLE_RESULTS) - 1) as f32 * ROW_STEP + ROW_HEIGHT,
+                                                    ),
+                                                );
+                                                self.scroll_results(
+                                                    rows_ui, rows, count, enabled && !inputs_changed,
+                                                );
                                                 if !inputs_changed {
                                                     self.selected_key =
                                                         Some(results[self.selected].key());
@@ -640,9 +739,12 @@ impl Palette {
                                                         action = results[self.selected].action(&self.query);
                                                     }
                                                 }
-                                                let first_visible = self
-                                                    .selected
-                                                    .saturating_sub(VISIBLE_RESULTS - 1);
+                                                let first_visible = self.first_visible;
+                                                let row_width = if count > VISIBLE_RESULTS {
+                                                    rows.width() - 14.0
+                                                } else {
+                                                    rows.width()
+                                                };
                                                 for (row_index, result) in results
                                                     .iter()
                                                     .skip(first_visible)
@@ -658,17 +760,8 @@ impl Palette {
                                                     let (name, description, row_icon, kind, tint) =
                                                         result.row();
                                                     let row = Rect::from_min_size(
-                                                        pos2(
-                                                            island.left() + 16.0,
-                                                            island.top()
-                                                                + ROW_TOP_OFFSET
-                                                                + attachment_height
-                                                                + row_index as f32 * ROW_STEP,
-                                                        ),
-                                                        vec2(
-                                                            (island.width() - 32.0).max(80.0),
-                                                            ROW_HEIGHT,
-                                                        ),
+                                                        rows.min + vec2(0.0, row_index as f32 * ROW_STEP),
+                                                        vec2(row_width, ROW_HEIGHT),
                                                     );
                                                     let selected = self.selected == index;
                                                     let response = rows_ui
@@ -768,6 +861,16 @@ impl Palette {
                                             11.5,
                                             MUTED,
                                         );
+                                        if results.len() > VISIBLE_RESULTS {
+                                            label(
+                                                &lp,
+                                                pos2(island.center().x, footer_y + 20.0),
+                                                Align2::CENTER_CENTER,
+                                                &format!("{} / {}", self.selected + 1, results.len()),
+                                                11.5,
+                                                MUTED,
+                                            );
+                                        }
                                         label(
                                             &lp,
                                             pos2(island.right() - 20.0, footer_y + 20.0),
@@ -829,6 +932,8 @@ impl Palette {
             }
             self.selected = 0;
             self.selected_key = None;
+            self.first_visible = 0;
+            self.wheel_remainder = 0.0;
             ctx.request_repaint();
         }
         action
@@ -1327,6 +1432,78 @@ mod tests {
             matches!(action, Some(Action::OpenIndexedApp(target, _)) if target == apps[1].target)
         );
         assert!(palette.query.is_empty());
+    }
+
+    #[test]
+    fn wheel_browses_all_twelve_results_and_keyboard_selects_a_visible_row() {
+        let ctx = Context::default();
+        let registry = Registry::default();
+        let mut palette = Palette {
+            query: "fixture".into(),
+            ..Default::default()
+        };
+        let apps: Vec<_> = (1..=12)
+            .map(|index| {
+                IndexedApp::new(
+                    format!("fixture {index:02}"),
+                    PathBuf::from(format!("fixture-{index}.lnk")),
+                )
+            })
+            .collect();
+        let draw = |palette: &mut Palette, apps: &[IndexedApp], events| {
+            let mut action = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 384.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    action = palette.draw(ctx, &registry, apps, 1.0, 1.0, 0.0, true, true, true);
+                },
+            );
+            let labels: Vec<_> = output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            (labels, action)
+        };
+        let (labels, _) = draw(&mut palette, &apps[..4], Vec::new());
+        assert!(labels.iter().any(|label| label == "fixture 04"));
+        assert!(!labels.iter().any(|label| label == "1 / 4"));
+
+        for index in 0..13 {
+            let events = if index == 0 {
+                vec![egui::Event::PointerMoved(pos2(120.0, 140.0))]
+            } else {
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: vec2(0.0, -1.0),
+                    modifiers: Modifiers::NONE,
+                }]
+            };
+            let (labels, _) = draw(&mut palette, &apps, events);
+            let expected = index.min(11);
+            assert_eq!(palette.selected, expected);
+            assert!(
+                (palette.first_visible..palette.first_visible + VISIBLE_RESULTS)
+                    .contains(&expected)
+            );
+            assert!(labels.contains(&format!("fixture {:02}", expected + 1)));
+            assert!(labels.contains(&format!("{} / 12", expected + 1)));
+        }
+        let (_, action) = draw(
+            &mut palette,
+            &apps,
+            vec![key(Key::ArrowUp), key(Key::Enter)],
+        );
+        assert!(
+            matches!(action, Some(Action::OpenIndexedApp(target, _)) if target == apps[10].target)
+        );
     }
 
     #[test]
