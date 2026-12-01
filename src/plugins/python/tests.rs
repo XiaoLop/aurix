@@ -113,6 +113,28 @@ def run(command_id, attachments, query, progress):
 
 #[test]
 #[ignore = "requires the Python runtime described in README"]
+fn python_round_trip_accepts_window_context() {
+    let fixture = TaskFiles::for_test();
+    let entry = fixture.path().join("window.py");
+    fs::write(
+        &entry,
+        r#"
+def run(command_id, attachments, query, progress):
+    assert attachments == [{"kind": "window", "title": "合成窗口", "appId": "Editor.exe"}]
+    return attachments[0]["title"]
+"#,
+    )
+    .unwrap();
+    let window =
+        crate::platform::WindowContext::new("合成窗口".into(), Some("Editor.exe".into()), None);
+    let mut execution = execution(entry, "window", vec![Attachment::Window(window)]);
+    execution.launch.working_dir = fixture.path().to_path_buf();
+    let result = run(&mut None, execution, |_| {});
+    assert!(matches!(result, TaskEvent::Result(text) if text == "合成窗口"));
+}
+
+#[test]
+#[ignore = "requires the Python runtime described in README"]
 fn python_round_trip_dispatches_two_commands_and_cleans_temporary_images() {
     let fixture = TaskFiles::for_test();
     let entry = fixture.path().join("测试 插件.py");
@@ -425,10 +447,10 @@ fn panel_demo_round_trips_views_and_actions_with_fresh_request_ids() {
     let (registry, diagnostics) = crate::plugins::Registry::load(&root);
     assert!(diagnostics.is_empty());
     let query = "panel demo".to_owned();
-    let command = registry.matching(&query, &[]).remove(0).id;
+    let command = registry.matching(&query, &[], None).remove(0).id;
     let ctx = Context::default();
     let initial = registry
-        .start(command.clone(), query.clone(), vec![], ctx.clone())
+        .start(command.clone(), query.clone(), vec![], None, ctx.clone())
         .unwrap();
     let receive = |task: &Task| task.events.recv_timeout(Duration::from_secs(8)).unwrap();
     let TaskEvent::View(view) = receive(&initial) else {
@@ -444,6 +466,7 @@ fn panel_demo_round_trips_views_and_actions_with_fresh_request_ids() {
                 command.clone(),
                 query.clone(),
                 vec![],
+                None,
                 PanelAction {
                     panel_id: initial.request_id().to_owned(),
                     action_id: action.into(),

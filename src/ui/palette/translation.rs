@@ -151,7 +151,7 @@ impl Translation {
             return;
         }
         let command = registry
-            .matching(&session.source, &[])
+            .matching(&session.source, &[], None)
             .into_iter()
             .find(|command| command.id.is_translation());
         let Some(command) = command else {
@@ -171,6 +171,7 @@ impl Translation {
             command.id,
             session.source.clone(),
             Vec::new(),
+            None,
             action,
             ctx.clone(),
         ) {

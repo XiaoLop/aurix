@@ -5,6 +5,8 @@ mod responsive;
 mod search_templates;
 pub(super) mod translation;
 
+use std::collections::HashMap;
+
 use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, load_logo, pill_button};
 use super::{
     Action, CORAL, CYAN, CaptureMode, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED,
@@ -20,7 +22,10 @@ use std::{borrow::Cow, cmp::Reverse, path::Path};
 use std::path::PathBuf;
 
 use crate::{
-    platform::{IndexedApp, LaunchError, PowerAction, SearchTarget, Shortcut, matching_apps},
+    platform::{
+        HistoryEntry, IndexedApp, LaunchError, PowerAction, RunningWindow, SearchTarget, Shortcut,
+        WindowContext, WindowTarget, matching_apps,
+    },
     plugins::{Attachment, Command, CommandId, Registry, Trigger},
     storage::search_usage::{SearchUsage, timestamp},
 };
@@ -49,6 +54,10 @@ enum ResultKey {
     Capture(CaptureMode),
     Settings,
     SearchTemplate(String),
+    Clipboard(i64),
+    EmptyClipboard,
+    Window(WindowTarget),
+    EmptyWindows,
 }
 
 enum Candidate<'a> {
@@ -58,6 +67,10 @@ enum Candidate<'a> {
     Capture(CaptureMode),
     Settings,
     SearchTemplate(SearchMatch),
+    Clipboard(&'a HistoryEntry),
+    EmptyClipboard,
+    Window(&'a RunningWindow),
+    EmptyWindows,
 }
 
 impl Candidate<'_> {
@@ -70,6 +83,10 @@ impl Candidate<'_> {
             Self::Capture(mode) => ResultKey::Capture(*mode),
             Self::Settings => ResultKey::Settings,
             Self::SearchTemplate(result) => ResultKey::SearchTemplate(result.prefix.clone()),
+            Self::Clipboard(entry) => ResultKey::Clipboard(entry.id),
+            Self::EmptyClipboard => ResultKey::EmptyClipboard,
+            Self::Window(window) => ResultKey::Window(window.target),
+            Self::EmptyWindows => ResultKey::EmptyWindows,
         }
     }
 
@@ -86,6 +103,10 @@ impl Candidate<'_> {
             (Self::SearchTemplate(result), ResultKey::SearchTemplate(prefix)) => {
                 &result.prefix == prefix
             }
+            (Self::Clipboard(entry), ResultKey::Clipboard(id)) => entry.id == *id,
+            (Self::EmptyClipboard, ResultKey::EmptyClipboard) => true,
+            (Self::Window(window), ResultKey::Window(target)) => window.target == *target,
+            (Self::EmptyWindows, ResultKey::EmptyWindows) => true,
             _ => false,
         }
     }
@@ -104,6 +125,9 @@ impl Candidate<'_> {
             Self::Capture(mode) => Some(Action::Capture(*mode)),
             Self::Settings => Some(Action::OpenSettings),
             Self::SearchTemplate(result) => Some(Action::OpenSearchUrl(result.url.clone())),
+            Self::Clipboard(entry) => Some(Action::RestoreClipboard(entry.id)),
+            Self::Window(window) => Some(Action::SwitchWindow(window.target)),
+            Self::EmptyClipboard | Self::EmptyWindows => None,
         }
     }
 
@@ -151,6 +175,34 @@ impl Candidate<'_> {
             Self::SearchTemplate(result) => {
                 (&result.title, &result.url, Icon::Search, "网页", CYAN)
             }
+            Self::Clipboard(entry) => (
+                &entry.title,
+                &entry.source,
+                Icon::Document,
+                if entry.thumbnail.is_some() { "图片" } else { "文本" },
+                VIOLET,
+            ),
+            Self::EmptyClipboard => (
+                "没有匹配的剪贴板条目",
+                "输入内容或来源应用以搜索",
+                Icon::Search,
+                "",
+                MUTED,
+            ),
+            Self::Window(window) => (
+                &window.context.title,
+                window.context.app_id().unwrap_or(&window.context.title),
+                Icon::Computer,
+                "窗口",
+                MINT,
+            ),
+            Self::EmptyWindows => (
+                "没有匹配的窗口",
+                "输入窗口标题或应用名称以搜索",
+                Icon::Search,
+                "",
+                MUTED,
+            ),
         }
     }
 }
@@ -170,6 +222,9 @@ pub struct Palette {
     app_icons: AppIcons,
     usage: SearchUsage,
     search_templates: SearchTemplates,
+    clipboard_entries: Vec<HistoryEntry>,
+    clipboard_thumbnails: HashMap<i64, egui::TextureHandle>,
+    running_windows: Vec<RunningWindow>,
     logo: Option<egui::TextureHandle>,
     toggle_shortcut: Option<(Shortcut, String)>,
 }
@@ -223,6 +278,48 @@ impl Palette {
     fn record_usage(&mut self, key: String) {
         if let Err(error) = self.usage.record(key, timestamp()) {
             eprintln!("[搜索] {error}");
+        }
+    }
+
+    pub fn set_window_context(&mut self, window: Option<WindowContext>) {
+        self.commands.set_window_context(window);
+    }
+
+    pub fn window_search_open(&self) -> bool {
+        !self.translation.is_open() && window_query(&self.query).is_some()
+    }
+
+    pub fn set_running_windows(&mut self, windows: Vec<RunningWindow>) {
+        self.running_windows = windows;
+    }
+
+    pub fn clear_window_search(&mut self) {
+        self.query.clear();
+        self.selected_key = None;
+    }
+
+    pub fn show_window_switch_error(&mut self) {
+        self.commands.set_notice("无法激活所选窗口，窗口可能已关闭。".into());
+    }
+
+    pub fn open_clipboard_history(&mut self) {
+        self.translation.close();
+        self.query = "clip ".into();
+        self.selected_key = None;
+    }
+
+    pub fn set_clipboard_history(&mut self, entries: Vec<HistoryEntry>) {
+        self.clipboard_thumbnails
+            .retain(|id, _| entries.iter().any(|entry| entry.id == *id));
+        self.clipboard_entries = entries;
+    }
+
+    pub fn finish_clipboard_history(&mut self, notice: Option<String>) {
+        if let Some(notice) = notice {
+            self.commands.set_notice(notice);
+        } else {
+            self.query.clear();
+            self.selected_key = None;
         }
     }
 
@@ -325,11 +422,14 @@ impl Palette {
         ROW_TOP_OFFSET + visible_rows * ROW_STEP - (ROW_STEP - ROW_HEIGHT) + 14.0 + FOOTER_HEIGHT
     }
 
-    fn scroll_results(&mut self, ui: &mut egui::Ui, rows: Rect, count: usize, enabled: bool) {
+    fn scroll_results(
+        ui: &mut egui::Ui, rows: Rect, count: usize, enabled: bool,
+        selected: &mut usize, first_visible: &mut usize, wheel_remainder: &mut f32,
+    ) {
         let last_start = count.saturating_sub(VISIBLE_RESULTS);
         if last_start == 0 {
-            self.first_visible = 0;
-            self.wheel_remainder = 0.0;
+            *first_visible = 0;
+            *wheel_remainder = 0.0;
             return;
         }
 
@@ -365,12 +465,12 @@ impl Palette {
             )
         });
         if let Some(delta) = wheel {
-            self.wheel_remainder += delta;
-            let steps = self.wheel_remainder.trunc() as isize;
-            self.wheel_remainder = self.wheel_remainder.fract();
-            self.selected = self.selected.saturating_add_signed(steps).min(count - 1);
+            *wheel_remainder += delta;
+            let steps = wheel_remainder.trunc() as isize;
+            *wheel_remainder = wheel_remainder.fract();
+            *selected = selected.saturating_add_signed(steps).min(count - 1);
         } else {
-            self.wheel_remainder = 0.0;
+            *wheel_remainder = 0.0;
         }
 
         let rail = Rect::from_min_max(pos2(rows.right() - 6.0, rows.top()), rows.right_bottom());
@@ -387,17 +487,16 @@ impl Palette {
             {
                 let fraction =
                     ((pointer.y - rail.top() - thumb_height * 0.5) / travel).clamp(0.0, 1.0);
-                self.first_visible = (fraction * last_start as f32).round() as usize;
-                self.selected = self
-                    .selected
-                    .clamp(self.first_visible, self.first_visible + VISIBLE_RESULTS - 1);
+                *first_visible = (fraction * last_start as f32).round() as usize;
+                *selected = (*selected)
+                    .clamp(*first_visible, *first_visible + VISIBLE_RESULTS - 1);
             }
         }
-        self.first_visible = self.first_visible.clamp(
-            self.selected.saturating_sub(VISIBLE_RESULTS - 1),
-            self.selected.min(last_start),
+        *first_visible = (*first_visible).clamp(
+            selected.saturating_sub(VISIBLE_RESULTS - 1),
+            (*selected).min(last_start),
         );
-        let thumb_top = rail.top() + travel * self.first_visible as f32 / last_start as f32;
+        let thumb_top = rail.top() + travel * *first_visible as f32 / last_start as f32;
         ui.painter().rect_filled(rail, 3, RIM_SOFT);
         ui.painter().rect_filled(
             Rect::from_min_size(
@@ -428,8 +527,12 @@ impl Palette {
         let ime_blocks_navigation = self.ime_blocks_navigation(ctx, enabled);
         let translating = self.translation.is_open();
         let showing_panel = self.commands.has_panel();
+        let clipboard_query = clipboard_query(&self.query).map(str::to_lowercase);
+        let window_query = window_query(&self.query).map(str::to_lowercase);
         self.responsive.update(
-            (enabled && !self.composing && !translating && !showing_panel).then_some(self.query.as_str()),
+            (enabled && !self.composing && !translating && !showing_panel
+                && clipboard_query.is_none() && window_query.is_none())
+                .then_some(self.query.as_str()),
             &self.commands,
             registry,
             ctx,
@@ -443,6 +546,30 @@ impl Palette {
 
                 let results = if translating || showing_panel {
                     Vec::new()
+                } else if let Some(query) = &clipboard_query {
+                    let matches: Vec<_> = self
+                        .clipboard_entries
+                        .iter()
+                        .filter(|entry| entry.matches(query))
+                        .map(Candidate::Clipboard)
+                        .collect();
+                    if matches.is_empty() {
+                        vec![Candidate::EmptyClipboard]
+                    } else {
+                        matches
+                    }
+                } else if let Some(query) = &window_query {
+                    let matches: Vec<_> = self
+                        .running_windows
+                        .iter()
+                        .filter(|window| window.matches(query))
+                        .map(Candidate::Window)
+                        .collect();
+                    if matches.is_empty() {
+                        vec![Candidate::EmptyWindows]
+                    } else {
+                        matches
+                    }
                 } else {
                     self.results(registry, apps)
                 };
@@ -706,6 +833,10 @@ impl Palette {
 
                             let hint_text = if translating {
                                 egui::RichText::new("输入原文…").color(DIM)
+                            } else if clipboard_query.is_some() {
+                                egui::RichText::new("搜索剪贴板历史…").color(DIM)
+                            } else if window_query.is_some() {
+                                egui::RichText::new("搜索运行窗口…").color(DIM)
                             } else if has_attachments {
                                 egui::RichText::new("搜索").color(DIM)
                             } else {
@@ -852,8 +983,9 @@ impl Palette {
                                                         (count.min(VISIBLE_RESULTS) - 1) as f32 * ROW_STEP + ROW_HEIGHT,
                                                     ),
                                                 );
-                                                self.scroll_results(
+                                                Self::scroll_results(
                                                     rows_ui, rows, count, enabled && !inputs_changed,
+                                                    &mut self.selected, &mut self.first_visible, &mut self.wheel_remainder,
                                                 );
                                                 if !inputs_changed {
                                                     if self.selected != previous_selection || keys.0 != 0 || keys.1 != 0 {
@@ -923,16 +1055,22 @@ impl Palette {
                                                     }
                                                     let icon_center =
                                                         row.left_center() + vec2(26.0, 0.0);
-                                                    if let Candidate::App(app) = result
-                                                        && let Some(texture) =
-                                                            self.app_icons.get(&app.target)
-                                                    {
+                                                    let texture = match result {
+                                                        Candidate::App(app) => self.app_icons.get(&app.target),
+                                                        Candidate::Clipboard(entry) => entry.thumbnail.as_ref().map(|image| {
+                                                            self.clipboard_thumbnails.entry(entry.id).or_insert_with(|| {
+                                                                let image = egui::ColorImage::from_rgba_unmultiplied(
+                                                                    [image.width() as usize, image.height() as usize], image.as_raw(),
+                                                                );
+                                                                ctx.load_texture("剪贴板缩略图", image, egui::TextureOptions::LINEAR)
+                                                            }).id()
+                                                        }),
+                                                        _ => None,
+                                                    };
+                                                    if let Some(texture) = texture {
                                                         rp.image(
                                                             texture,
-                                                            Rect::from_center_size(
-                                                                icon_center,
-                                                                Vec2::splat(22.0),
-                                                            ),
+                                                            Rect::from_center_size(icon_center, Vec2::splat(22.0)),
                                                             Rect::from_min_max(
                                                                 Pos2::ZERO,
                                                                 pos2(1.0, 1.0),
@@ -971,12 +1109,14 @@ impl Palette {
                                                         14.5,
                                                         TEXT,
                                                     );
-                                                    kind_badge(
-                                                        &rp,
-                                                        pos2(row.right() - 12.0, row.center().y),
-                                                        kind,
-                                                        tint,
-                                                    );
+                                                    if !kind.is_empty() {
+                                                        kind_badge(
+                                                            &rp,
+                                                            pos2(row.right() - 12.0, row.center().y),
+                                                            kind,
+                                                            tint,
+                                                        );
+                                                    }
                                                 }
                                             },
                                         );
@@ -995,6 +1135,10 @@ impl Palette {
                                             match &results[self.selected] {
                                                 Candidate::Responsive(_, Ok(_)) => "↑ ↓  切换候选    ·    Enter  复制结果",
                                                 Candidate::Responsive(_, Err(_)) => "↑ ↓  切换候选",
+                                                Candidate::Clipboard(_) => "↑ ↓  切换候选    ·    Enter  回贴",
+                                                Candidate::EmptyClipboard => "剪贴板历史",
+                                                Candidate::Window(_) => "↑ ↓  切换候选    ·    Enter  切换窗口",
+                                                Candidate::EmptyWindows => "运行窗口",
                                                 _ => "↑ ↓  切换候选    ·    Enter  执行",
                                             },
                                             11.5,
@@ -1086,7 +1230,7 @@ impl Palette {
 
     fn results<'a>(&self, registry: &'a Registry, apps: &'a [IndexedApp]) -> Vec<Candidate<'a>> {
         let attachments = self.commands.attachments();
-        let mut commands = registry.matching(&self.query, &attachments);
+        let mut commands = registry.matching(&self.query, &attachments, self.commands.window_context());
         if commands
             .iter()
             .any(|command| command.uses_keyword && command.trigger == Trigger::Responsive)
@@ -1146,6 +1290,22 @@ impl Palette {
         results.extend(fallback);
         results
     }
+}
+
+fn clipboard_query(query: &str) -> Option<&str> {
+    utility_query(query, &["clip", "jqb", "剪贴板"])
+}
+
+fn window_query(query: &str) -> Option<&str> {
+    utility_query(query, &["win", "窗口", "ck"])
+}
+
+fn utility_query<'a>(query: &'a str, aliases: &[&str]) -> Option<&'a str> {
+    let query = query.trim_start();
+    let end = query.find(char::is_whitespace).unwrap_or(query.len());
+    let keyword = &query[..end];
+    aliases.iter().any(|alias| keyword.eq_ignore_ascii_case(alias))
+        .then(|| query[end..].trim())
 }
 
 fn keycap(painter: &Painter, rect: Rect, text: &str) {
@@ -1459,6 +1619,35 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_keywords_accept_search_terms_and_do_not_intercept_other_commands() {
+        assert_eq!(clipboard_query(" CLIP  合成文本 "), Some("合成文本"));
+        assert_eq!(clipboard_query("jqb"), Some(""));
+        assert_eq!(clipboard_query("剪贴板 editor"), Some("editor"));
+        assert_eq!(clipboard_query("clipboard-manager"), None);
+    }
+
+    #[test]
+    fn window_search_switches_the_selected_or_filtered_window() {
+        let ctx = Context::default();
+        let registry = Registry::default();
+        let first = WindowTarget::for_test(1);
+        let second = WindowTarget::for_test(2);
+        let mut palette = Palette { query: "窗口".into(), ..Default::default() };
+        palette.set_running_windows(vec![
+            RunningWindow::new(first, WindowContext::new("合成 Alpha".into(), Some("Editor.exe".into()), None)),
+            RunningWindow::new(second, WindowContext::new("合成 Beta".into(), Some("Viewer.exe".into()), None)),
+        ]);
+        assert!(palette.window_search_open());
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        let navigate = egui::RawInput { events: vec![key(Key::ArrowDown), key(Key::Enter)], ..Default::default() };
+        assert!(matches!(frame(&ctx, &mut palette, &registry, navigate), Some(Action::SwitchWindow(target)) if target == second));
+
+        palette.query = "WIN Editor 合成".into();
+        let enter = egui::RawInput { events: vec![key(Key::Enter)], ..Default::default() };
+        assert!(matches!(frame(&ctx, &mut palette, &registry, enter), Some(Action::SwitchWindow(target)) if target == first));
+    }
+
+    #[test]
     fn empty_and_unmatched_queries_stay_compact_without_executing() {
         let registry = registry();
         let ctx = Context::default();
@@ -1690,13 +1879,13 @@ mod tests {
         }
         assert!(
             registry
-                .matching("unitary", &[])
+                .matching("unitary", &[], None)
                 .iter()
                 .all(|command| !command.uses_keyword)
         );
         assert!(
             registry
-                .matching("unit", &[])
+                .matching("unit", &[], None)
                 .iter()
                 .any(|command| command.uses_keyword)
         );
@@ -1850,7 +2039,7 @@ mod tests {
             query: "fixture".into(),
             ..Default::default()
         };
-        let matches = registry.matching(&palette.query, &[]);
+        let matches = registry.matching(&palette.query, &[], None);
         palette.record_command_use(&matches[2].id);
         for _ in 0..4 {
             palette.record_command_use(&matches[3].id);

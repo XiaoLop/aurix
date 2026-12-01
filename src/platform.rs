@@ -14,11 +14,12 @@ use windows_sys::Win32::{
     },
     UI::{
         HiDpi::GetDpiForWindow,
-        Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
+        Input::KeyboardAndMouse::{GetKeyState, MOD_ALT, MOD_SHIFT, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_MENU, VK_SHIFT},
         WindowsAndMessaging::{
             FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
             MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW, SPI_GETCLIENTAREAANIMATION,
-            SW_HIDE, ShowWindow, SystemParametersInfoW, WM_HOTKEY, WM_KEYDOWN, WM_PAINT,
+            SW_HIDE, ShowWindow, SystemParametersInfoW, WM_CLIPBOARDUPDATE,
+            WM_HOTKEY, WM_KEYDOWN, WM_PAINT,
         },
     },
 };
@@ -29,6 +30,8 @@ use crate::{plugins::Attachment, ui::CaptureMode};
 mod app_drop;
 mod app_index;
 mod capture;
+mod clipboard_history;
+mod foreground;
 mod layered_window;
 mod monitor;
 mod ocr;
@@ -43,6 +46,11 @@ use app_drop::AppDropTarget;
 pub use app_drop::AppDrops;
 pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget, matching_apps};
 pub(super) use capture::{Capture, PinnedCapture, SelectionAction, copy_image};
+use clipboard_history::ClipboardUpdates;
+pub(crate) use clipboard_history::{
+    ClipboardHistory, HistoryEntry, HistoryEvent, sequence as clipboard_sequence,
+};
+pub(crate) use foreground::{RunningWindow, WindowContext, WindowList, WindowTarget, paste_into};
 pub(super) use layered_window::LayeredWindow;
 pub use monitor::WorkArea;
 pub(super) use ocr::Ocr;
@@ -59,18 +67,28 @@ pub use system_usage::{USAGE_SAMPLE_INTERVAL, UsageMonitor};
 pub use tray::TrayAction;
 use tray::{TRAY_COMMAND, Tray};
 
+// The two configurable shortcuts alternate between Win32 IDs 1–4.
+const CLIPBOARD_HISTORY_HOTKEY_ID: i32 = 5;
 // This Windows 11 attribute is newer than the SDK bindings in use.
 const DWMWA_REDIRECTIONBITMAP_ALPHA: u32 = 39;
 
 #[derive(Default)]
 pub struct HotkeyEvents {
-    toggle: Cell<bool>,
-    activate: Cell<bool>,
-    capture: Cell<bool>,
+    toggle: Cell<Option<PaletteInvocation>>,
+    activate: Cell<Option<PaletteInvocation>>,
     shortcut_ids: [Cell<Option<usize>>; 2],
-    tray_action: Cell<Option<TrayAction>>,
+    capture: Cell<bool>,
+    open_clipboard_history: Cell<Option<PaletteInvocation>>,
+    tray_invocation_target: Rc<Cell<Option<WindowTarget>>>,
+    clipboard_updates: RefCell<Option<ClipboardUpdates>>,
+    tray_action: Cell<Option<(TrayAction, PaletteInvocation)>>,
     clipboard: RefCell<Vec<Result<Attachment, String>>>,
     target: RefCell<Option<(HWND, egui::Context)>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PaletteInvocation {
+    pub target: Option<WindowTarget>,
 }
 
 impl HotkeyEvents {
@@ -83,15 +101,38 @@ impl HotkeyEvents {
             {
                 match message.message {
                     WM_HOTKEY if self.shortcut_ids[0].get() == Some(message.wParam) => {
-                        self.toggle.set(!self.toggle.get());
+                        if self.toggle.take().is_none() {
+                            self.toggle.set(Some(PaletteInvocation {
+                                target: WindowTarget::current_external(),
+                            }));
+                        }
                     }
                     WM_HOTKEY if self.shortcut_ids[1].get() == Some(message.wParam) => {
                         self.capture.set(true);
                     }
-                    ACTIVATE_MESSAGE => self.activate.set(true),
-                    TRAY_COMMAND => self
-                        .tray_action
-                        .set(TrayAction::from_command(message.wParam)),
+                    ACTIVATE_MESSAGE => self.activate.set(Some(PaletteInvocation {
+                        target: WindowTarget::current_external(),
+                    })),
+                    WM_HOTKEY if message.wParam == CLIPBOARD_HISTORY_HOTKEY_ID as usize => {
+                        self.open_clipboard_history.set(Some(PaletteInvocation {
+                            target: WindowTarget::current_external(),
+                        }));
+                    }
+                    TRAY_COMMAND => {
+                        let invocation = PaletteInvocation {
+                            target: self.tray_invocation_target.take(),
+                        };
+                        self.tray_action.set(
+                            TrayAction::from_command(message.wParam)
+                                .map(|action| (action, invocation)),
+                        );
+                    }
+                    WM_CLIPBOARDUPDATE => {
+                        if let Some(updates) = self.clipboard_updates.borrow().as_ref() {
+                            updates.changed();
+                        }
+                        return true;
+                    }
                     _ => return self.clipboard_shortcut(message),
                 }
                 wake_launcher(*window, ctx);
@@ -191,7 +232,7 @@ impl Hotkey {
         let window = handle.hwnd.get() as HWND;
         let activation = instance.listen(window)?;
         events.target.replace(Some((window, cc.egui_ctx.clone())));
-        let tray = Tray::new(window)
+        let tray = Tray::new(window, Rc::clone(&events.tray_invocation_target))
             .inspect_err(|error| eprintln!("Could not initialize the AURIX tray: {error}"))
             .ok();
         Ok(Self {
@@ -218,16 +259,36 @@ impl Hotkey {
         self.shortcuts.active(action)
     }
 
-    pub fn take_toggle(&self) -> bool {
-        self.events.toggle.replace(false)
+    pub(crate) fn take_toggle(&self) -> Option<PaletteInvocation> {
+        self.events.toggle.take()
     }
 
-    pub fn take_activation(&self) -> bool {
-        self.events.activate.replace(false)
+    pub(crate) fn take_activation(&self) -> Option<PaletteInvocation> {
+        self.events.activate.take()
     }
 
     pub fn take_capture(&self) -> bool {
         self.events.capture.replace(false)
+    }
+
+    pub(crate) fn take_clipboard_history_open(&self) -> Option<PaletteInvocation> {
+        self.events.open_clipboard_history.take()
+    }
+
+    pub fn start_clipboard_history(&self, ctx: &egui::Context) -> io::Result<ClipboardHistory> {
+        let dir = data_dir().ok_or_else(|| io::Error::other("找不到数据目录"))?;
+        let (history, updates) = ClipboardHistory::start(self.window, dir, ctx.clone())?;
+        self.events.clipboard_updates.replace(Some(updates));
+        // Keyword search stays available when another program owns the shortcut.
+        unsafe {
+            RegisterHotKey(
+                self.window,
+                CLIPBOARD_HISTORY_HOTKEY_ID,
+                MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+                u32::from(b'V'),
+            );
+        }
+        Ok(history)
     }
 
     pub(super) fn pin_capture(
@@ -276,7 +337,7 @@ impl Hotkey {
         move || wake_launcher(window as HWND, &ctx)
     }
 
-    pub fn take_tray_action(&self) -> Option<TrayAction> {
+    pub(crate) fn take_tray_action(&self) -> Option<(TrayAction, PaletteInvocation)> {
         self.events.tray_action.take()
     }
 
@@ -311,6 +372,7 @@ fn enable_redirection_alpha(window: HWND) -> bool {
 
 impl Drop for Hotkey {
     fn drop(&mut self) {
+        unsafe { UnregisterHotKey(self.window, CLIPBOARD_HISTORY_HOTKEY_ID) };
         self.events.target.replace(None);
     }
 }

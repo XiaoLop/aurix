@@ -13,7 +13,7 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::search::pinyin_forms;
+use crate::{platform::WindowContext, search::pinyin_forms};
 
 pub use config::{PluginConfig, diagnostics_tail};
 use panel::PanelAction;
@@ -36,6 +36,7 @@ pub enum Attachment {
     Text(String),
     File(PathBuf),
     Image(Arc<image::RgbaImage>),
+    Window(WindowContext),
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -53,6 +54,7 @@ impl Attachment {
             Self::Text(_) => Kind::Text,
             Self::File(_) => Kind::File,
             Self::Image(_) => Kind::Image,
+            Self::Window(_) => Kind::Window,
         }
     }
 }
@@ -328,7 +330,12 @@ impl Registry {
             .unwrap_or(self.all_workers_revision)
     }
 
-    pub fn matching(&self, query: &str, attachments: &[&Attachment]) -> Vec<Command<'_>> {
+    pub fn matching(
+        &self,
+        query: &str,
+        attachments: &[&Attachment],
+        window: Option<&WindowContext>,
+    ) -> Vec<Command<'_>> {
         let query = query.trim().to_lowercase();
         let mut matches: Vec<_> = self
             .plugins
@@ -338,7 +345,7 @@ impl Registry {
                 plugin.manifest.commands.iter().filter_map(move |command| {
                     command
                         .rules
-                        .matches(&command.title, query, attachments)
+                        .matches(&command.title, query, attachments, window)
                         .then(|| Command {
                             id: CommandId {
                                 plugin: plugin.manifest.id.clone(),
@@ -364,9 +371,10 @@ impl Registry {
         id: CommandId,
         query: String,
         attachments: Vec<Attachment>,
+        window: Option<&WindowContext>,
         ctx: eframe::egui::Context,
     ) -> Result<Task, String> {
-        self.submit(id, query, attachments, None, ctx)
+        self.submit(id, query, attachments, window, None, ctx)
     }
 
     pub fn act(
@@ -374,6 +382,7 @@ impl Registry {
         id: CommandId,
         query: String,
         attachments: Vec<Attachment>,
+        window: Option<&WindowContext>,
         action: PanelAction,
         ctx: eframe::egui::Context,
     ) -> Result<Task, String> {
@@ -384,14 +393,15 @@ impl Registry {
         {
             return Err("插件面板动作无效。".into());
         }
-        self.submit(id, query, attachments, Some(action), ctx)
+        self.submit(id, query, attachments, window, Some(action), ctx)
     }
 
     fn submit(
         &self,
         id: CommandId,
         query: String,
-        attachments: Vec<Attachment>,
+        mut attachments: Vec<Attachment>,
+        window: Option<&WindowContext>,
         action: Option<PanelAction>,
         ctx: eframe::egui::Context,
     ) -> Result<Task, String> {
@@ -409,9 +419,14 @@ impl Registry {
         let inputs: Vec<_> = attachments.iter().collect();
         if !command
             .rules
-            .matches(&command.title, &query.trim().to_lowercase(), &inputs)
+            .matches(&command.title, &query.trim().to_lowercase(), &inputs, window)
         {
             return Err("当前附件或输入已不符合命令条件。".into());
+        }
+        if command.rules.attachments.kinds.contains(&Kind::Window)
+            && let Some(window) = window
+        {
+            attachments.push(Attachment::Window(window.clone()));
         }
         match plugin.manifest.runtime {
             Runtime::Python => {
@@ -510,15 +525,23 @@ impl Rules {
             }
     }
 
-    fn matches(&self, title: &str, query: &str, attachments: &[&Attachment]) -> bool {
+    fn matches(
+        &self,
+        title: &str,
+        query: &str,
+        attachments: &[&Attachment],
+        window: Option<&WindowContext>,
+    ) -> bool {
         let rule = &self.attachments;
-        attachments.len() >= rule.min
-            && rule.max.is_none_or(|max| attachments.len() <= max)
-            && (rule.app_ids.is_empty() || !attachments.is_empty())
+        let wants_window = rule.kinds.contains(&Kind::Window);
+        let count = attachments.len() + usize::from(wants_window && window.is_some());
+        (!wants_window || window.is_some())
+            && count >= rule.min
+            && rule.max.is_none_or(|max| count <= max)
+            && (rule.app_ids.is_empty()
+                || window.is_some_and(|window| rule.app_ids.iter().any(|id| window.matches_app(id))))
             && attachments.iter().all(|&item| {
                 (rule.kinds.is_empty() || rule.kinds.contains(&item.kind()))
-                    // The current attachment sources never supply a running application.
-                    && rule.app_ids.is_empty()
                     && (rule.extensions.is_empty() || matches!(item, Attachment::File(path)
                         if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
                             rule.extensions.iter().any(|declared| ext.eq_ignore_ascii_case(&declared[1..])))))

@@ -29,7 +29,7 @@ fn reload_applies_valid_manifest_changes_and_keeps_unrelated_commands() {
     let (mut registry, diagnostics) = Registry::load(root.path());
     assert!(diagnostics.is_empty());
     let keep = registry
-        .matching("", &[])
+        .matching("", &[], None)
         .into_iter()
         .find(|command| command.title == "Stable")
         .unwrap()
@@ -61,7 +61,7 @@ fn reload_applies_valid_manifest_changes_and_keeps_unrelated_commands() {
     assert_eq!(report.diagnostics.len(), 1);
     assert!(report.diagnostics[0].contains("broken"));
     assert_eq!(registry.worker_revision(&keep), 0);
-    let commands = registry.matching("", &[]);
+    let commands = registry.matching("", &[], None);
     assert_eq!(
         commands
             .iter()
@@ -75,7 +75,7 @@ fn reload_applies_valid_manifest_changes_and_keeps_unrelated_commands() {
     registry.root = root.path().join("missing");
     let failed = registry.reload();
     assert!(!failed.applied);
-    assert_eq!(registry.matching("", &[]).len(), 3);
+    assert_eq!(registry.matching("", &[], None).len(), 3);
 }
 fn manifest(id: &str, entry: &str, commands: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
@@ -149,13 +149,16 @@ fn registry_isolates_bad_plugins_and_matches_entire_attachment_group() {
     let pdf = Attachment::File(PathBuf::from(r"D:\资料 备份\报告.PdF"));
     let text = Attachment::Text(" 保留原文 ".into());
     let other = Attachment::File(PathBuf::from(r"D:\资料 备份\图片.png"));
-    assert!(registry.matching("", &[]).is_empty());
-    assert!(registry.matching("", &[&other]).is_empty());
-    assert!(registry.matching("总结", &[&pdf, &text]).is_empty());
-    assert_eq!(registry.matching("   ", &[&pdf])[0].id.command, "extract");
+    assert!(registry.matching("", &[], None).is_empty());
+    assert!(registry.matching("", &[&other], None).is_empty());
+    assert!(registry.matching("总结", &[&pdf, &text], None).is_empty());
+    assert_eq!(
+        registry.matching("   ", &[&pdf], None)[0].id.command,
+        "extract"
+    );
     for query in [" 总结一下  ", "  SUMmarize  ", "hz", "zj 正文", "zongjie"] {
         let ids: Vec<_> = registry
-            .matching(query, &[&pdf])
+            .matching(query, &[&pdf], None)
             .into_iter()
             .map(|candidate| candidate.id.command)
             .collect();
@@ -180,13 +183,57 @@ fn exact_and_empty_queries_can_match_text_attachments() {
     let exact = rules(serde_json::json!({ "mode": "exact", "values": [" Format "] }));
     let empty = rules(serde_json::json!({ "mode": "empty" }));
     let input = Attachment::Text("你好".into());
-    assert!(exact.matches("", "format", &[&input]));
-    assert!(!exact.matches("", "format json", &[&input]));
-    assert!(exact.matches("格式化", "gsh", &[&input]));
-    assert!(!exact.matches("格式化", "gsh", &[]));
-    assert!(empty.matches("", "", &[&input, &input]));
-    assert!(!empty.matches("", "", &[&input, &input, &input]));
-    assert!(!empty.matches("", "format", &[&input]));
+    assert!(exact.matches("", "format", &[&input], None));
+    assert!(!exact.matches("", "format json", &[&input], None));
+    assert!(exact.matches("格式化", "gsh", &[&input], None));
+    assert!(!exact.matches("格式化", "gsh", &[], None));
+    assert!(empty.matches("", "", &[&input, &input], None));
+    assert!(!empty.matches("", "", &[&input, &input, &input], None));
+    assert!(!empty.matches("", "format", &[&input], None));
+}
+
+#[test]
+fn window_context_filters_matches_and_preserves_normal_attachment_counts() {
+    let fixture_root = TaskFiles::for_test();
+    let commands = serde_json::json!([
+        {"id":"generic","title":"普通命令","match":{"attachments":{"max":0},"query":{"mode":"empty"}}},
+        {"id":"app-only","title":"仅应用","match":{"attachments":{"appIds":["editor.EXE"],"max":0},"query":{"mode":"empty"}}},
+        {"id":"window","title":"窗口命令","match":{"attachments":{"kinds":["window"],"appIds":["Synthesis.Editor_123!App"],"min":1,"max":1},"query":{"mode":"empty"}}},
+        {"id":"window-file","title":"窗口与文件","match":{"attachments":{"kinds":["window","file"],"extensions":[".txt"],"appIds":["c:/tools/editor.exe"],"min":2,"max":2},"query":{"mode":"empty"}}}
+    ]);
+    fixture(
+        fixture_root.path(),
+        "context",
+        manifest("sample-context", "main.py", commands),
+    );
+    let (registry, errors) = Registry::load(fixture_root.path());
+    assert!(errors.is_empty(), "{errors:?}");
+    let editor = WindowContext::new(
+        "合成编辑窗口".into(),
+        Some(PathBuf::from(r"C:\Tools\Editor.exe")),
+        Some("synthesis.editor_123!App".into()),
+    );
+    let other = WindowContext::new(
+        "其他合成窗口".into(),
+        Some(PathBuf::from(r"C:\Tools\Other.exe")),
+        None,
+    );
+    let text = Attachment::File(PathBuf::from(r"C:\Synthetic\Fixture.TXT"));
+    let pdf = Attachment::File(PathBuf::from(r"C:\Synthetic\Fixture.PDF"));
+    let ids = |attachments: &[&Attachment], window: Option<&WindowContext>| {
+        registry
+            .matching("", attachments, window)
+            .into_iter()
+            .map(|result| result.id.command)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(ids(&[], None), ["generic"]);
+    assert_eq!(ids(&[], Some(&other)), ["generic"]);
+    assert_eq!(ids(&[], Some(&editor)), ["generic", "app-only", "window"]);
+    assert_eq!(ids(&[&text], Some(&editor)), ["window-file"]);
+    assert!(ids(&[&pdf], Some(&editor)).is_empty());
+    assert!(ids(&[&text], Some(&other)).is_empty());
 }
 
 fn batch_fixture(root: &Path) -> Registry {
@@ -218,7 +265,7 @@ fn batch_matching_and_execution_validate_the_same_count_limits() {
     let files: Vec<_> = (0..4)
         .map(|index| Attachment::File(format!("file-{index}.png").into()))
         .collect();
-    let matches = |count| registry.matching("", &files[..count].iter().collect::<Vec<_>>());
+    let matches = |count| registry.matching("", &files[..count].iter().collect::<Vec<_>>(), None);
     assert!(matches(1).is_empty());
     assert_eq!(matches(3).len(), 1);
     assert!(matches(4).is_empty());
@@ -226,6 +273,7 @@ fn batch_matching_and_execution_validate_the_same_count_limits() {
         matches(2)[0].id.clone(),
         String::new(),
         files,
+        None,
         eframe::egui::Context::default(),
     );
     assert!(matches!(error, Err(message) if message.contains("不符合命令条件")));
@@ -257,7 +305,7 @@ def run(command_id, attachments, query, progress):
             Attachment::File(path)
         })
         .collect();
-    let id = registry.matching("", &attachments.iter().collect::<Vec<_>>())[0]
+    let id = registry.matching("", &attachments.iter().collect::<Vec<_>>(), None)[0]
         .id
         .clone();
     let task = registry
@@ -265,6 +313,7 @@ def run(command_id, attachments, query, progress):
             id,
             String::new(),
             attachments,
+            None,
             eframe::egui::Context::default(),
         )
         .unwrap();
@@ -282,6 +331,7 @@ def run(command_id, attachments, query, progress):
             TaskEvent::Error(error) => panic!("{error}"),
             TaskEvent::Cancelled => panic!("batch plugin stopped without returning a result"),
             TaskEvent::Progress(_) => {}
+            TaskEvent::View(_) => panic!("batch fixture unexpectedly returned a view"),
         }
     }
 }

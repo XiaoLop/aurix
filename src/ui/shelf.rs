@@ -19,7 +19,9 @@ use super::{
     widgets::{Icon, edge_surface, icon, kind_badge, label},
 };
 
+mod path_status;
 mod system_usage;
+use path_status::PathStatus;
 use system_usage::UsageGauges;
 
 const PANEL_TITLE: &str = "AURIX · 资料";
@@ -31,6 +33,7 @@ const FOLDER_CARD_HEIGHT: f32 = 68.0;
 pub struct Shelf {
     usage_gauges: Option<UsageGauges>,
     usage_enabled: bool,
+    path_status: PathStatus,
     locate: Option<ShelfItemId>,
     highlighted: Option<ShelfItemId>,
     dragging: Option<ShelfItemId>,
@@ -45,6 +48,7 @@ impl Default for Shelf {
         Self {
             usage_gauges: None,
             usage_enabled: true,
+            path_status: PathStatus::default(),
             locate: None,
             highlighted: None,
             dragging: None,
@@ -73,8 +77,8 @@ pub struct ShelfEdit {
     pub error: String,
 }
 
-fn file_kind_info(file: &ShelfItem) -> (Icon, Color32, &'static str) {
-    if !file.exists() {
+fn file_kind_info(file: &ShelfItem, missing: bool) -> (Icon, Color32, &'static str) {
+    if missing {
         (Icon::Document, CORAL, "失效")
     } else {
         let ext = file
@@ -129,7 +133,7 @@ impl Shelf {
 
     pub fn launch(&mut self, catalog: &ShelfCatalog, id: ShelfItemId) -> bool {
         if let Some(item) = catalog.get(id) {
-            if !item.path.exists() {
+            if !item.exists() {
                 let detail = format!("目标文件或文件夹不存在：\n{}", item.path.display());
                 self.set_failure(id, format!("无法打开 {}", item.name), detail);
                 self.locate = Some(id);
@@ -248,6 +252,7 @@ impl Shelf {
                 }
             }
 
+            self.path_status.refresh(ctx, catalog.items(), enabled);
             if self.usage_enabled && enabled && self.usage_gauges.is_none() {
                 self.usage_gauges = Some(UsageGauges::default());
             }
@@ -788,7 +793,8 @@ impl Shelf {
                             StrokeKind::Inside,
                         );
 
-                        let (item_icon, item_color, badge_text) = file_kind_info(item);
+                        let missing = self.path_status.is_missing(&item.path);
+                        let (item_icon, item_color, badge_text) = file_kind_info(item, missing);
                         let tile_rect = Rect::from_center_size(
                             pos2(card.left() + 18.0, card.center().y),
                             vec2(22.0, 22.0),
@@ -854,7 +860,7 @@ impl Shelf {
             .ctx()
             .animate_bool_responsive(Id::new(("shelf-folder-hover", folder.id)), hovered);
         let painter = ui.painter();
-        let exists = folder.exists();
+        let exists = !self.path_status.is_missing(&folder.path);
         let accent = if exists { CYAN } else { CORAL };
 
         let bg = if hovered {
@@ -923,9 +929,9 @@ impl Shelf {
             .ctx()
             .animate_bool_responsive(Id::new(("shelf-file-hover", file.id)), hovered);
         let painter = ui.painter();
-        let exists = file.exists();
+        let exists = !self.path_status.is_missing(&file.path);
 
-        let (item_icon, item_color, badge_text) = file_kind_info(file);
+        let (item_icon, item_color, badge_text) = file_kind_info(file, !exists);
 
         // Row background
         let bg = if hovered {

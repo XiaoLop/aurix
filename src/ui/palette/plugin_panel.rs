@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, io::Cursor, sync::mpsc::TryRecvError};
 use eframe::egui::{self, Context, RichText, Ui, ViewportBuilder, ViewportClass, ViewportId, vec2};
 
 use crate::{
+    platform::WindowContext,
     plugins::{
         Attachment, CommandId, Registry, Task, TaskEvent,
         panel::{Choice, Control, PanelAction, View},
@@ -16,6 +17,7 @@ pub(super) struct CommandTarget {
     pub id: CommandId,
     pub query: String,
     pub attachments: Vec<Attachment>,
+    pub window: Option<WindowContext>,
 }
 
 pub(super) struct PluginPanel {
@@ -103,6 +105,7 @@ impl PluginPanel {
             self.target.id.clone(),
             self.target.query.clone(),
             self.target.attachments.clone(),
+            self.target.window.as_ref(),
             action,
             ctx.clone(),
         ) {
@@ -424,12 +427,13 @@ mod tests {
         assert!(diagnostics.is_empty());
         let ctx = Context::default();
         let target = CommandTarget {
-            id: registry.matching("panel demo", &[]).remove(0).id,
+            id: registry.matching("panel demo", &[], None).remove(0).id,
             query: "panel demo".into(),
             attachments: Vec::new(),
+            window: None,
         };
         let initial = registry
-            .start(target.id.clone(), target.query.clone(), vec![], ctx.clone())
+            .start(target.id.clone(), target.query.clone(), vec![], None, ctx.clone())
             .unwrap();
         let TaskEvent::View(view) = initial.events.recv_timeout(Duration::from_secs(8)).unwrap()
         else {
