@@ -72,6 +72,7 @@ pub enum Action {
     OpenIndexedApp(crate::platform::SearchTarget, String),
     RunCommand(crate::plugins::CommandId, String),
     CopyCommandResult(String),
+    RestoreClipboard(i64),
     Capture(CaptureMode),
     Hide,
     Quit,

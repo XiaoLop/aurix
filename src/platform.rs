@@ -21,7 +21,7 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
             MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW, SPI_GETCLIENTAREAANIMATION,
-            SPI_GETWORKAREA, SW_HIDE, ShowWindow, SystemParametersInfoW, WM_HOTKEY, WM_KEYDOWN,
+            SPI_GETWORKAREA, SW_HIDE, ShowWindow, SystemParametersInfoW, WM_CLIPBOARDUPDATE, WM_HOTKEY, WM_KEYDOWN,
             WM_PAINT,
         },
     },
@@ -33,6 +33,8 @@ use crate::{plugins::Attachment, ui::CaptureMode};
 mod app_drop;
 mod app_index;
 mod capture;
+mod clipboard_history;
+mod foreground;
 mod layered_window;
 mod ocr;
 mod shell;
@@ -40,9 +42,12 @@ mod system_usage;
 mod tray;
 mod windows_entries;
 use app_drop::AppDropTarget;
+use clipboard_history::ClipboardUpdates;
 pub use app_drop::AppDrops;
 pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget, matching_apps};
 pub(super) use capture::{Capture, PinnedCapture, copy_image};
+pub(crate) use clipboard_history::{ClipboardHistory, HistoryEntry, HistoryEvent, sequence as clipboard_sequence};
+pub(crate) use foreground::{WindowTarget, paste_into};
 pub(super) use layered_window::LayeredWindow;
 pub(super) use ocr::Ocr;
 pub use shell::{
@@ -55,6 +60,7 @@ use tray::{TRAY_COMMAND, Tray};
 
 const HOTKEY_ID: i32 = 1;
 const CAPTURE_HOTKEY_ID: i32 = 2;
+const CLIPBOARD_HISTORY_HOTKEY_ID: i32 = 3;
 // This Windows 11 attribute is newer than the SDK bindings in use.
 const DWMWA_REDIRECTIONBITMAP_ALPHA: u32 = 39;
 
@@ -62,6 +68,9 @@ const DWMWA_REDIRECTIONBITMAP_ALPHA: u32 = 39;
 pub struct HotkeyEvents {
     toggle: Cell<bool>,
     capture: Cell<bool>,
+    open_clipboard_history: Cell<bool>,
+    invocation_target: Cell<Option<WindowTarget>>,
+    clipboard_updates: RefCell<Option<ClipboardUpdates>>,
     tray_action: Cell<Option<TrayAction>>,
     clipboard: RefCell<Vec<Result<Attachment, String>>>,
     target: RefCell<Option<(HWND, egui::Context)>>,
@@ -77,14 +86,26 @@ impl HotkeyEvents {
             {
                 match message.message {
                     WM_HOTKEY if message.wParam == HOTKEY_ID as usize => {
+                        self.invocation_target.set(WindowTarget::current_external());
                         self.toggle.set(!self.toggle.get());
                     }
                     WM_HOTKEY if message.wParam == CAPTURE_HOTKEY_ID as usize => {
                         self.capture.set(true);
                     }
-                    TRAY_COMMAND => self
-                        .tray_action
-                        .set(TrayAction::from_command(message.wParam)),
+                    WM_HOTKEY if message.wParam == CLIPBOARD_HISTORY_HOTKEY_ID as usize => {
+                        self.invocation_target.set(WindowTarget::current_external());
+                        self.open_clipboard_history.set(true);
+                    }
+                    TRAY_COMMAND => {
+                        self.invocation_target.set(WindowTarget::current_external());
+                        self.tray_action.set(TrayAction::from_command(message.wParam));
+                    }
+                    WM_CLIPBOARDUPDATE => {
+                        if let Some(updates) = self.clipboard_updates.borrow().as_ref() {
+                            updates.changed();
+                        }
+                        return true;
+                    }
                     _ => return self.clipboard_shortcut(message),
                 }
                 wake_launcher(*window, ctx);
@@ -215,6 +236,30 @@ impl Hotkey {
         self.events.capture.replace(false)
     }
 
+    pub fn take_clipboard_history_open(&self) -> bool {
+        self.events.open_clipboard_history.replace(false)
+    }
+
+    pub fn take_invocation_target(&self) -> Option<WindowTarget> {
+        self.events.invocation_target.take()
+    }
+
+    pub fn start_clipboard_history(&self, ctx: &egui::Context) -> io::Result<ClipboardHistory> {
+        let dir = data_dir().ok_or_else(|| io::Error::other("找不到数据目录"))?;
+        let (history, updates) = ClipboardHistory::start(self.window, dir, ctx.clone())?;
+        self.events.clipboard_updates.replace(Some(updates));
+        // Keyword search stays available when another program owns the shortcut.
+        unsafe {
+            RegisterHotKey(
+                self.window,
+                CLIPBOARD_HISTORY_HOTKEY_ID,
+                MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+                u32::from(b'V'),
+            );
+        }
+        Ok(history)
+    }
+
     pub(super) fn pin_capture(
         &self,
         ctx: &egui::Context,
@@ -295,6 +340,7 @@ impl Drop for Hotkey {
         unsafe {
             UnregisterHotKey(self.window, HOTKEY_ID);
             UnregisterHotKey(self.window, CAPTURE_HOTKEY_ID);
+            UnregisterHotKey(self.window, CLIPBOARD_HISTORY_HOTKEY_ID);
         }
         self.events.target.replace(None);
     }

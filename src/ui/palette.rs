@@ -3,6 +3,8 @@ mod commands;
 mod responsive;
 pub(super) mod translation;
 
+use std::collections::HashMap;
+
 use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, load_logo, pill_button};
 use super::{
     Action, CORAL, CYAN, CaptureMode, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED,
@@ -17,7 +19,7 @@ use eframe::egui::{
 use std::path::PathBuf;
 
 use crate::{
-    platform::{IndexedApp, LaunchError, PowerAction, SearchTarget, matching_apps},
+    platform::{HistoryEntry, IndexedApp, LaunchError, PowerAction, SearchTarget, matching_apps},
     plugins::{Attachment, Command, CommandId, Registry, Trigger},
 };
 
@@ -42,6 +44,8 @@ enum ResultKey {
     App(SearchTarget, String),
     Command(CommandId),
     Capture(CaptureMode),
+    Clipboard(i64),
+    EmptyClipboard,
 }
 
 enum Candidate<'a> {
@@ -49,6 +53,8 @@ enum Candidate<'a> {
     Command(Command<'a>),
     Responsive(Command<'a>, Result<String, String>),
     Capture(CaptureMode),
+    Clipboard(&'a HistoryEntry),
+    EmptyClipboard,
 }
 
 impl Candidate<'_> {
@@ -59,6 +65,8 @@ impl Candidate<'_> {
                 ResultKey::Command(command.id.clone())
             }
             Self::Capture(mode) => ResultKey::Capture(*mode),
+            Self::Clipboard(entry) => ResultKey::Clipboard(entry.id),
+            Self::EmptyClipboard => ResultKey::EmptyClipboard,
         }
     }
 
@@ -71,6 +79,8 @@ impl Candidate<'_> {
                 &command.id == id
             }
             (Self::Capture(mode), ResultKey::Capture(key)) => mode == key,
+            (Self::Clipboard(entry), ResultKey::Clipboard(id)) => entry.id == *id,
+            (Self::EmptyClipboard, ResultKey::EmptyClipboard) => true,
             _ => false,
         }
     }
@@ -84,6 +94,8 @@ impl Candidate<'_> {
             Self::Responsive(_, Ok(text)) => Some(Action::CopyCommandResult(text.clone())),
             Self::Responsive(_, Err(_)) => None,
             Self::Capture(mode) => Some(Action::Capture(*mode)),
+            Self::Clipboard(entry) => Some(Action::RestoreClipboard(entry.id)),
+            Self::EmptyClipboard => None,
         }
     }
 
@@ -121,6 +133,20 @@ impl Candidate<'_> {
                 "命令",
                 CYAN,
             ),
+            Self::Clipboard(entry) => (
+                &entry.title,
+                &entry.source,
+                Icon::Document,
+                if entry.thumbnail.is_some() { "图片" } else { "文本" },
+                VIOLET,
+            ),
+            Self::EmptyClipboard => (
+                "没有匹配的剪贴板条目",
+                "输入内容或来源应用以搜索",
+                Icon::Search,
+                "",
+                MUTED,
+            ),
         }
     }
 }
@@ -136,10 +162,33 @@ pub struct Palette {
     responsive: ResponsiveCommands,
     translation: Translation,
     app_icons: AppIcons,
+    clipboard_entries: Vec<HistoryEntry>,
+    clipboard_thumbnails: HashMap<i64, egui::TextureHandle>,
     logo: Option<egui::TextureHandle>,
 }
 
 impl Palette {
+    pub fn open_clipboard_history(&mut self) {
+        self.translation.close();
+        self.query = "clip ".into();
+        self.selected_key = None;
+    }
+
+    pub fn set_clipboard_history(&mut self, entries: Vec<HistoryEntry>) {
+        self.clipboard_thumbnails
+            .retain(|id, _| entries.iter().any(|entry| entry.id == *id));
+        self.clipboard_entries = entries;
+    }
+
+    pub fn finish_clipboard_history(&mut self, notice: Option<String>) {
+        if let Some(notice) = notice {
+            self.commands.set_notice(notice);
+        } else {
+            self.query.clear();
+            self.selected_key = None;
+        }
+    }
+
     pub fn viewport_height(&self) -> f32 {
         self.viewport_height
     }
@@ -243,8 +292,10 @@ impl Palette {
         self.app_icons.poll(ctx);
         let ime_blocks_navigation = self.ime_blocks_navigation(ctx, enabled);
         let translating = self.translation.is_open();
+        let clipboard_query = clipboard_query(&self.query).map(str::to_lowercase);
         self.responsive.update(
-            (enabled && !self.composing && !translating).then_some(self.query.as_str()),
+            (enabled && !self.composing && !translating && clipboard_query.is_none())
+                .then_some(self.query.as_str()),
             &self.commands,
             registry,
             ctx,
@@ -258,6 +309,18 @@ impl Palette {
 
                 let results = if translating {
                     Vec::new()
+                } else if let Some(query) = &clipboard_query {
+                    let matches: Vec<_> = self
+                        .clipboard_entries
+                        .iter()
+                        .filter(|entry| entry.matches(query))
+                        .map(Candidate::Clipboard)
+                        .collect();
+                    if matches.is_empty() {
+                        vec![Candidate::EmptyClipboard]
+                    } else {
+                        matches
+                    }
                 } else {
                     self.results(registry, apps)
                 };
@@ -512,6 +575,8 @@ impl Palette {
 
                             let hint_text = if translating {
                                 egui::RichText::new("输入原文…").color(DIM)
+                            } else if clipboard_query.is_some() {
+                                egui::RichText::new("搜索剪贴板历史…").color(DIM)
                             } else if has_attachments {
                                 egui::RichText::new("搜索").color(DIM)
                             } else {
@@ -701,16 +766,22 @@ impl Palette {
                                                     }
                                                     let icon_center =
                                                         row.left_center() + vec2(26.0, 0.0);
-                                                    if let Candidate::App(app) = result
-                                                        && let Some(texture) =
-                                                            self.app_icons.get(&app.target)
-                                                    {
+                                                    let texture = match result {
+                                                        Candidate::App(app) => self.app_icons.get(&app.target),
+                                                        Candidate::Clipboard(entry) => entry.thumbnail.as_ref().map(|image| {
+                                                            self.clipboard_thumbnails.entry(entry.id).or_insert_with(|| {
+                                                                let image = egui::ColorImage::from_rgba_unmultiplied(
+                                                                    [image.width() as usize, image.height() as usize], image.as_raw(),
+                                                                );
+                                                                ctx.load_texture("剪贴板缩略图", image, egui::TextureOptions::LINEAR)
+                                                            }).id()
+                                                        }),
+                                                        _ => None,
+                                                    };
+                                                    if let Some(texture) = texture {
                                                         rp.image(
                                                             texture,
-                                                            Rect::from_center_size(
-                                                                icon_center,
-                                                                Vec2::splat(22.0),
-                                                            ),
+                                                            Rect::from_center_size(icon_center, Vec2::splat(22.0)),
                                                             Rect::from_min_max(
                                                                 Pos2::ZERO,
                                                                 pos2(1.0, 1.0),
@@ -739,12 +810,14 @@ impl Palette {
                                                         14.5,
                                                         TEXT,
                                                     );
-                                                    kind_badge(
-                                                        &rp,
-                                                        pos2(row.right() - 12.0, row.center().y),
-                                                        kind,
-                                                        tint,
-                                                    );
+                                                    if !kind.is_empty() {
+                                                        kind_badge(
+                                                            &rp,
+                                                            pos2(row.right() - 12.0, row.center().y),
+                                                            kind,
+                                                            tint,
+                                                        );
+                                                    }
                                                 }
                                             },
                                         );
@@ -763,6 +836,8 @@ impl Palette {
                                             match &results[self.selected] {
                                                 Candidate::Responsive(_, Ok(_)) => "↑ ↓  导航    ·    Enter  复制结果",
                                                 Candidate::Responsive(_, Err(_)) => "↑ ↓  导航",
+                                                Candidate::Clipboard(_) => "↑ ↓  导航    ·    Enter  回贴",
+                                                Candidate::EmptyClipboard => "剪贴板历史",
                                                 _ => "↑ ↓  Navigate    ·    Enter  Select",
                                             },
                                             11.5,
@@ -868,6 +943,14 @@ impl Palette {
         results.extend(fallback);
         results
     }
+}
+
+fn clipboard_query(query: &str) -> Option<&str> {
+    let query = query.trim_start();
+    let end = query.find(char::is_whitespace).unwrap_or(query.len());
+    let keyword = &query[..end];
+    (keyword.eq_ignore_ascii_case("clip") || keyword.eq_ignore_ascii_case("jqb") || keyword == "剪贴板")
+        .then(|| query[end..].trim())
 }
 
 fn keycap(painter: &Painter, rect: Rect, text: &str) {
@@ -1117,6 +1200,14 @@ mod tests {
                 Some(Action::Capture(CaptureMode::Translate)),
             ), "{query}");
         }
+    }
+
+    #[test]
+    fn clipboard_keywords_accept_search_terms_and_do_not_intercept_other_commands() {
+        assert_eq!(clipboard_query(" CLIP  合成文本 "), Some("合成文本"));
+        assert_eq!(clipboard_query("jqb"), Some(""));
+        assert_eq!(clipboard_query("剪贴板 editor"), Some("editor"));
+        assert_eq!(clipboard_query("clipboard-manager"), None);
     }
 
     #[test]
