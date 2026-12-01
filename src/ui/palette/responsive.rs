@@ -1,14 +1,49 @@
 use std::{
+    borrow::Cow,
     collections::HashMap,
     time::{Duration, Instant},
 };
 
-use eframe::egui::Context;
+use eframe::egui::{Color32, Context};
 
 use super::commands::Commands;
 use crate::plugins::{CommandId, Registry, Task, TaskEvent, Trigger};
 
 const INPUT_DELAY: Duration = Duration::from_millis(120);
+
+pub(super) fn preview_text(text: &str) -> Cow<'_, str> {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(first) = lines.next() else {
+        return Cow::Borrowed("空白文本");
+    };
+    if let Some(second) = lines.next() {
+        return Cow::Owned(format!(
+            "{} {} …",
+            excerpt(first, 120),
+            excerpt(second, 120)
+        ));
+    }
+    excerpt(first, 240)
+}
+
+pub(super) fn excerpt(text: &str, max_chars: usize) -> Cow<'_, str> {
+    match text.char_indices().nth(max_chars) {
+        Some((end, _)) => Cow::Owned(format!("{}…", &text[..end])),
+        None => Cow::Borrowed(text),
+    }
+}
+
+pub(super) fn preview_color(id: &CommandId, text: &str) -> Option<Color32> {
+    if !id.is_color_preview() {
+        return None;
+    }
+    let hex = text.split_whitespace().next()?.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+    Some(Color32::from_rgb(r, g, b))
+}
 
 #[derive(Default)]
 pub(super) struct ResponsiveCommands {
@@ -78,7 +113,7 @@ impl ResponsiveCommands {
             loop {
                 let result = match preview.task.events.try_recv() {
                     Ok(TaskEvent::Progress(_) | TaskEvent::View(_)) => continue,
-                    Ok(TaskEvent::Result(text)) if !text.trim().is_empty() => Some(Ok(text)),
+                    Ok(TaskEvent::Result(text)) if !text.is_empty() => Some(Ok(text)),
                     Ok(TaskEvent::Error(error)) => Some(Err(error)),
                     Err(std::sync::mpsc::TryRecvError::Empty) => return true,
                     _ => None,

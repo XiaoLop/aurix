@@ -2,6 +2,7 @@ mod app_icons;
 mod commands;
 mod plugin_panel;
 mod responsive;
+mod search_templates;
 pub(super) mod translation;
 
 use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, load_logo, pill_button};
@@ -13,6 +14,7 @@ use eframe::egui::{
     self, Align2, Color32, Context, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke,
     StrokeKind, UiBuilder, Vec2, pos2, vec2,
 };
+use std::{borrow::Cow, cmp::Reverse, path::Path};
 
 #[cfg(test)]
 use std::path::PathBuf;
@@ -20,11 +22,13 @@ use std::path::PathBuf;
 use crate::{
     platform::{IndexedApp, LaunchError, PowerAction, SearchTarget, Shortcut, matching_apps},
     plugins::{Attachment, Command, CommandId, Registry, Trigger},
+    storage::search_usage::{SearchUsage, timestamp},
 };
 
 use app_icons::AppIcons;
 use commands::Commands;
 use responsive::ResponsiveCommands;
+use search_templates::{SearchMatch, SearchTemplates};
 use translation::Translation;
 
 const PILL_WIDTH: f32 = 228.0;
@@ -44,6 +48,7 @@ enum ResultKey {
     Command(CommandId),
     Capture(CaptureMode),
     Settings,
+    SearchTemplate(String),
 }
 
 enum Candidate<'a> {
@@ -52,6 +57,7 @@ enum Candidate<'a> {
     Responsive(Command<'a>, Result<String, String>),
     Capture(CaptureMode),
     Settings,
+    SearchTemplate(SearchMatch),
 }
 
 impl Candidate<'_> {
@@ -63,6 +69,7 @@ impl Candidate<'_> {
             }
             Self::Capture(mode) => ResultKey::Capture(*mode),
             Self::Settings => ResultKey::Settings,
+            Self::SearchTemplate(result) => ResultKey::SearchTemplate(result.prefix.clone()),
         }
     }
 
@@ -76,6 +83,9 @@ impl Candidate<'_> {
             }
             (Self::Capture(mode), ResultKey::Capture(key)) => mode == key,
             (Self::Settings, ResultKey::Settings) => true,
+            (Self::SearchTemplate(result), ResultKey::SearchTemplate(prefix)) => {
+                &result.prefix == prefix
+            }
             _ => false,
         }
     }
@@ -86,10 +96,14 @@ impl Candidate<'_> {
             Self::Command(command) => {
                 Some(Action::RunCommand(command.id.clone(), query.to_owned()))
             }
-            Self::Responsive(_, Ok(text)) => Some(Action::CopyCommandResult(text.clone())),
+            Self::Responsive(command, Ok(text)) => Some(Action::CopyResponsiveResult(
+                command.id.clone(),
+                text.clone(),
+            )),
             Self::Responsive(_, Err(_)) => None,
             Self::Capture(mode) => Some(Action::Capture(*mode)),
             Self::Settings => Some(Action::OpenSettings),
+            Self::SearchTemplate(result) => Some(Action::OpenSearchUrl(result.url.clone())),
         }
     }
 
@@ -134,6 +148,9 @@ impl Candidate<'_> {
                 "命令",
                 CYAN,
             ),
+            Self::SearchTemplate(result) => {
+                (&result.title, &result.url, Icon::Search, "网页", CYAN)
+            }
         }
     }
 }
@@ -143,12 +160,16 @@ pub struct Palette {
     query: String,
     selected: usize,
     selected_key: Option<ResultKey>,
+    first_visible: usize,
+    wheel_remainder: f32,
     composing: bool,
     viewport_height: f32,
     commands: Commands,
     responsive: ResponsiveCommands,
     translation: Translation,
     app_icons: AppIcons,
+    usage: SearchUsage,
+    search_templates: SearchTemplates,
     logo: Option<egui::TextureHandle>,
     toggle_shortcut: Option<(Shortcut, String)>,
 }
@@ -175,6 +196,34 @@ impl Palette {
             )
         };
         self.commands.set_notice(message);
+    }
+
+    pub fn load_search_templates(&mut self, directory: &Path) {
+        match SearchTemplates::load(directory) {
+            Ok(templates) => self.search_templates = templates,
+            Err(error) => self.commands.set_notice(error),
+        }
+    }
+
+    pub fn load_usage(&mut self, path: &Path) {
+        match SearchUsage::open(path) {
+            Ok(usage) => self.usage = usage,
+            Err(error) => eprintln!("[搜索] {error}"),
+        }
+    }
+
+    pub fn record_app_launch(&mut self, target: &SearchTarget) {
+        self.record_usage(target.usage_key());
+    }
+
+    pub fn record_command_use(&mut self, id: &CommandId) {
+        self.record_usage(id.usage_key());
+    }
+
+    fn record_usage(&mut self, key: String) {
+        if let Err(error) = self.usage.record(key, timestamp()) {
+            eprintln!("[搜索] {error}");
+        }
     }
 
     pub fn viewport_height(&self) -> f32 {
@@ -223,14 +272,23 @@ impl Palette {
             self.translation.open(query);
             ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
             ctx.request_repaint();
+            self.record_command_use(&id);
         } else {
-            self.commands.start(registry, id, query, ctx);
+            let key = id.usage_key();
+            if self.commands.start(registry, id, query, ctx) {
+                self.record_usage(key);
+            }
         }
     }
 
     pub fn show_app_launch_error(&mut self, name: &str, error: &LaunchError) {
         self.commands
             .set_notice(format!("无法启动 {name}：{}", error.source));
+    }
+
+    pub fn show_search_launch_error(&mut self, error: &LaunchError) {
+        self.commands
+            .set_notice(format!("无法打开网页：{}", error.source));
     }
 
     fn ime_blocks_navigation(&mut self, ctx: &Context, enabled: bool) -> bool {
@@ -265,6 +323,90 @@ impl Palette {
         }
         let visible_rows = result_count.min(VISIBLE_RESULTS) as f32;
         ROW_TOP_OFFSET + visible_rows * ROW_STEP - (ROW_STEP - ROW_HEIGHT) + 14.0 + FOOTER_HEIGHT
+    }
+
+    fn scroll_results(&mut self, ui: &mut egui::Ui, rows: Rect, count: usize, enabled: bool) {
+        let last_start = count.saturating_sub(VISIBLE_RESULTS);
+        if last_start == 0 {
+            self.first_visible = 0;
+            self.wheel_remainder = 0.0;
+            return;
+        }
+
+        let wheel = ui.input(|input| {
+            if !enabled
+                || !input
+                    .pointer
+                    .hover_pos()
+                    .is_some_and(|pos| rows.intersect(ui.clip_rect()).contains(pos))
+            {
+                return None;
+            }
+            Some(
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::MouseWheel {
+                            unit,
+                            delta,
+                            modifiers,
+                        } if *modifiers == Modifiers::NONE => Some(
+                            -delta.y
+                                * match unit {
+                                    egui::MouseWheelUnit::Point => 1.0 / ROW_STEP,
+                                    egui::MouseWheelUnit::Line => 1.0,
+                                    egui::MouseWheelUnit::Page => VISIBLE_RESULTS as f32,
+                                },
+                        ),
+                        _ => None,
+                    })
+                    .sum::<f32>(),
+            )
+        });
+        if let Some(delta) = wheel {
+            self.wheel_remainder += delta;
+            let steps = self.wheel_remainder.trunc() as isize;
+            self.wheel_remainder = self.wheel_remainder.fract();
+            self.selected = self.selected.saturating_add_signed(steps).min(count - 1);
+        } else {
+            self.wheel_remainder = 0.0;
+        }
+
+        let rail = Rect::from_min_max(pos2(rows.right() - 6.0, rows.top()), rows.right_bottom());
+        let thumb_height = (rail.height() * VISIBLE_RESULTS as f32 / count as f32).max(16.0);
+        let travel = rail.height() - thumb_height;
+        if enabled {
+            let response = ui.interact(
+                rail.expand2(vec2(4.0, 0.0)),
+                ui.id().with("result-scrollbar"),
+                Sense::click_and_drag(),
+            );
+            if (response.clicked() || response.dragged())
+                && let Some(pointer) = response.interact_pointer_pos()
+            {
+                let fraction =
+                    ((pointer.y - rail.top() - thumb_height * 0.5) / travel).clamp(0.0, 1.0);
+                self.first_visible = (fraction * last_start as f32).round() as usize;
+                self.selected = self
+                    .selected
+                    .clamp(self.first_visible, self.first_visible + VISIBLE_RESULTS - 1);
+            }
+        }
+        self.first_visible = self.first_visible.clamp(
+            self.selected.saturating_sub(VISIBLE_RESULTS - 1),
+            self.selected.min(last_start),
+        );
+        let thumb_top = rail.top() + travel * self.first_visible as f32 / last_start as f32;
+        ui.painter().rect_filled(rail, 3, RIM_SOFT);
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                pos2(rail.left(), thumb_top),
+                vec2(rail.width(), thumb_height),
+            ),
+            3,
+            DIM,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -304,12 +446,14 @@ impl Palette {
                     self.results(registry, apps)
                 };
                 let show_list = !results.is_empty();
-                self.selected = self
+                let selected = self
                     .selected_key
                     .as_ref()
-                    .and_then(|key| results.iter().position(|result| result.has_key(key)))
-                    .unwrap_or(0);
-                self.selected_key = results.get(self.selected).map(Candidate::key);
+                    .and_then(|key| results.iter().position(|result| result.has_key(key)));
+                self.selected = selected.unwrap_or(0);
+                if selected.is_none() {
+                    self.selected_key = None;
+                }
                 let attachment_height = self.commands.attachment_height();
                 let task_height = if translating {
                     translation::HEIGHT
@@ -415,7 +559,7 @@ impl Palette {
                     &header_painter,
                     pos2(status_pill.left() + 19.0, status_pill.center().y),
                     Align2::LEFT_CENTER,
-                    "Live",
+                    "运行中",
                     11.0,
                     MINT,
                 );
@@ -485,11 +629,12 @@ impl Palette {
                                 let hide = pill_button(
                                     body_ui,
                                     hide_rect,
-                                    "Hide windows",
+                                    "隐藏 AURIX 窗口",
                                     enabled,
                                     false,
                                     13,
-                                );
+                                )
+                                .on_hover_text("隐藏 AURIX 窗口");
                                 icon(&bp, Icon::Close, hide.rect.center(), 13.0, MUTED);
                                 hide_now = hide.clicked();
 
@@ -676,20 +821,38 @@ impl Palette {
                                                 rows_ui.set_clip_rect(list_clip);
                                                 let rp = rows_ui.painter().clone();
                                                 let count = results.len();
+                                                let previous_selection = self.selected;
                                                 self.selected =
                                                     (self.selected + count + keys.1 % count
                                                         - keys.0 % count)
                                                         % count;
+                                                let rows = Rect::from_min_size(
+                                                    pos2(
+                                                        island.left() + 16.0,
+                                                        island.top() + ROW_TOP_OFFSET + attachment_height,
+                                                    ),
+                                                    vec2(
+                                                        (island.width() - 32.0).max(80.0),
+                                                        (count.min(VISIBLE_RESULTS) - 1) as f32 * ROW_STEP + ROW_HEIGHT,
+                                                    ),
+                                                );
+                                                self.scroll_results(
+                                                    rows_ui, rows, count, enabled && !inputs_changed,
+                                                );
                                                 if !inputs_changed {
-                                                    self.selected_key =
-                                                        Some(results[self.selected].key());
+                                                    if self.selected != previous_selection || keys.0 != 0 || keys.1 != 0 {
+                                                        self.selected_key = Some(results[self.selected].key());
+                                                    }
                                                     if keys.2 {
                                                         action = results[self.selected].action(&self.query);
                                                     }
                                                 }
-                                                let first_visible = self
-                                                    .selected
-                                                    .saturating_sub(VISIBLE_RESULTS - 1);
+                                                let first_visible = self.first_visible;
+                                                let row_width = if count > VISIBLE_RESULTS {
+                                                    rows.width() - 14.0
+                                                } else {
+                                                    rows.width()
+                                                };
                                                 for (row_index, result) in results
                                                     .iter()
                                                     .skip(first_visible)
@@ -704,18 +867,14 @@ impl Palette {
                                                     }
                                                     let (name, description, row_icon, kind, tint) =
                                                         result.row();
+                                                    let (name, description) = if matches!(result, Candidate::Responsive(..)) {
+                                                        (responsive::preview_text(name), responsive::excerpt(description, 400))
+                                                    } else {
+                                                        (Cow::Borrowed(name), Cow::Borrowed(description))
+                                                    };
                                                     let row = Rect::from_min_size(
-                                                        pos2(
-                                                            island.left() + 16.0,
-                                                            island.top()
-                                                                + ROW_TOP_OFFSET
-                                                                + attachment_height
-                                                                + row_index as f32 * ROW_STEP,
-                                                        ),
-                                                        vec2(
-                                                            (island.width() - 32.0).max(80.0),
-                                                            ROW_HEIGHT,
-                                                        ),
+                                                        rows.min + vec2(0.0, row_index as f32 * ROW_STEP),
+                                                        vec2(row_width, ROW_HEIGHT),
                                                     );
                                                     let selected = self.selected == index;
                                                     let response = rows_ui
@@ -723,12 +882,12 @@ impl Palette {
                                                             pill_button(
                                                                 ui,
                                                                 row,
-                                                                name,
+                                                                &name,
                                                                 enabled && !inputs_changed,
                                                                 selected,
                                                                 14,
                                                             )
-                                                            .on_hover_text(description)
+                                                            .on_hover_text(description.as_ref())
                                                         })
                                                         .inner;
                                                     if response.clicked() {
@@ -764,6 +923,16 @@ impl Palette {
                                                             ),
                                                             Color32::WHITE,
                                                         );
+                                                    } else if let Candidate::Responsive(command, Ok(text)) = result
+                                                        && let Some(color) = responsive::preview_color(&command.id, text)
+                                                    {
+                                                        rp.rect(
+                                                            Rect::from_center_size(icon_center, Vec2::splat(20.0)),
+                                                            5,
+                                                            color,
+                                                            Stroke::new(1.0_f32, RIM),
+                                                            StrokeKind::Inside,
+                                                        );
                                                     } else {
                                                         icon(
                                                             &rp,
@@ -782,7 +951,7 @@ impl Palette {
                                                         &name_painter,
                                                         row.left_center() + vec2(50.0, 0.0),
                                                         Align2::LEFT_CENTER,
-                                                        name,
+                                                        &name,
                                                         14.5,
                                                         TEXT,
                                                     );
@@ -808,18 +977,28 @@ impl Palette {
                                             pos2(island.left() + 20.0, footer_y + 20.0),
                                             Align2::LEFT_CENTER,
                                             match &results[self.selected] {
-                                                Candidate::Responsive(_, Ok(_)) => "↑ ↓  导航    ·    Enter  复制结果",
-                                                Candidate::Responsive(_, Err(_)) => "↑ ↓  导航",
-                                                _ => "↑ ↓  Navigate    ·    Enter  Select",
+                                                Candidate::Responsive(_, Ok(_)) => "↑ ↓  切换候选    ·    Enter  复制结果",
+                                                Candidate::Responsive(_, Err(_)) => "↑ ↓  切换候选",
+                                                _ => "↑ ↓  切换候选    ·    Enter  执行",
                                             },
                                             11.5,
                                             MUTED,
                                         );
+                                        if results.len() > VISIBLE_RESULTS {
+                                            label(
+                                                &lp,
+                                                pos2(island.center().x, footer_y + 20.0),
+                                                Align2::CENTER_CENTER,
+                                                &format!("{} / {}", self.selected + 1, results.len()),
+                                                11.5,
+                                                MUTED,
+                                            );
+                                        }
                                         label(
                                             &lp,
                                             pos2(island.right() - 20.0, footer_y + 20.0),
                                             Align2::RIGHT_CENTER,
-                                            "Esc  Collapse",
+                                            "Esc  隐藏窗口",
                                             11.5,
                                             DIM,
                                         );
@@ -874,6 +1053,7 @@ impl Palette {
                     | Action::RunCommand(..)
                     | Action::Capture(..)
                     | Action::OpenSettings
+                    | Action::OpenSearchUrl(_)
             )
         ) {
             if !matches!(&action, Some(Action::RunCommand(id, _)) if id.is_translation()) {
@@ -881,6 +1061,8 @@ impl Palette {
             }
             self.selected = 0;
             self.selected_key = None;
+            self.first_visible = 0;
+            self.wheel_remainder = 0.0;
             ctx.request_repaint();
         }
         action
@@ -888,9 +1070,25 @@ impl Palette {
 
     fn results<'a>(&self, registry: &'a Registry, apps: &'a [IndexedApp]) -> Vec<Candidate<'a>> {
         let attachments = self.commands.attachments();
-        let commands = registry.matching(&self.query, &attachments);
+        let mut commands = registry.matching(&self.query, &attachments);
+        if commands
+            .iter()
+            .any(|command| command.uses_keyword && command.trigger == Trigger::Responsive)
+        {
+            commands.retain(|command| !command.is_fallback);
+        }
+        let now = timestamp();
+        let normalized_query = self.query.trim().to_lowercase();
+        commands.sort_by_cached_key(|command| {
+            (
+                !normalized_query.is_empty() && !command.matches_title(&normalized_query),
+                Reverse(self.usage.boost(&command.id.usage_key(), now)),
+            )
+        });
         let apps = if attachments.is_empty() {
-            matching_apps(apps, &self.query)
+            matching_apps(apps, &self.query, |target| {
+                self.usage.boost(&target.usage_key(), now)
+            })
         } else {
             Vec::new()
         };
@@ -903,6 +1101,11 @@ impl Palette {
             {
                 results.push(Candidate::Settings);
             }
+            results.extend(
+                self.search_templates
+                    .matching(&self.query)
+                    .map(Candidate::SearchTemplate),
+            );
             results.extend(
                 CaptureMode::matching(&self.query).map(Candidate::Capture),
             );
@@ -1354,8 +1557,157 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(matches!(action, Some(Action::CopyCommandResult(text)) if text == "21"));
+        assert!(matches!(action, Some(Action::CopyResponsiveResult(_, text)) if text == "21"));
         assert_eq!(palette.query, "1+20");
+    }
+
+    #[test]
+    #[ignore = "requires the Python runtime described in README"]
+    fn utility_previews_copy_current_results_or_show_actionable_errors() {
+        use std::time::{Duration, Instant};
+
+        let registry = registry();
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        let cases = [
+            ("unit 10 km to m", Ok("10000 m")),
+            ("unit 32 f to c", Ok("0 c")),
+            ("base -ff 16 to 2", Ok("-11111111")),
+            ("ts 1700000000", Ok("2023-11-14T22:13:20Z")),
+            ("tsms 2023-11-14T22:13:20.001Z", Ok("1700000000001")),
+            ("B64 encode AURIX", Ok("QVVSSVg=")),
+            ("b64 decode IA==", Ok(" ")),
+            ("url encode 搜索 &+", Ok("%E6%90%9C%E7%B4%A2%20%26%2B")),
+            ("url decode %E6%90%9C%E7%B4%A2%20%26%2B", Ok("搜索 &+")),
+            (
+                r#"json {"n":123.4567890123456789,"n":[1,{}]}"#,
+                Ok("{\n  \"n\": 123.4567890123456789,\n  \"n\": [\n    1,\n    {}\n  ]\n}"),
+            ),
+            (
+                "color #abc",
+                Ok("#AABBCC  ·  rgb(170, 187, 204)  ·  hsl(210, 25.0%, 73.3%)"),
+            ),
+            ("json {,}", Err("JSON 格式无效")),
+        ];
+        for (query, expected) in cases {
+            palette.query = query.into();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (id, preview) = loop {
+                frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+                let candidates = palette.results(&registry, &[]);
+                if let Some(Candidate::Responsive(command, preview)) = candidates.first() {
+                    break (command.id.clone(), preview.clone());
+                }
+                assert!(
+                    candidates.is_empty(),
+                    "转换等待期间不应触发其他命令：{query}"
+                );
+                assert!(Instant::now() < deadline, "等待转换预览超时：{query}");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let action = frame(
+                &ctx,
+                &mut palette,
+                &registry,
+                egui::RawInput {
+                    events: vec![key(Key::Enter)],
+                    ..Default::default()
+                },
+            );
+            match expected {
+                Ok(expected) => {
+                    assert_eq!(preview.as_deref(), Ok(expected), "{query}");
+                    assert!(
+                        matches!(action, Some(Action::CopyResponsiveResult(selected, text)) if selected == id && text == expected),
+                        "{query}"
+                    );
+                    if query.starts_with("color ") {
+                        assert_eq!(
+                            responsive::preview_color(&id, expected),
+                            Some(Color32::from_rgb(170, 187, 204))
+                        );
+                    }
+                }
+                Err(message) => {
+                    assert!(preview.unwrap_err().contains(message), "{query}");
+                    assert!(action.is_none());
+                }
+            }
+            assert_eq!(palette.query, query);
+        }
+        assert!(
+            registry
+                .matching("unitary", &[])
+                .iter()
+                .all(|command| !command.uses_keyword)
+        );
+        assert!(
+            registry
+                .matching("unit", &[])
+                .iter()
+                .any(|command| command.uses_keyword)
+        );
+    }
+
+    #[test]
+    fn enter_dispatches_a_configured_search_template_with_one_encoded_keyword() {
+        let directory = std::env::temp_dir().join(format!(
+            "aurix-search-templates-fixture-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let config = directory.join("search-templates.json");
+        std::fs::write(&config, r#"[
+            {"prefix":"KB","label":"合成站点","url":"https://search.example.test/find?type=docs&q={query}"},
+            {"prefix":"gh","url":"https://override.example.test/?q={query}"}
+        ]"#).unwrap();
+        let ctx = Context::default();
+        let registry = registry();
+        let keyword = "合成 &lang=中文+#/搜索";
+        let mut palette = Palette {
+            query: format!("kb {keyword}"),
+            ..Default::default()
+        };
+        palette.load_search_templates(&directory);
+        assert!(
+            palette
+                .search_templates
+                .matching("gh tools")
+                .unwrap()
+                .url
+                .starts_with("https://override.example.test/")
+        );
+
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        let candidates = palette.results(&registry, &[]);
+        assert_eq!(
+            candidates[0].row().0,
+            format!("在 合成站点 搜索「{keyword}」")
+        );
+        let action = frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![key(Key::Enter)],
+                ..Default::default()
+            },
+        );
+        let Some(Action::OpenSearchUrl(url)) = action else {
+            panic!("回车应执行配置中的网页搜索模板");
+        };
+        let url = url::Url::parse(&url).unwrap();
+        assert_eq!(url.host_str(), Some("search.example.test"));
+        assert_eq!(url.path(), "/find");
+        assert_eq!(
+            url.query_pairs().into_owned().collect::<Vec<_>>(),
+            [("type".into(), "docs".into()), ("q".into(), keyword.into())]
+        );
+        assert!(url.fragment().is_none());
+        assert!(palette.query.is_empty());
+
+        std::fs::remove_file(config).unwrap();
+        std::fs::remove_dir(directory).unwrap();
     }
 
     #[test]
@@ -1410,6 +1762,127 @@ mod tests {
             matches!(action, Some(Action::OpenIndexedApp(target, _)) if target == apps[1].target)
         );
         assert!(palette.query.is_empty());
+    }
+
+    #[test]
+    fn palette_prefers_used_commands_with_similar_text_matches() {
+        let directory =
+            std::env::temp_dir().join(format!("aurix-ranking-fixture-{}", std::process::id()));
+        let plugin = directory.join("fixture");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("main.py"), "").unwrap();
+        let commands: Vec<_> = [
+            ("exact", "fixture"),
+            ("unused", "Fixture Alpha"),
+            ("recent", "Fixture Beta"),
+            ("frequent", "Fixture Gamma"),
+        ]
+        .into_iter()
+        .map(|(id, title)| {
+            serde_json::json!({
+                "id": id, "title": title,
+                "match": { "query": { "mode": "exact", "values": ["fixture"] } },
+            })
+        })
+        .collect();
+        let manifest = serde_json::json!({
+            "schemaVersion": 1, "id": "fixture", "runtime": "python",
+            "entry": "main.py", "commands": commands,
+        });
+        std::fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
+        let (registry, errors) = Registry::load(&directory);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let mut palette = Palette {
+            query: "fixture".into(),
+            ..Default::default()
+        };
+        let matches = registry.matching(&palette.query, &[]);
+        palette.record_command_use(&matches[2].id);
+        for _ in 0..4 {
+            palette.record_command_use(&matches[3].id);
+        }
+        let results = palette.results(&registry, &[]);
+        assert_eq!(
+            results.iter().map(|item| item.row().0).collect::<Vec<_>>(),
+            ["fixture", "Fixture Gamma", "Fixture Beta", "Fixture Alpha",]
+        );
+        std::fs::remove_file(plugin.join("plugin.json")).unwrap();
+        std::fs::remove_file(plugin.join("main.py")).unwrap();
+        std::fs::remove_dir(plugin).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn wheel_browses_all_twelve_results_and_keyboard_selects_a_visible_row() {
+        let ctx = Context::default();
+        let registry = Registry::default();
+        let mut palette = Palette {
+            query: "fixture".into(),
+            ..Default::default()
+        };
+        let apps: Vec<_> = (1..=12)
+            .map(|index| {
+                IndexedApp::new(
+                    format!("fixture {index:02}"),
+                    PathBuf::from(format!("fixture-{index}.lnk")),
+                )
+            })
+            .collect();
+        let draw = |palette: &mut Palette, apps: &[IndexedApp], events| {
+            let mut action = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 384.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    action = palette.draw(ctx, &registry, apps, 1.0, 1.0, 0.0, true, true, true);
+                },
+            );
+            let labels: Vec<_> = output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            (labels, action)
+        };
+        let (labels, _) = draw(&mut palette, &apps[..4], Vec::new());
+        assert!(labels.iter().any(|label| label == "fixture 04"));
+        assert!(!labels.iter().any(|label| label == "1 / 4"));
+
+        for index in 0..13 {
+            let events = if index == 0 {
+                vec![egui::Event::PointerMoved(pos2(120.0, 140.0))]
+            } else {
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: vec2(0.0, -1.0),
+                    modifiers: Modifiers::NONE,
+                }]
+            };
+            let (labels, _) = draw(&mut palette, &apps, events);
+            let expected = index.min(11);
+            assert_eq!(palette.selected, expected);
+            assert!(
+                (palette.first_visible..palette.first_visible + VISIBLE_RESULTS)
+                    .contains(&expected)
+            );
+            assert!(labels.contains(&format!("fixture {:02}", expected + 1)));
+            assert!(labels.contains(&format!("{} / 12", expected + 1)));
+        }
+        let (_, action) = draw(
+            &mut palette,
+            &apps,
+            vec![key(Key::ArrowUp), key(Key::Enter)],
+        );
+        assert!(
+            matches!(action, Some(Action::OpenIndexedApp(target, _)) if target == apps[10].target)
+        );
     }
 
     #[test]

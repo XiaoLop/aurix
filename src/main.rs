@@ -142,6 +142,12 @@ impl Launcher {
             ui::PluginSettings::new(platform::data_dir().as_deref(), &resource_root);
         let (plugins, diagnostics) = plugins::Registry::load(&plugin_root);
         plugins::log_diagnostics(&diagnostics);
+        if let Some(path) = storage::database_path() {
+            palette.load_usage(&path);
+        }
+        if let Some(directory) = platform::data_dir() {
+            palette.load_search_templates(&directory);
+        }
         let mut dock = ui::Dock::default();
         if let Some(error) = error {
             dock.set_notice("无法读取应用列表", error);
@@ -493,6 +499,10 @@ impl eframe::App for Launcher {
                     .run_command(&self.plugins.read().unwrap(), id, query, ctx);
             }
             Some(ui::Action::CopyCommandResult(text)) => ctx.copy_text(text),
+            Some(ui::Action::CopyResponsiveResult(id, text)) => {
+                ctx.copy_text(text);
+                self.palette.record_command_use(&id);
+            }
             Some(ui::Action::Capture(mode)) => self.request_capture(mode, now, ctx),
             Some(ui::Action::OpenSettings) => {
                 self.appearance_settings.refresh_startup();
@@ -501,9 +511,19 @@ impl eframe::App for Launcher {
                 }
                 self.settings_center.open(self.work_area);
             }
+            Some(ui::Action::OpenSearchUrl(url)) => {
+                match platform::SearchTarget::Shell(url).launch() {
+                    Ok(_) => self.change_visibility(false, now),
+                    Err(error) => self.palette.show_search_launch_error(&error),
+                }
+                ctx.request_repaint();
+            }
             Some(ui::Action::OpenIndexedApp(target, name)) => {
                 match target.launch() {
-                    Ok(true) => self.change_visibility(false, now),
+                    Ok(true) => {
+                        self.palette.record_app_launch(&target);
+                        self.change_visibility(false, now);
+                    }
                     Ok(false) => {}
                     Err(error) => self.palette.show_app_launch_error(&name, &error),
                 }

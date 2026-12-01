@@ -64,8 +64,16 @@ pub struct CommandId {
 }
 
 impl CommandId {
+    pub fn usage_key(&self) -> String {
+        format!("command:{}/{}", self.plugin, self.command)
+    }
+
     pub(crate) fn is_translation(&self) -> bool {
         self.plugin == "translation"
+    }
+
+    pub(crate) fn is_color_preview(&self) -> bool {
+        self.plugin == "utilities" && self.command == "color"
     }
 }
 
@@ -75,6 +83,14 @@ pub struct Command<'a> {
     pub description: &'a str,
     pub trigger: Trigger,
     pub is_fallback: bool,
+    pub uses_keyword: bool,
+}
+
+impl Command<'_> {
+    pub fn matches_title(&self, normalized_query: &str) -> bool {
+        self.title.to_lowercase() == normalized_query
+            || matches_pinyin(self.title, normalized_query, false)
+    }
 }
 
 #[derive(Default)]
@@ -163,6 +179,7 @@ enum QueryRule {
     Empty,
     Exact { values: Vec<String> },
     Prefix { values: Vec<String> },
+    Keyword { values: Vec<String> },
     Characters { allowed: String },
     Language { language: QueryLanguage },
 }
@@ -331,15 +348,13 @@ impl Registry {
                             description: &command.description,
                             trigger: command.trigger,
                             is_fallback: matches!(command.rules.query, QueryRule::Language { .. }),
+                            uses_keyword: matches!(command.rules.query, QueryRule::Keyword { .. }),
                         })
                 })
             })
             .collect();
         if !query.is_empty() {
-            matches.sort_by_cached_key(|command| {
-                command.title.to_lowercase() != query
-                    && !matches_pinyin(command.title, &query, false)
-            });
+            matches.sort_by_cached_key(|command| !command.matches_title(&query));
         }
         matches
     }
@@ -484,6 +499,12 @@ impl Rules {
                 QueryRule::Exact { values } | QueryRule::Prefix { values } => {
                     !values.is_empty() && values.iter().all(|value| !value.trim().is_empty())
                 }
+                QueryRule::Keyword { values } => {
+                    !values.is_empty()
+                        && values
+                            .iter()
+                            .all(|value| value.split_whitespace().count() == 1)
+                }
                 QueryRule::Characters { allowed } => !allowed.trim().is_empty(),
                 QueryRule::Any | QueryRule::Empty | QueryRule::Language { .. } => true,
             }
@@ -511,6 +532,9 @@ impl Rules {
                 QueryRule::Prefix { values } => values.iter().any(|value| query.starts_with(&value.trim().to_lowercase()))
                     || matches_pinyin(title, query, false)
                     || values.iter().any(|value| matches_pinyin(value, query, true)),
+                QueryRule::Keyword { values } => query.split_whitespace().next().is_some_and(|keyword| {
+                    values.iter().any(|value| keyword == value.trim().to_lowercase())
+                }),
                 QueryRule::Characters { allowed } => !query.is_empty()
                     && query.chars().all(|ch| ch.is_whitespace() || allowed.contains(ch)),
                 QueryRule::Language { language: QueryLanguage::Any } => query.chars().any(char::is_alphabetic),
