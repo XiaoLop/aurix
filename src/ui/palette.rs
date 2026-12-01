@@ -1517,6 +1517,7 @@ mod tests {
     #[test]
     fn dropping_a_batch_and_removing_one_preserves_the_other_files() {
         let ctx = Context::default();
+        let registry = Registry::default();
         let mut palette = Palette::default();
         let mut dropped = vec![pdf()];
         for name in ["two.pdf", "three.pdf"] {
@@ -1527,7 +1528,7 @@ mod tests {
         frame(
             &ctx,
             &mut palette,
-            &Registry::default(),
+            &registry,
             egui::RawInput {
                 dropped_files: dropped,
                 ..Default::default()
@@ -1543,7 +1544,30 @@ mod tests {
         };
         assert_eq!(captions(&palette), ["报告.PdF", "two.pdf", "three.pdf"]);
         assert_eq!(palette.commands.attachment_height(), ATTACHMENT_ROW_HEIGHT);
-        assert!(palette.commands.remove_attachment(1));
+        let remove_center = ctx
+            .read_response(Id::new("chip-rm").with(1_usize))
+            .unwrap()
+            .rect
+            .center();
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut palette,
+                &registry,
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(remove_center),
+                        egui::Event::PointerButton {
+                            pos: remove_center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+            );
+        }
         assert_eq!(captions(&palette), ["报告.PdF", "three.pdf"]);
         assert_eq!(palette.commands.attachments().len(), 2);
     }

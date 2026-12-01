@@ -115,11 +115,9 @@ fn exact_and_empty_queries_can_match_text_attachments() {
     assert!(!empty.matches("", "format", &[&input]));
 }
 
-#[test]
-fn batch_matching_and_execution_validate_the_same_count_limits() {
-    let root = TaskFiles::for_test();
+fn batch_fixture(root: &Path) -> Registry {
     fixture(
-        root.path(),
+        root,
         "batch",
         manifest(
             "batch",
@@ -134,14 +132,19 @@ fn batch_matching_and_execution_validate_the_same_count_limits() {
             }]),
         ),
     );
-    let (registry, errors) = Registry::load(root.path());
+    let (registry, errors) = Registry::load(root);
     assert!(errors.is_empty());
+    registry
+}
+
+#[test]
+fn batch_matching_and_execution_validate_the_same_count_limits() {
+    let root = TaskFiles::for_test();
+    let registry = batch_fixture(root.path());
     let files: Vec<_> = (0..4)
         .map(|index| Attachment::File(format!("file-{index}.png").into()))
         .collect();
-    let matches = |count| {
-        registry.matching("", &files[..count].iter().collect::<Vec<_>>())
-    };
+    let matches = |count| registry.matching("", &files[..count].iter().collect::<Vec<_>>());
     assert!(matches(1).is_empty());
     assert_eq!(matches(3).len(), 1);
     assert!(matches(4).is_empty());
@@ -152,4 +155,59 @@ fn batch_matching_and_execution_validate_the_same_count_limits() {
         eframe::egui::Context::default(),
     );
     assert!(matches!(error, Err(message) if message.contains("不符合命令条件")));
+}
+
+#[test]
+#[ignore = "requires the Python runtime described in README"]
+fn batch_plugin_receives_every_file_in_drop_order() {
+    use std::time::{Duration, Instant};
+
+    let root = TaskFiles::for_test();
+    let registry = batch_fixture(root.path());
+    fs::write(
+        root.path().join("batch/main.py"),
+        r#"from pathlib import Path
+
+def run(command_id, attachments, query, progress):
+    assert command_id == "all"
+    assert all(item["kind"] == "file" for item in attachments)
+    return "|".join(Path(item["path"]).read_text(encoding="utf-8") for item in attachments)
+"#,
+    )
+    .unwrap();
+    let attachments: Vec<_> = ["first", "second", "third"]
+        .into_iter()
+        .map(|text| {
+            let path = root.path().join(format!("{text}.txt"));
+            fs::write(&path, text).unwrap();
+            Attachment::File(path)
+        })
+        .collect();
+    let id = registry.matching("", &attachments.iter().collect::<Vec<_>>())[0]
+        .id
+        .clone();
+    let task = registry
+        .start(
+            id,
+            String::new(),
+            attachments,
+            eframe::egui::Context::default(),
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match task
+            .events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+        {
+            TaskEvent::Result(text) => {
+                assert_eq!(text, "first|second|third");
+                break;
+            }
+            TaskEvent::Error(error) => panic!("{error}"),
+            TaskEvent::Cancelled => panic!("batch plugin stopped without returning a result"),
+            TaskEvent::Progress(_) => {}
+        }
+    }
 }
