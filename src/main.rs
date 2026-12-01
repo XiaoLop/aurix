@@ -108,6 +108,9 @@ impl Launcher {
         if let Some(path) = storage::database_path() {
             palette.load_usage(&path);
         }
+        if let Some(directory) = platform::data_dir() {
+            palette.load_search_templates(&directory);
+        }
         let mut dock = ui::Dock::default();
         if let Some(error) = error {
             dock.set_notice("无法读取应用列表", error);
@@ -433,6 +436,13 @@ impl eframe::App for Launcher {
                 self.palette.record_command_use(&id);
             }
             Some(ui::Action::Capture(mode)) => self.request_capture(mode, now, ctx),
+            Some(ui::Action::OpenSearchUrl(url)) => {
+                match platform::SearchTarget::Shell(url).launch() {
+                    Ok(_) => self.change_visibility(false, now),
+                    Err(error) => self.palette.show_search_launch_error(&error),
+                }
+                ctx.request_repaint();
+            }
             Some(ui::Action::OpenIndexedApp(target, name)) => {
                 match target.launch() {
                     Ok(true) => {

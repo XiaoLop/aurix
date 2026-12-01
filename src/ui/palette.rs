@@ -1,6 +1,7 @@
 mod app_icons;
 mod commands;
 mod responsive;
+mod search_templates;
 pub(super) mod translation;
 
 use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, load_logo, pill_button};
@@ -26,6 +27,7 @@ use crate::{
 use app_icons::AppIcons;
 use commands::Commands;
 use responsive::ResponsiveCommands;
+use search_templates::{SearchMatch, SearchTemplates};
 use translation::Translation;
 
 const PILL_WIDTH: f32 = 228.0;
@@ -44,6 +46,7 @@ enum ResultKey {
     App(SearchTarget, String),
     Command(CommandId),
     Capture(CaptureMode),
+    SearchTemplate(String),
 }
 
 enum Candidate<'a> {
@@ -51,6 +54,7 @@ enum Candidate<'a> {
     Command(Command<'a>),
     Responsive(Command<'a>, Result<String, String>),
     Capture(CaptureMode),
+    SearchTemplate(SearchMatch),
 }
 
 impl Candidate<'_> {
@@ -61,6 +65,7 @@ impl Candidate<'_> {
                 ResultKey::Command(command.id.clone())
             }
             Self::Capture(mode) => ResultKey::Capture(*mode),
+            Self::SearchTemplate(result) => ResultKey::SearchTemplate(result.prefix.clone()),
         }
     }
 
@@ -73,6 +78,9 @@ impl Candidate<'_> {
                 &command.id == id
             }
             (Self::Capture(mode), ResultKey::Capture(key)) => mode == key,
+            (Self::SearchTemplate(result), ResultKey::SearchTemplate(prefix)) => {
+                &result.prefix == prefix
+            }
             _ => false,
         }
     }
@@ -89,6 +97,7 @@ impl Candidate<'_> {
             )),
             Self::Responsive(_, Err(_)) => None,
             Self::Capture(mode) => Some(Action::Capture(*mode)),
+            Self::SearchTemplate(result) => Some(Action::OpenSearchUrl(result.url.clone())),
         }
     }
 
@@ -126,6 +135,9 @@ impl Candidate<'_> {
                 "命令",
                 CYAN,
             ),
+            Self::SearchTemplate(result) => {
+                (&result.title, &result.url, Icon::Search, "网页", CYAN)
+            }
         }
     }
 }
@@ -144,10 +156,18 @@ pub struct Palette {
     translation: Translation,
     app_icons: AppIcons,
     usage: SearchUsage,
+    search_templates: SearchTemplates,
     logo: Option<egui::TextureHandle>,
 }
 
 impl Palette {
+    pub fn load_search_templates(&mut self, directory: &Path) {
+        match SearchTemplates::load(directory) {
+            Ok(templates) => self.search_templates = templates,
+            Err(error) => self.commands.set_notice(error),
+        }
+    }
+
     pub fn load_usage(&mut self, path: &Path) {
         match SearchUsage::open(path) {
             Ok(usage) => self.usage = usage,
@@ -223,6 +243,11 @@ impl Palette {
     pub fn show_app_launch_error(&mut self, name: &str, error: &LaunchError) {
         self.commands
             .set_notice(format!("无法启动 {name}：{}", error.source));
+    }
+
+    pub fn show_search_launch_error(&mut self, error: &LaunchError) {
+        self.commands
+            .set_notice(format!("无法打开网页：{}", error.source));
     }
 
     fn ime_blocks_navigation(&mut self, ctx: &Context, enabled: bool) -> bool {
@@ -976,7 +1001,12 @@ impl Palette {
         self.app_icons.load_requested(ctx);
         if matches!(
             action,
-            Some(Action::OpenIndexedApp(..) | Action::RunCommand(..) | Action::Capture(..))
+            Some(
+                Action::OpenIndexedApp(..)
+                    | Action::OpenSearchUrl(_)
+                    | Action::RunCommand(..)
+                    | Action::Capture(..)
+            )
         ) {
             if !matches!(&action, Some(Action::RunCommand(id, _)) if id.is_translation()) {
                 self.query.clear();
@@ -1016,6 +1046,11 @@ impl Palette {
         };
         let mut results = Vec::new();
         if attachments.is_empty() {
+            results.extend(
+                self.search_templates
+                    .matching(&self.query)
+                    .map(Candidate::SearchTemplate),
+            );
             results.extend(
                 CaptureMode::matching(&self.query).map(Candidate::Capture),
             );
@@ -1533,6 +1568,67 @@ mod tests {
                 .iter()
                 .any(|command| command.uses_keyword)
         );
+    }
+
+    #[test]
+    fn enter_dispatches_a_configured_search_template_with_one_encoded_keyword() {
+        let directory = std::env::temp_dir().join(format!(
+            "aurix-search-templates-fixture-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let config = directory.join("search-templates.json");
+        std::fs::write(&config, r#"[
+            {"prefix":"KB","label":"合成站点","url":"https://search.example.test/find?type=docs&q={query}"},
+            {"prefix":"gh","url":"https://override.example.test/?q={query}"}
+        ]"#).unwrap();
+        let ctx = Context::default();
+        let registry = registry();
+        let keyword = "合成 &lang=中文+#/搜索";
+        let mut palette = Palette {
+            query: format!("kb {keyword}"),
+            ..Default::default()
+        };
+        palette.load_search_templates(&directory);
+        assert!(
+            palette
+                .search_templates
+                .matching("gh tools")
+                .unwrap()
+                .url
+                .starts_with("https://override.example.test/")
+        );
+
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        let candidates = palette.results(&registry, &[]);
+        assert_eq!(
+            candidates[0].row().0,
+            format!("在 合成站点 搜索「{keyword}」")
+        );
+        let action = frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![key(Key::Enter)],
+                ..Default::default()
+            },
+        );
+        let Some(Action::OpenSearchUrl(url)) = action else {
+            panic!("回车应执行配置中的网页搜索模板");
+        };
+        let url = url::Url::parse(&url).unwrap();
+        assert_eq!(url.host_str(), Some("search.example.test"));
+        assert_eq!(url.path(), "/find");
+        assert_eq!(
+            url.query_pairs().into_owned().collect::<Vec<_>>(),
+            [("type".into(), "docs".into()), ("q".into(), keyword.into())]
+        );
+        assert!(url.fragment().is_none());
+        assert!(palette.query.is_empty());
+
+        std::fs::remove_file(config).unwrap();
+        std::fs::remove_dir(directory).unwrap();
     }
 
     #[test]
