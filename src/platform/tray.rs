@@ -104,7 +104,7 @@ impl TrayState {
             hIcon: self.icon,
             ..notification(self.window.get())
         };
-        for (index, unit) in "AURIX (Alt+X)".encode_utf16().enumerate() {
+        for (index, unit) in "AURIX".encode_utf16().enumerate() {
             data.szTip[index] = unit;
         }
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;

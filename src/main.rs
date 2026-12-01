@@ -98,6 +98,7 @@ struct Launcher {
     started_at: Instant,
     settings: std::io::Result<storage::Settings>,
     settings_center: ui::SettingsCenter,
+    shortcut_settings: ui::ShortcutSettings,
 }
 
 impl Launcher {
@@ -108,14 +109,15 @@ impl Launcher {
     ) -> std::io::Result<Self> {
         ui::configure(&cc.egui_ctx);
         let now = Instant::now();
-        let hotkey = platform::Hotkey::register(cc, events, instance)?;
+        let settings = storage::database_path()
+            .ok_or_else(|| std::io::Error::other("无法定位数据目录"))
+            .and_then(storage::Settings::open);
+        let mut hotkey = platform::Hotkey::register(cc, events, instance)?;
+        let shortcut_settings = ui::ShortcutSettings::load(settings.as_ref().ok(), &mut hotkey);
         let palette_window = hotkey.layered_window();
         let work_area = hotkey.work_area();
         let (catalog, error) = catalog::Catalog::load();
         let (shelf_catalog, shelf_error) = shelf::Shelf::load();
-        let settings = storage::database_path()
-            .ok_or_else(|| std::io::Error::other("无法定位数据目录"))
-            .and_then(storage::Settings::open);
         let plugin_root = plugins::resource_root()?.join("plugins");
         let (plugins, diagnostics) = plugins::Registry::load(&plugin_root);
         plugins::log_diagnostics(&diagnostics);
@@ -153,6 +155,7 @@ impl Launcher {
             started_at: now,
             settings,
             settings_center: ui::SettingsCenter::default(),
+            shortcut_settings,
         })
     }
 
@@ -477,15 +480,20 @@ impl eframe::App for Launcher {
             Some(ui::Action::Quit) => self.quit(ctx),
             None => {}
         }
-        self.settings_center.show(ctx, |ui| match &self.settings {
-            Ok(settings) => {
-                ui.label("数据目录");
-                let location = settings.path().parent().unwrap_or(settings.path());
-                ui.label(location.display().to_string());
+        self.settings_center.show(ctx, |ui| {
+            match &self.settings {
+                Ok(settings) => {
+                    ui.label("数据目录");
+                    let location = settings.path().parent().unwrap_or(settings.path());
+                    ui.label(location.display().to_string());
+                }
+                Err(error) => {
+                    ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
+                }
             }
-            Err(error) => {
-                ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
-            }
+            ui.separator();
+            self.shortcut_settings
+                .draw(ui, self.settings.as_mut().ok(), &mut self.hotkey);
         });
         if active {
             self.hotkey.keep_windows_above_pins(

@@ -2,9 +2,12 @@ use eframe::egui::{
     self, Context, Key, Modifiers, Ui, ViewportBuilder, ViewportCommand, ViewportId, vec2,
 };
 
-use crate::platform::WorkArea;
+use crate::{
+    platform::{Hotkey, Shortcut, ShortcutAction, WorkArea},
+    storage::Settings,
+};
 
-use super::ISLAND_BG;
+use super::{CORAL, ISLAND_BG, MINT, MUTED};
 
 const TITLE: &str = "AURIX 设置与工具中心";
 
@@ -65,4 +68,94 @@ impl SettingsCenter {
             },
         );
     }
+}
+
+pub struct ShortcutSettings {
+    fields: [(String, Option<Result<(), String>>); 2],
+}
+
+impl ShortcutSettings {
+    pub fn load(settings: Option<&Settings>, hotkey: &mut Hotkey) -> Self {
+        let fields = ShortcutAction::ALL.map(|action| {
+            let default = action.default_shortcut();
+            let loaded = settings
+                .map(|settings| settings.get(action.settings_key()))
+                .transpose()
+                .map(Option::flatten);
+            let (text, shortcut) = match loaded {
+                Ok(Some(text)) => {
+                    let parsed = text.parse::<Shortcut>().map_err(str::to_owned);
+                    (text, parsed)
+                }
+                Ok(None) => (default.to_string(), Ok(default)),
+                Err(error) => (default.to_string(), Err(error.to_string())),
+            };
+            let error = shortcut
+                .and_then(|shortcut| {
+                    hotkey
+                        .rebind(action, shortcut, || Ok(()))
+                        .map_err(|error| error.to_string())
+                })
+                .err();
+            (text, error.map(Err))
+        });
+        Self { fields }
+    }
+
+    pub fn draw(&mut self, ui: &mut Ui, settings: Option<&mut Settings>, hotkey: &mut Hotkey) {
+        ui.strong("全局快捷键");
+        ui.colored_label(MUTED, "输入组合键，例如 Ctrl+Alt+A 或 Ctrl+F9。");
+        let mut settings = settings;
+        for action in ShortcutAction::ALL {
+            let (text, status) = &mut self.fields[action as usize];
+            egui::Grid::new(action.settings_key())
+                .num_columns(3)
+                .min_col_width(90.0)
+                .show(ui, |ui| {
+                    ui.label(action.label());
+                    if ui
+                        .add_enabled(
+                            settings.is_some(),
+                            egui::TextEdit::singleline(text).desired_width(190.0),
+                        )
+                        .changed()
+                        && matches!(status, Some(Ok(())))
+                    {
+                        *status = None;
+                    }
+                    if let Some(settings) = settings.as_deref_mut()
+                        && ui.button("保存").clicked()
+                    {
+                        *status = Some(save_shortcut(action, text, settings, hotkey));
+                    }
+                    ui.end_row();
+                });
+            match status {
+                Some(Ok(())) => {
+                    ui.colored_label(MINT, "快捷键已生效");
+                }
+                Some(Err(message)) => {
+                    ui.colored_label(CORAL, message.as_str());
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+fn save_shortcut(
+    action: ShortcutAction,
+    text: &mut String,
+    settings: &mut Settings,
+    hotkey: &mut Hotkey,
+) -> Result<(), String> {
+    let shortcut = text.parse::<Shortcut>().map_err(str::to_owned)?;
+    let canonical = shortcut.to_string();
+    hotkey
+        .rebind(action, shortcut, || {
+            settings.save(&[(action.settings_key(), &canonical)])
+        })
+        .map_err(|error| error.to_string())?;
+    *text = canonical;
+    Ok(())
 }

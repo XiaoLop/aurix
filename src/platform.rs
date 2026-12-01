@@ -14,10 +14,7 @@ use windows_sys::Win32::{
     },
     UI::{
         HiDpi::GetDpiForWindow,
-        Input::KeyboardAndMouse::{
-            GetKeyState, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey,
-            VK_CONTROL, VK_MENU, VK_SHIFT,
-        },
+        Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
         WindowsAndMessaging::{
             FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
             MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW, SPI_GETCLIENTAREAANIMATION,
@@ -36,6 +33,7 @@ mod layered_window;
 mod monitor;
 mod ocr;
 mod shell;
+mod shortcuts;
 mod single_instance;
 mod system_usage;
 mod tray;
@@ -51,14 +49,14 @@ pub use shell::{
     BuiltinApp, LaunchError, LaunchOutcome, app_icon, builtin_icon, launch_app, launch_builtin,
     open_path, resolve_shortcut, same_path,
 };
+use shortcuts::ShortcutBindings;
+pub use shortcuts::{Shortcut, ShortcutAction};
 pub use single_instance::SingleInstance;
 use single_instance::{ACTIVATE_MESSAGE, ActivationListener};
 pub use system_usage::{USAGE_SAMPLE_INTERVAL, UsageMonitor};
 pub use tray::TrayAction;
 use tray::{TRAY_COMMAND, Tray};
 
-const HOTKEY_ID: i32 = 1;
-const CAPTURE_HOTKEY_ID: i32 = 2;
 // This Windows 11 attribute is newer than the SDK bindings in use.
 const DWMWA_REDIRECTIONBITMAP_ALPHA: u32 = 39;
 
@@ -67,6 +65,7 @@ pub struct HotkeyEvents {
     toggle: Cell<bool>,
     activate: Cell<bool>,
     capture: Cell<bool>,
+    shortcut_ids: [Cell<Option<usize>>; 2],
     tray_action: Cell<Option<TrayAction>>,
     clipboard: RefCell<Vec<Result<Attachment, String>>>,
     target: RefCell<Option<(HWND, egui::Context)>>,
@@ -81,10 +80,10 @@ impl HotkeyEvents {
                 && message.hwnd == *window
             {
                 match message.message {
-                    WM_HOTKEY if message.wParam == HOTKEY_ID as usize => {
+                    WM_HOTKEY if self.shortcut_ids[0].get() == Some(message.wParam) => {
                         self.toggle.set(!self.toggle.get());
                     }
-                    WM_HOTKEY if message.wParam == CAPTURE_HOTKEY_ID as usize => {
+                    WM_HOTKEY if self.shortcut_ids[1].get() == Some(message.wParam) => {
                         self.capture.set(true);
                     }
                     ACTIVATE_MESSAGE => self.activate.set(true),
@@ -172,6 +171,7 @@ fn read_clipboard_image() -> Result<Option<Attachment>, String> {
 pub struct Hotkey {
     window: HWND,
     events: Rc<HotkeyEvents>,
+    shortcuts: ShortcutBindings,
     _activation: ActivationListener,
     _tray: Option<Tray>,
 }
@@ -188,23 +188,6 @@ impl Hotkey {
         };
         let window = handle.hwnd.get() as HWND;
         let activation = instance.listen(window)?;
-        let result =
-            unsafe { RegisterHotKey(window, HOTKEY_ID, MOD_ALT | MOD_NOREPEAT, u32::from(b'X')) };
-        if result == 0 {
-            return Err(io::Error::other(format!(
-                "Could not register Alt+X. Close any app using the same shortcut and restart AURIX.\n\n{}",
-                io::Error::last_os_error()
-            )));
-        }
-        // The command remains available from the palette if this shortcut is already taken.
-        unsafe {
-            RegisterHotKey(
-                window,
-                CAPTURE_HOTKEY_ID,
-                MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
-                u32::from(b'X'),
-            );
-        }
         events.target.replace(Some((window, cc.egui_ctx.clone())));
         let tray = Tray::new(window)
             .inspect_err(|error| eprintln!("Could not initialize the AURIX tray: {error}"))
@@ -212,9 +195,21 @@ impl Hotkey {
         Ok(Self {
             window,
             events,
+            shortcuts: ShortcutBindings::default(),
             _activation: activation,
             _tray: tray,
         })
+    }
+
+    pub fn rebind(
+        &mut self,
+        action: ShortcutAction,
+        shortcut: Shortcut,
+        save: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let id = self.shortcuts.rebind(self.window, action, shortcut, save)?;
+        self.events.shortcut_ids[action as usize].set(Some(id));
+        Ok(())
     }
 
     pub fn take_toggle(&self) -> bool {
@@ -317,10 +312,6 @@ fn enable_redirection_alpha(window: HWND) -> bool {
 
 impl Drop for Hotkey {
     fn drop(&mut self) {
-        unsafe {
-            UnregisterHotKey(self.window, HOTKEY_ID);
-            UnregisterHotKey(self.window, CAPTURE_HOTKEY_ID);
-        }
         self.events.target.replace(None);
     }
 }
