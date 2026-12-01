@@ -3,7 +3,7 @@ use eframe::egui::{
 };
 
 use crate::{
-    platform::{Hotkey, Shortcut, ShortcutAction, WorkArea},
+    platform::{self, Hotkey, Shortcut, ShortcutAction, WorkArea},
     storage::Settings,
 };
 
@@ -158,4 +158,144 @@ fn save_shortcut(
         .map_err(|error| error.to_string())?;
     *text = canonical;
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Appearance {
+    pub shelf: bool,
+    pub system_usage: bool,
+    pub power_saving: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            shelf: true,
+            system_usage: true,
+            power_saving: false,
+        }
+    }
+}
+
+impl Appearance {
+    fn load(settings: &Settings) -> std::io::Result<Self> {
+        let defaults = Self::default();
+        let read = |key, default| -> std::io::Result<bool> {
+            Ok(settings
+                .get(key)?
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(default))
+        };
+        Ok(Self {
+            shelf: read("appearance.shelf", defaults.shelf)?,
+            system_usage: read("appearance.system_usage", defaults.system_usage)?,
+            power_saving: read("appearance.power_saving", defaults.power_saving)?,
+        })
+    }
+
+    fn save(self, settings: &mut Settings) -> std::io::Result<()> {
+        settings.save(&[
+            ("appearance.shelf", self.shelf.to_string().as_str()),
+            (
+                "appearance.system_usage",
+                self.system_usage.to_string().as_str(),
+            ),
+            (
+                "appearance.power_saving",
+                self.power_saving.to_string().as_str(),
+            ),
+        ])
+    }
+}
+
+pub struct AppearanceSettings {
+    pub appearance: Appearance,
+    appearance_error: Option<String>,
+    startup: std::io::Result<bool>,
+    startup_error: Option<String>,
+}
+
+impl AppearanceSettings {
+    pub fn load(settings: Option<&Settings>) -> Self {
+        let stored = settings.map(Appearance::load).transpose();
+        let (appearance, appearance_error) = match stored {
+            Ok(appearance) => (appearance.unwrap_or_default(), None),
+            Err(error) => (Appearance::default(), Some(error.to_string())),
+        };
+        Self {
+            appearance,
+            appearance_error,
+            startup: Ok(false),
+            startup_error: None,
+        }
+    }
+
+    pub fn refresh_startup(&mut self) {
+        self.startup = platform::startup_enabled();
+        self.startup_error = None;
+    }
+
+    pub fn draw(&mut self, ui: &mut Ui, settings: Option<&mut Settings>) {
+        ui.strong("外观");
+        let mut next = self.appearance;
+        ui.add_enabled_ui(settings.is_some(), |ui| {
+            ui.checkbox(&mut next.shelf, "显示资源架");
+            ui.checkbox(&mut next.system_usage, "在资源架显示系统监控");
+            ui.checkbox(&mut next.power_saving, "节能动画")
+                .on_hover_text("静置时停止 Logo、状态指示和频谱动画");
+        });
+        if let Some(settings) = settings
+            && next != self.appearance
+        {
+            match next.save(settings) {
+                Ok(()) => {
+                    self.appearance = next;
+                    self.appearance_error = None;
+                }
+                Err(error) => self.appearance_error = Some(error.to_string()),
+            }
+        }
+        if let Some(error) = &self.appearance_error {
+            ui.colored_label(CORAL, error);
+        }
+        ui.separator();
+        ui.strong("启动");
+        match &mut self.startup {
+            Ok(current) => {
+                let mut new = *current;
+                if ui
+                    .checkbox(&mut new, "登录 Windows 时在后台启动 AURIX")
+                    .changed()
+                {
+                    match platform::set_startup_enabled(new) {
+                        Ok(()) => {
+                            *current = new;
+                            self.startup_error = None;
+                        }
+                        Err(error) => self.startup_error = Some(format!("无法更新启动项：{error}")),
+                    }
+                }
+            }
+            Err(error) => {
+                ui.colored_label(CORAL, format!("无法读取启动项：{error}"));
+            }
+        }
+        if let Some(error) = &self.startup_error {
+            ui.colored_label(CORAL, error);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn appearance_defaults_and_all_toggles_round_trip() {
+    let mut settings = Settings::open(":memory:".into()).unwrap();
+    assert_eq!(Appearance::load(&settings).unwrap(), Appearance::default());
+    let changed = Appearance {
+        shelf: false,
+        system_usage: false,
+        power_saving: true,
+    };
+    changed.save(&mut settings).unwrap();
+    assert_eq!(Appearance::load(&settings).unwrap(), changed);
 }

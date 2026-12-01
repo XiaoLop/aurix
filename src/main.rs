@@ -48,17 +48,29 @@ fn main() {
             return;
         }
     };
+    let open_at_start = !std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == platform::STARTUP_ARGUMENT);
     let events = Rc::new(platform::HotkeyEvents::default());
     let hook_events = Rc::clone(&events);
     let options = eframe::NativeOptions {
-        viewport: window("AURIX", PALETTE).with_drag_and_drop(true),
+        viewport: window("AURIX", PALETTE)
+            .with_drag_and_drop(true)
+            .with_visible(open_at_start),
         event_loop_builder: Some(Box::new(move |builder| hook_events.install(builder))),
         ..Default::default()
     };
     if let Err(error) = eframe::run_native(
         "AURIX",
         options,
-        Box::new(|cc| Ok(Box::new(Launcher::new(cc, events, &instance)?))),
+        Box::new(|cc| {
+            Ok(Box::new(Launcher::new(
+                cc,
+                events,
+                &instance,
+                open_at_start,
+            )?))
+        }),
     ) {
         platform::show_error(&error.to_string());
     }
@@ -99,6 +111,7 @@ struct Launcher {
     settings: std::io::Result<storage::Settings>,
     settings_center: ui::SettingsCenter,
     shortcut_settings: ui::ShortcutSettings,
+    appearance_settings: ui::AppearanceSettings,
 }
 
 impl Launcher {
@@ -106,6 +119,7 @@ impl Launcher {
         cc: &eframe::CreationContext<'_>,
         events: Rc<platform::HotkeyEvents>,
         instance: &platform::SingleInstance,
+        open_at_start: bool,
     ) -> std::io::Result<Self> {
         ui::configure(&cc.egui_ctx);
         let now = Instant::now();
@@ -114,6 +128,7 @@ impl Launcher {
             .and_then(storage::Settings::open);
         let mut hotkey = platform::Hotkey::register(cc, events, instance)?;
         let shortcut_settings = ui::ShortcutSettings::load(settings.as_ref().ok(), &mut hotkey);
+        let appearance_settings = ui::AppearanceSettings::load(settings.as_ref().ok());
         let palette_window = hotkey.layered_window();
         let work_area = hotkey.work_area();
         let (catalog, error) = catalog::Catalog::load();
@@ -126,6 +141,8 @@ impl Launcher {
             dock.set_notice("无法读取应用列表", error);
         }
         let mut shelf = ui::Shelf::default();
+        let appearance = appearance_settings.appearance;
+        shelf.set_usage_enabled(appearance.shelf && appearance.system_usage);
         if let Some(error) = shelf_error {
             shelf.set_notice("无法读取资源架数据", error);
         }
@@ -133,7 +150,11 @@ impl Launcher {
         app_index.refresh(&cc.egui_ctx);
         Ok(Self {
             hotkey,
-            motion: Motion::new(now),
+            motion: Motion::new(
+                now,
+                open_at_start,
+                appearance_settings.appearance.power_saving,
+            ),
             work_area,
             palette: ui::Palette::default(),
             plugins: Arc::new(plugins),
@@ -142,8 +163,8 @@ impl Launcher {
             shelf_catalog,
             dock,
             shelf,
-            windows_visible: true,
-            focus_palette_frames: FOCUS_ATTEMPTS,
+            windows_visible: open_at_start,
+            focus_palette_frames: if open_at_start { FOCUS_ATTEMPTS } else { 0 },
             quitting: false,
             palette_window,
             dock_window: platform::SideWindow::new(DOCK_TITLE),
@@ -156,6 +177,7 @@ impl Launcher {
             settings,
             settings_center: ui::SettingsCenter::default(),
             shortcut_settings,
+            appearance_settings,
         })
     }
 
@@ -223,6 +245,7 @@ impl eframe::App for Launcher {
             return;
         }
         let now = Instant::now();
+        let appearance = self.appearance_settings.appearance;
         let tray_action = self.hotkey.take_tray_action();
         if matches!(tray_action, Some(platform::TrayAction::Exit)) {
             self.quit(ctx);
@@ -364,6 +387,7 @@ impl eframe::App for Launcher {
 
         let shelf_slide = self.motion.slide(0.06);
         let shelf_position = layout.shelf + vec2((1.0 - shelf_slide) * SHELF.x, 0.0);
+        let shelf_visible = active && appearance.shelf;
 
         // Keep both native viewports available so the next wake can reuse their GL surfaces.
         let dock_action = ctx.show_viewport_immediate(
@@ -400,11 +424,11 @@ impl eframe::App for Launcher {
             ViewportId::from_hash_of("aurix-shelf"),
             window(SHELF_TITLE, SHELF)
                 .with_drag_and_drop(false)
-                .with_visible(active)
+                .with_visible(shelf_visible)
                 .with_active(false),
             |ctx, _| {
                 let alpha = self.shelf_window.prepare();
-                if active {
+                if shelf_visible {
                     self.shelf_window
                         .place(self.work_area, shelf_position, Some(SHELF));
                     self.shelf_window.paint_layered(ctx);
@@ -413,14 +437,18 @@ impl eframe::App for Launcher {
                     self.dock.close_menu();
                     ctx.request_repaint_of(ViewportId::ROOT);
                 }
-                let drops = self.shelf_window.app_drops(ctx).unwrap_or_else(|error| {
-                    self.shelf.set_notice("无法接收桌面拖放", error);
+                let drops = if appearance.shelf {
+                    self.shelf_window.app_drops(ctx).unwrap_or_else(|error| {
+                        self.shelf.set_notice("无法接收桌面拖放", error);
+                        platform::AppDrops::default()
+                    })
+                } else {
                     platform::AppDrops::default()
-                });
+                };
                 self.shelf.draw(
                     ctx,
                     &mut self.shelf_catalog,
-                    self.motion.open,
+                    self.motion.open && appearance.shelf,
                     !self.motion.micro_animations(),
                     alpha,
                     drops,
@@ -439,7 +467,7 @@ impl eframe::App for Launcher {
             &mut self.shelf_catalog,
             shelf_position,
             self.work_area,
-            self.motion.open,
+            self.motion.open && appearance.shelf,
         );
         action = panel_action
             .or(shelf_panel_action)
@@ -452,7 +480,10 @@ impl eframe::App for Launcher {
             }
             Some(ui::Action::CopyCommandResult(text)) => ctx.copy_text(text),
             Some(ui::Action::Capture(mode)) => self.request_capture(mode, now, ctx),
-            Some(ui::Action::OpenSettings) => self.settings_center.open(self.work_area),
+            Some(ui::Action::OpenSettings) => {
+                self.appearance_settings.refresh_startup();
+                self.settings_center.open(self.work_area);
+            }
             Some(ui::Action::OpenIndexedApp(target, name)) => {
                 match target.launch() {
                     Ok(true) => self.change_visibility(false, now),
@@ -494,7 +525,17 @@ impl eframe::App for Launcher {
             ui.separator();
             self.shortcut_settings
                 .draw(ui, self.settings.as_mut().ok(), &mut self.hotkey);
+            ui.separator();
+            self.appearance_settings
+                .draw(ui, self.settings.as_mut().ok());
         });
+        let updated = self.appearance_settings.appearance;
+        if appearance != updated {
+            self.motion.power_saving = updated.power_saving;
+            self.shelf
+                .set_usage_enabled(updated.shelf && updated.system_usage);
+            ctx.request_repaint();
+        }
         if active {
             self.hotkey.keep_windows_above_pins(
                 &self.dock_window,
@@ -588,12 +629,12 @@ struct Motion {
 }
 
 impl Motion {
-    fn new(now: Instant) -> Self {
+    fn new(now: Instant, open: bool, power_saving: bool) -> Self {
         Self {
-            open: true,
+            open,
             progress: 0.0,
             reduce_motion: platform::reduce_motion(),
-            power_saving: false,
+            power_saving,
             last_frame: now,
         }
     }
@@ -658,7 +699,7 @@ impl Motion {
 #[cfg(test)]
 #[test]
 fn repaint_slows_only_while_settled() {
-    let mut motion = Motion::new(Instant::now());
+    let mut motion = Motion::new(Instant::now(), true, false);
     motion.reduce_motion = false;
     assert_eq!(motion.repaint_delay(true, false), Some(INTERACTIVE_REPAINT));
     motion.progress = 1.0;

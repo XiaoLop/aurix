@@ -29,7 +29,8 @@ const FOLDER_CARD_WIDTH: f32 = 86.0;
 const FOLDER_CARD_HEIGHT: f32 = 68.0;
 
 pub struct Shelf {
-    usage_gauges: UsageGauges,
+    usage_gauges: Option<UsageGauges>,
+    usage_enabled: bool,
     locate: Option<ShelfItemId>,
     highlighted: Option<ShelfItemId>,
     dragging: Option<ShelfItemId>,
@@ -42,7 +43,8 @@ pub struct Shelf {
 impl Default for Shelf {
     fn default() -> Self {
         Self {
-            usage_gauges: UsageGauges::default(),
+            usage_gauges: None,
+            usage_enabled: true,
             locate: None,
             highlighted: None,
             dragging: None,
@@ -211,6 +213,13 @@ impl Shelf {
         self.dragging.is_some()
     }
 
+    pub fn set_usage_enabled(&mut self, enabled: bool) {
+        self.usage_enabled = enabled;
+        if !enabled {
+            self.usage_gauges = None;
+        }
+    }
+
     pub fn draw(
         &mut self,
         ctx: &Context,
@@ -239,7 +248,12 @@ impl Shelf {
                 }
             }
 
-            let usage_bottom = self.usage_gauges.draw(ui, bounds, enabled, reduce_motion);
+            if self.usage_enabled && enabled && self.usage_gauges.is_none() {
+                self.usage_gauges = Some(UsageGauges::default());
+            }
+            let usage_bottom = self.usage_gauges.as_mut().map_or(bounds.top() + 8.0, |gauges| {
+                gauges.draw(ui, bounds, enabled, reduce_motion)
+            });
             self.draw_contents(ui, catalog, enabled, bounds, usage_bottom, &mut action);
             action
         })
