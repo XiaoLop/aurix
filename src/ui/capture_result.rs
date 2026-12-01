@@ -4,13 +4,13 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Align, Color32, Context, Layout, Rect, RichText, Stroke, StrokeKind, TextureHandle, Ui,
-    UiBuilder, ViewportBuilder, ViewportId, pos2, vec2,
+    self, Align, Color32, Context, Layout, Pos2, Rect, RichText, Stroke, StrokeKind, TextureHandle,
+    Ui, UiBuilder, ViewportBuilder, ViewportId, pos2, vec2,
 };
 use image::RgbaImage;
 
 use crate::{
-    platform::{self, Hotkey, Ocr},
+    platform::{Hotkey, Ocr, WorkArea},
     plugins::Registry,
 };
 
@@ -36,6 +36,7 @@ struct Content {
     translation: Translation,
     copied_until: f64,
     themed: bool,
+    placement: Option<(WorkArea, Vec<u16>, Pos2)>,
 }
 
 enum Source {
@@ -71,13 +72,15 @@ impl CaptureResult {
             Ok(ocr) => Source::Reading(ocr),
             Err(error) => Source::Failed(format!("无法启动文字识别：{error}")),
         };
-        let area = platform::work_area();
+        let work_area = hotkey.work_area();
+        let area = work_area.logical();
         let size = vec2(900.0, 500.0).min(area.size() * 0.9);
+        let title = format!("AURIX {}", mode.title());
+        let native_title = title.encode_utf16().chain([0]).collect();
         let viewport = ViewportBuilder::default()
-            .with_title(format!("AURIX {}", mode.title()))
+            .with_title(title)
             .with_inner_size(size)
             .with_min_inner_size(vec2(520.0, 290.0).min(size))
-            .with_position(area.center() - size / 2.0)
             .with_drag_and_drop(false);
         Self {
             viewport,
@@ -89,6 +92,7 @@ impl CaptureResult {
                 translation: Translation::default(),
                 copied_until: 0.0,
                 themed: false,
+                placement: Some((work_area, native_title, area.center() - size / 2.0)),
             }))),
         }
     }
@@ -146,6 +150,11 @@ impl Content {
     }
 
     fn draw(&mut self, ctx: &Context) {
+        if let Some((area, ref title, position)) = self.placement
+            && area.place_named(title, position)
+        {
+            self.placement = None;
+        }
         if !self.themed {
             ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
             self.themed = true;

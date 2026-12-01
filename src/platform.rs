@@ -4,7 +4,7 @@ use std::{
     rc::Rc,
 };
 
-use eframe::egui::{self, Rect, pos2};
+use eframe::egui::{self, Pos2, Vec2};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
@@ -13,7 +13,7 @@ use windows_sys::Win32::{
         Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn},
     },
     UI::{
-        HiDpi::{GetDpiForSystem, GetDpiForWindow},
+        HiDpi::GetDpiForWindow,
         Input::KeyboardAndMouse::{
             GetKeyState, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey,
             VK_CONTROL, VK_MENU, VK_SHIFT,
@@ -21,8 +21,7 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
             MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW, SPI_GETCLIENTAREAANIMATION,
-            SPI_GETWORKAREA, SW_HIDE, ShowWindow, SystemParametersInfoW, WM_HOTKEY, WM_KEYDOWN,
-            WM_PAINT,
+            SW_HIDE, ShowWindow, SystemParametersInfoW, WM_HOTKEY, WM_KEYDOWN, WM_PAINT,
         },
     },
 };
@@ -34,6 +33,7 @@ mod app_drop;
 mod app_index;
 mod capture;
 mod layered_window;
+mod monitor;
 mod ocr;
 mod shell;
 mod single_instance;
@@ -45,6 +45,7 @@ pub use app_drop::AppDrops;
 pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget, matching_apps};
 pub(super) use capture::{Capture, PinnedCapture, copy_image};
 pub(super) use layered_window::LayeredWindow;
+pub use monitor::WorkArea;
 pub(super) use ocr::Ocr;
 pub use shell::{
     BuiltinApp, LaunchError, LaunchOutcome, app_icon, builtin_icon, launch_app, launch_builtin,
@@ -292,6 +293,14 @@ impl Hotkey {
     pub fn layered_window(&self) -> LayeredWindow {
         LayeredWindow::new(self.window, true)
     }
+
+    pub fn work_area(&self) -> WorkArea {
+        WorkArea::for_cursor(self.window)
+    }
+
+    pub fn place(&self, area: WorkArea, position: Pos2, size: Vec2) {
+        area.place(self.window, position, Some(size));
+    }
 }
 
 fn enable_redirection_alpha(window: HWND) -> bool {
@@ -335,20 +344,6 @@ pub fn data_dir() -> Option<std::path::PathBuf> {
                 }
             })
         })
-}
-
-pub fn work_area() -> Rect {
-    let mut bounds = RECT::default();
-    let result =
-        unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, ptr::from_mut(&mut bounds).cast(), 0) };
-    if result == 0 {
-        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1280.0, 720.0));
-    }
-    let scale = unsafe { GetDpiForSystem() }.max(96) as f32 / 96.0;
-    Rect::from_min_max(
-        pos2(bounds.left as f32 / scale, bounds.top as f32 / scale),
-        pos2(bounds.right as f32 / scale, bounds.bottom as f32 / scale),
-    )
 }
 
 pub fn reduce_motion() -> bool {
@@ -417,6 +412,12 @@ impl SideWindow {
             self.apply_popup_region(radius);
         }
         self.alpha
+    }
+
+    pub fn place(&self, area: WorkArea, position: Pos2, size: Option<Vec2>) {
+        if !self.window.is_null() {
+            area.place(self.window, position, size);
+        }
     }
 
     pub fn paint_layered(&self, ctx: &egui::Context) {

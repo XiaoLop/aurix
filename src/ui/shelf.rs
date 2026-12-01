@@ -980,6 +980,7 @@ impl Shelf {
         ctx: &Context,
         catalog: &mut ShelfCatalog,
         shelf_position: Pos2,
+        work_area: crate::platform::WorkArea,
         enabled: bool,
     ) -> Option<Action> {
         if !enabled {
@@ -996,9 +997,12 @@ impl Shelf {
         };
 
         // Position panel immediately to the left of the shelf window
+        let area = work_area.logical();
         let panel_pos = pos2(
-            shelf_position.x - panel_size.x - 8.0,
-            shelf_position.y + 12.0 + self.panel_offset_y,
+            (shelf_position.x - panel_size.x - 8.0)
+                .clamp(area.left(), (area.right() - panel_size.x).max(area.left())),
+            (shelf_position.y + 12.0 + self.panel_offset_y)
+                .clamp(area.top(), (area.bottom() - panel_size.y).max(area.top())),
         );
 
         ctx.show_viewport_immediate(
@@ -1006,7 +1010,6 @@ impl Shelf {
             ViewportBuilder::default()
                 .with_title(PANEL_TITLE)
                 .with_inner_size(panel_size)
-                .with_position(panel_pos)
                 .with_decorations(false)
                 .with_transparent(true)
                 .with_resizable(false)
@@ -1014,6 +1017,7 @@ impl Shelf {
                 .with_taskbar(false),
             |ctx, _| {
                 let alpha = self.panel_window.prepare();
+                self.panel_window.place(work_area, panel_pos, None);
                 if ctx.input_mut(|input| {
                     input.viewport().close_requested()
                         || input.consume_key(Modifiers::NONE, Key::Escape)

@@ -75,7 +75,7 @@ fn window(title: &str, size: Vec2) -> ViewportBuilder {
 struct Launcher {
     hotkey: platform::Hotkey,
     motion: Motion,
-    work_area: Rect,
+    work_area: platform::WorkArea,
     palette: ui::Palette,
     plugins: Arc<plugins::Registry>,
     app_index: platform::AppIndex,
@@ -86,8 +86,6 @@ struct Launcher {
     windows_visible: bool,
     focus_palette_frames: u8,
     quitting: bool,
-    last_palette_position: Option<Pos2>,
-    palette_height: f32,
     palette_window: platform::LayeredWindow,
     dock_window: platform::SideWindow,
     shelf_window: platform::SideWindow,
@@ -108,6 +106,7 @@ impl Launcher {
         let now = Instant::now();
         let hotkey = platform::Hotkey::register(cc, events, instance)?;
         let palette_window = hotkey.layered_window();
+        let work_area = hotkey.work_area();
         let (catalog, error) = catalog::Catalog::load();
         let (shelf_catalog, shelf_error) = shelf::Shelf::load();
         let plugin_root = plugins::resource_root()?.join("plugins");
@@ -126,7 +125,7 @@ impl Launcher {
         Ok(Self {
             hotkey,
             motion: Motion::new(now),
-            work_area: platform::work_area(),
+            work_area,
             palette: ui::Palette::default(),
             plugins: Arc::new(plugins),
             app_index,
@@ -137,8 +136,6 @@ impl Launcher {
             windows_visible: true,
             focus_palette_frames: FOCUS_ATTEMPTS,
             quitting: false,
-            last_palette_position: None,
-            palette_height: PALETTE.y,
             palette_window,
             dock_window: platform::SideWindow::new(DOCK_TITLE),
             shelf_window: platform::SideWindow::new(SHELF_TITLE),
@@ -156,10 +153,10 @@ impl Launcher {
     }
 
     fn change_visibility(&mut self, open: bool, now: Instant) {
-        if open && !self.motion.open {
-            self.work_area = platform::work_area();
+        if open {
+            self.work_area = self.hotkey.work_area();
             self.focus_palette_frames = FOCUS_ATTEMPTS;
-        } else if !open {
+        } else {
             self.focus_palette_frames = 0;
         }
         if open != self.motion.open {
@@ -235,9 +232,8 @@ impl eframe::App for Launcher {
         {
             if !self.motion.open {
                 self.app_index.refresh(ctx);
-                self.change_visibility(true, now);
             }
-            self.focus_palette_frames = FOCUS_ATTEMPTS;
+            self.change_visibility(true, now);
         }
         if self.hotkey.take_capture() {
             self.request_capture(ui::CaptureMode::Copy, now, ctx);
@@ -291,7 +287,8 @@ impl eframe::App for Launcher {
             &hovered_paths,
             has_dropped_paths,
         );
-        let target = Layout::for_area(self.work_area, self.dock.height(&self.catalog));
+        let area = self.work_area.logical();
+        let target = Layout::for_area(area, self.dock.height(&self.catalog));
         let animation_time = if active && !self.motion.reduce_motion {
             0.16
         } else {
@@ -302,15 +299,11 @@ impl eframe::App for Launcher {
             target.dock_height,
             animation_time,
         );
-        let layout = Layout::for_area(self.work_area, dock_height.round());
+        let layout = Layout::for_area(area, dock_height.round());
         let palette_slide = self.motion.slide(0.0);
         let palette_morph = self.motion.spring(0.0);
         let palette_opacity = self.motion.opacity(0.0);
         let palette_position = layout.palette - vec2(0.0, (1.0 - palette_slide) * 56.0);
-        if self.last_palette_position != Some(palette_position) {
-            ctx.send_viewport_cmd(WindowCommand::OuterPosition(palette_position));
-            self.last_palette_position = Some(palette_position);
-        }
         let mut focus = false;
         if self.motion.open && self.focus_palette_frames > 0 {
             let viewport_focused = ctx.input(|input| input.viewport().focused == Some(true));
@@ -344,11 +337,12 @@ impl eframe::App for Launcher {
         let palette_height = self.palette.viewport_height();
         // Submit the fully transparent last frame before hiding the native window.
         if paint_palette {
+            self.hotkey.place(
+                self.work_area,
+                palette_position,
+                vec2(PALETTE.x, palette_height),
+            );
             self.palette_window.paint(ctx);
-        }
-        if self.palette_height != palette_height {
-            ctx.send_viewport_cmd(WindowCommand::InnerSize(vec2(PALETTE.x, palette_height)));
-            self.palette_height = palette_height;
         }
 
         let dock_slide = self.motion.slide(0.04);
@@ -362,12 +356,16 @@ impl eframe::App for Launcher {
             ViewportId::from_hash_of("aurix-dock"),
             window(DOCK_TITLE, vec2(DOCK_WIDTH, layout.dock_height))
                 .with_drag_and_drop(false)
-                .with_position(dock_position)
                 .with_visible(active)
                 .with_active(false),
             |ctx, _| {
                 let alpha = self.dock_window.prepare();
                 if active {
+                    self.dock_window.place(
+                        self.work_area,
+                        dock_position,
+                        Some(vec2(DOCK_WIDTH, layout.dock_height)),
+                    );
                     self.dock_window.paint_layered(ctx);
                 }
                 let drops = self.dock_window.app_drops(ctx).unwrap_or_else(|error| {
@@ -388,12 +386,13 @@ impl eframe::App for Launcher {
             ViewportId::from_hash_of("aurix-shelf"),
             window(SHELF_TITLE, SHELF)
                 .with_drag_and_drop(false)
-                .with_position(shelf_position)
                 .with_visible(active)
                 .with_active(false),
             |ctx, _| {
                 let alpha = self.shelf_window.prepare();
                 if active {
+                    self.shelf_window
+                        .place(self.work_area, shelf_position, Some(SHELF));
                     self.shelf_window.paint_layered(ctx);
                 }
                 if self.dock.has_menu_panel() && ctx.input(|input| input.pointer.any_pressed()) {
@@ -425,6 +424,7 @@ impl eframe::App for Launcher {
             ctx,
             &mut self.shelf_catalog,
             shelf_position,
+            self.work_area,
             self.motion.open,
         );
         action = panel_action

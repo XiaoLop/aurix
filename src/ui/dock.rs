@@ -1096,7 +1096,7 @@ impl Dock {
         ctx: &Context,
         catalog: &mut Catalog,
         position: Pos2,
-        area: Rect,
+        work_area: crate::platform::WorkArea,
         enabled: bool,
     ) -> Option<Action> {
         if !enabled {
@@ -1120,15 +1120,16 @@ impl Dock {
             Panel::Edit(edit) => vec2(336.0, if edit.path.is_some() { 266.0 } else { 200.0 }),
             Panel::Notice { .. } => vec2(336.0, 238.0),
         };
+        let area = work_area.logical();
+        let panel_x = position.x.clamp(area.left(), (area.right() - panel_size.x).max(area.left()));
         let panel_y = (position.y + self.panel_offset_y)
             .clamp(area.top(), (area.bottom() - panel_size.y).max(area.top()));
-        let panel_pos = pos2(position.x, panel_y);
+        let panel_pos = pos2(panel_x, panel_y);
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("aurix-dock-management"),
             ViewportBuilder::default()
                 .with_title(PANEL_TITLE)
                 .with_inner_size(panel_size)
-                .with_position(panel_pos)
                 .with_decorations(false)
                 .with_transparent(true)
                 .with_resizable(false)
@@ -1136,6 +1137,7 @@ impl Dock {
                 .with_taskbar(false),
             |ctx, _| {
                 let alpha = self.panel_window.prepare();
+                self.panel_window.place(work_area, panel_pos, None);
                 if self.panel_opened_this_frame {
                     if is_menu {
                         ctx.send_viewport_cmd(ViewportCommand::Focus);
