@@ -30,6 +30,8 @@ const SHELF_TITLE: &str = "AURIX Files";
 const SIDE_RADIUS: u8 = 24;
 const SIDE_INSET: u8 = 2;
 const FOCUS_ATTEMPTS: u8 = 12;
+const INTERACTIVE_REPAINT: Duration = Duration::from_millis(16);
+const IDLE_REPAINT: Duration = Duration::from_millis(60);
 
 #[derive(Clone, Copy)]
 enum Edge {
@@ -262,14 +264,7 @@ impl eframe::App for Launcher {
                 ctx.request_repaint();
             }
         }
-        if self.motion.progress != f32::from(self.motion.open) {
-            ctx.request_repaint();
-        } else if active && !self.motion.reduce_motion {
-            // Keep Dynamic Island micro-animations alive while visible, idle at 0% CPU when hidden.
-            ctx.request_repaint_after(Duration::from_millis(16));
-        }
-
-        let time = if self.motion.reduce_motion {
+        let time = if !self.motion.micro_animations() {
             0.0
         } else {
             now.saturating_duration_since(self.started_at).as_secs_f32()
@@ -280,6 +275,15 @@ impl eframe::App for Launcher {
             ctx.request_repaint();
         }
         let (drop_hovering, hovered_paths, has_dropped_paths) = self.dock_window.peek_app_drops();
+        let (shelf_drop_hovering, _, _) = self.shelf_window.peek_app_drops();
+        let dragging = drop_hovering
+            || shelf_drop_hovering
+            || self.dock.is_dragging()
+            || self.shelf.is_dragging()
+            || ctx.dragged_id().is_some();
+        if let Some(delay) = self.motion.repaint_delay(active, dragging) {
+            request_repaint_in(ctx, delay);
+        }
         self.dock.sync_drop_preview(
             &self.catalog,
             self.motion.open,
@@ -407,7 +411,7 @@ impl eframe::App for Launcher {
                     ctx,
                     &mut self.shelf_catalog,
                     self.motion.open,
-                    self.motion.reduce_motion,
+                    !self.motion.micro_animations(),
                     alpha,
                     drops,
                 )
@@ -493,6 +497,12 @@ impl eframe::App for Launcher {
     }
 }
 
+fn request_repaint_in(ctx: &Context, interval: Duration) {
+    // egui subtracts predicted_dt from delayed repaint requests.
+    let predicted = ctx.input(|input| Duration::try_from_secs_f32(input.predicted_dt));
+    ctx.request_repaint_after(interval + predicted.unwrap_or_default());
+}
+
 struct Layout {
     palette: Pos2,
     dock: Pos2,
@@ -547,6 +557,7 @@ struct Motion {
     open: bool,
     progress: f32,
     reduce_motion: bool,
+    power_saving: bool,
     last_frame: Instant,
 }
 
@@ -556,6 +567,7 @@ impl Motion {
             open: true,
             progress: 0.0,
             reduce_motion: platform::reduce_motion(),
+            power_saving: false,
             last_frame: now,
         }
     }
@@ -569,6 +581,20 @@ impl Motion {
             self.progress = (self.progress + elapsed / 0.36).min(1.0);
         } else {
             self.progress = (self.progress - elapsed / 0.24).max(0.0);
+        }
+    }
+
+    fn micro_animations(&self) -> bool {
+        !self.reduce_motion && !self.power_saving
+    }
+
+    fn repaint_delay(&self, active: bool, dragging: bool) -> Option<Duration> {
+        if !active {
+            None
+        } else if self.progress != f32::from(self.open) || dragging {
+            Some(INTERACTIVE_REPAINT)
+        } else {
+            self.micro_animations().then_some(IDLE_REPAINT)
         }
     }
 
@@ -601,4 +627,22 @@ impl Motion {
         let t = (self.delayed(delay) / 0.32).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn repaint_slows_only_while_settled() {
+    let mut motion = Motion::new(Instant::now());
+    motion.reduce_motion = false;
+    assert_eq!(motion.repaint_delay(true, false), Some(INTERACTIVE_REPAINT));
+    motion.progress = 1.0;
+    assert_eq!(motion.repaint_delay(true, false), Some(IDLE_REPAINT));
+    assert_eq!(motion.repaint_delay(true, true), Some(INTERACTIVE_REPAINT));
+    motion.power_saving = true;
+    assert_eq!(motion.repaint_delay(true, false), None);
+    assert_eq!(motion.repaint_delay(true, true), Some(INTERACTIVE_REPAINT));
+    motion.open = false;
+    assert_eq!(motion.repaint_delay(true, false), Some(INTERACTIVE_REPAINT));
+    motion.progress = 0.0;
+    assert_eq!(motion.repaint_delay(false, false), None);
 }

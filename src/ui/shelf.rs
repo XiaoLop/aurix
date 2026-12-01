@@ -207,6 +207,10 @@ impl Shelf {
         })
     }
 
+    pub fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
+    }
+
     pub fn draw(
         &mut self,
         ctx: &Context,

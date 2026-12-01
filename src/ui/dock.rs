@@ -157,6 +157,10 @@ struct Edit {
 impl Dock {
     pub const MIN_HEIGHT: f32 = 56.0;
 
+    pub fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
+    }
+
     pub fn height(&self, catalog: &Catalog) -> f32 {
         let rows = catalog
             .items()

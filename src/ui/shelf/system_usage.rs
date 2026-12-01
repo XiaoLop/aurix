@@ -1,8 +1,8 @@
 use std::f32::consts::PI;
 
 use eframe::egui::{
-    Align2, Color32, Context, FontId, Id, Painter, Rect, Shape, Stroke, StrokeKind, TextFormat, Ui,
-    Vec2, epaint::PathStroke, pos2, text::LayoutJob, vec2,
+    Align2, Color32, FontId, Painter, Rect, Shape, Stroke, StrokeKind, TextFormat, Ui, Vec2,
+    epaint::PathStroke, lerp, pos2, text::LayoutJob, vec2,
 };
 
 use crate::{
@@ -24,6 +24,8 @@ const DIAL_VALUE: Color32 = Color32::from_rgb(0xe3, 0xeb, 0xf4);
 pub(super) struct UsageGauges {
     monitor: UsageMonitor,
     was_active: bool,
+    cpu: GaugeReading,
+    memory: GaugeReading,
 }
 
 impl UsageGauges {
@@ -36,8 +38,12 @@ impl UsageGauges {
         let animate = active && self.was_active && !reduce_motion;
         self.was_active = active;
         let usage = self.monitor.latest();
-        let cpu = animated_reading(ctx, "shelf-cpu", usage.cpu, animate);
-        let memory = animated_reading(ctx, "shelf-memory", usage.memory, animate);
+        let now = ctx.input(|input| input.time);
+        let cpu = self.cpu.update(usage.cpu, animate, now);
+        let memory = self.memory.update(usage.memory, animate, now);
+        if self.cpu.is_animating(now) || self.memory.is_animating(now) {
+            crate::request_repaint_in(ctx, crate::IDLE_REPAINT);
+        }
 
         let cards = Rect::from_min_size(
             bounds.min + vec2(14.0, 12.0),
@@ -62,13 +68,43 @@ impl UsageGauges {
     }
 }
 
-fn animated_reading(ctx: &Context, id: &str, percent: Option<f32>, animate: bool) -> Option<f32> {
-    percent.map(|target| {
-        let duration = if animate { TRANSITION_SECONDS } else { 0.0 };
-        let displayed = ctx.animate_value_with_time(Id::new(id), target, duration);
-        // Seed the animation with the cached reading when the shelf first opens.
-        if animate { displayed } else { target }
-    })
+#[derive(Default)]
+struct GaugeReading {
+    start: f32,
+    target: Option<f32>,
+    started_at: Option<f64>,
+}
+
+impl GaugeReading {
+    fn update(&mut self, next: Option<f32>, animate: bool, now: f64) -> Option<f32> {
+        if !animate {
+            self.started_at = None;
+        }
+        if self.target != next {
+            let previous = self.value(now);
+            self.target = next;
+            self.started_at = None;
+            if let (true, Some(previous), Some(_)) = (animate, previous, next) {
+                self.start = previous;
+                self.started_at = Some(now);
+            }
+        }
+        self.value(now)
+    }
+
+    fn value(&self, now: f64) -> Option<f32> {
+        let target = self.target?;
+        let Some(started_at) = self.started_at else {
+            return Some(target);
+        };
+        let progress = ((now - started_at) as f32 / TRANSITION_SECONDS).clamp(0.0, 1.0);
+        Some(lerp(self.start..=target, progress))
+    }
+
+    fn is_animating(&self, now: f64) -> bool {
+        self.started_at
+            .is_some_and(|started_at| now - started_at < f64::from(TRANSITION_SECONDS))
+    }
 }
 
 fn dial_direction(progress: f32) -> Vec2 {
@@ -163,22 +199,11 @@ fn draw_gauge(painter: &Painter, rect: Rect, title: &str, percent: Option<f32>, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::RawInput;
 
     #[test]
     fn gauge_animates_new_samples_and_uses_cached_reading_on_reopen() {
-        let ctx = Context::default();
-        let read = |time, target, animate| {
-            let mut value = None;
-            let _ = ctx.run(
-                RawInput {
-                    time: Some(time),
-                    ..Default::default()
-                },
-                |ctx| value = animated_reading(ctx, "test-gauge", Some(target), animate),
-            );
-            value.unwrap()
-        };
+        let mut gauge = GaugeReading::default();
+        let mut read = |time, target, animate| gauge.update(Some(target), animate, time).unwrap();
 
         assert_eq!(read(0.0, 20.0, false), 20.0);
         assert_eq!(read(1.0, 70.0, true), 20.0);
