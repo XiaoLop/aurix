@@ -17,7 +17,7 @@ use eframe::egui::{
 use std::path::PathBuf;
 
 use crate::{
-    platform::{IndexedApp, LaunchError, PowerAction, SearchTarget, matching_apps},
+    platform::{IndexedApp, LaunchError, PowerAction, SearchTarget, Shortcut, matching_apps},
     plugins::{Attachment, Command, CommandId, Registry, Trigger},
 };
 
@@ -149,9 +149,18 @@ pub struct Palette {
     translation: Translation,
     app_icons: AppIcons,
     logo: Option<egui::TextureHandle>,
+    toggle_shortcut: Option<(Shortcut, String)>,
 }
 
 impl Palette {
+    pub fn set_toggle_shortcut(&mut self, shortcut: Option<Shortcut>) -> bool {
+        if self.toggle_shortcut.as_ref().map(|(active, _)| *active) == shortcut {
+            return false;
+        }
+        self.toggle_shortcut = shortcut.map(|active| (active, active.to_string()));
+        true
+    }
+
     pub fn show_plugin_reload(&mut self, report: &crate::plugins::ReloadReport) {
         let message = if !report.applied {
             "无法重新加载插件。请查看 plugins.log。".into()
@@ -443,20 +452,24 @@ impl Palette {
 
                             if visible_body {
                                 let bp = body_ui.painter().clone();
+                                let mut spectrum_x = island.right() - 156.0;
+                                if let Some((_, label)) = &self.toggle_shortcut {
+                                    let width = (label.len() as f32 * 6.0 + 16.0).max(62.0);
+                                    let shortcut = Rect::from_min_size(
+                                        pos2(island.right() - 52.0 - width, island.top() + 13.0),
+                                        vec2(width, 22.0),
+                                    );
+                                    keycap(&bp, shortcut, label);
+                                    spectrum_x = shortcut.left() - 42.0;
+                                }
                                 draw_spectrum(
                                     &bp,
-                                    pos2(island.right() - 156.0, island.top() + 24.0),
+                                    pos2(spectrum_x, island.top() + 24.0),
                                     5,
                                     time,
                                     CYAN,
                                     VIOLET,
                                 );
-
-                                let shortcut = Rect::from_min_size(
-                                    pos2(island.right() - 114.0, island.top() + 13.0),
-                                    vec2(62.0, 22.0),
-                                );
-                                keycap(&bp, shortcut, "Alt + X");
 
                                 let hide_rect = Rect::from_min_size(
                                     pos2(island.right() - 44.0, island.top() + 11.0),

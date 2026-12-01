@@ -129,6 +129,8 @@ impl Launcher {
             .and_then(storage::Settings::open);
         let mut hotkey = platform::Hotkey::register(cc, events, instance)?;
         let shortcut_settings = ui::ShortcutSettings::load(settings.as_ref().ok(), &mut hotkey);
+        let mut palette = ui::Palette::default();
+        palette.set_toggle_shortcut(hotkey.shortcut(platform::ShortcutAction::Toggle));
         let appearance_settings = ui::AppearanceSettings::load(settings.as_ref().ok());
         let palette_window = hotkey.layered_window();
         let work_area = hotkey.work_area();
@@ -160,7 +162,7 @@ impl Launcher {
                 appearance_settings.appearance.power_saving,
             ),
             work_area,
-            palette: ui::Palette::default(),
+            palette,
             plugins: Arc::new(RwLock::new(plugins)),
             app_index,
             catalog,
@@ -547,6 +549,12 @@ impl eframe::App for Launcher {
             ui.separator();
             plugin_action = self.plugin_settings.draw(ui, &self.plugins.read().unwrap());
         });
+        if self
+            .palette
+            .set_toggle_shortcut(self.hotkey.shortcut(platform::ShortcutAction::Toggle))
+        {
+            ctx.request_repaint();
+        }
         match plugin_action {
             Some(ui::PluginSettingsAction::Reload) => {
                 let report = self.plugins.write().unwrap().reload();

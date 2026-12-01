@@ -214,6 +214,10 @@ impl Hotkey {
         Ok(())
     }
 
+    pub fn shortcut(&self, action: ShortcutAction) -> Option<Shortcut> {
+        self.shortcuts.active(action)
+    }
+
     pub fn take_toggle(&self) -> bool {
         self.events.toggle.replace(false)
     }

@@ -184,6 +184,12 @@ impl Drop for Registration {
 pub(super) struct ShortcutBindings([Option<Registration>; 2]);
 
 impl ShortcutBindings {
+    pub(super) fn active(&self, action: ShortcutAction) -> Option<Shortcut> {
+        self.0[action as usize]
+            .as_ref()
+            .map(|binding| binding.shortcut)
+    }
+
     pub(super) fn rebind(
         &mut self,
         window: HWND,
@@ -245,6 +251,7 @@ mod tests {
         drop(external);
         let failed = bindings.rebind(window, action, next, || Err(io::Error::other("synthetic")));
         assert!(failed.is_err());
+        assert_eq!(bindings.active(action), Some(first));
         assert_eq!(
             bindings.rebind(window, action, first, || Ok(())).unwrap(),
             active
@@ -254,6 +261,7 @@ mod tests {
             bindings.rebind(window, action, next, || Ok(())).unwrap(),
             active
         );
+        assert_eq!(bindings.active(action), Some(next));
         assert!(Registration::new(window, 100, first).is_ok());
     }
 }

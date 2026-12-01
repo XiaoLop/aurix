@@ -113,28 +113,29 @@ impl ShortcutSettings {
         let mut settings = settings;
         for action in ShortcutAction::ALL {
             let (text, status) = &mut self.fields[action as usize];
-            egui::Grid::new(action.settings_key())
-                .num_columns(3)
-                .min_col_width(90.0)
-                .show(ui, |ui| {
-                    ui.label(action.label());
-                    if ui
-                        .add_enabled(
-                            settings.is_some(),
-                            egui::TextEdit::singleline(text).desired_width(190.0),
-                        )
-                        .changed()
-                        && matches!(status, Some(Ok(())))
-                    {
-                        *status = None;
-                    }
-                    if let Some(settings) = settings.as_deref_mut()
-                        && ui.button("保存").clicked()
-                    {
-                        *status = Some(save_shortcut(action, text, settings, hotkey));
-                    }
-                    ui.end_row();
-                });
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [90.0, 0.0],
+                    egui::Label::new(action.label()).halign(egui::Align::LEFT),
+                );
+                if ui
+                    .add_enabled(
+                        settings.is_some(),
+                        egui::TextEdit::singleline(text)
+                            .id_salt(action.settings_key())
+                            .desired_width(190.0),
+                    )
+                    .changed()
+                    && matches!(status, Some(Ok(())))
+                {
+                    *status = None;
+                }
+                if let Some(settings) = settings.as_deref_mut()
+                    && ui.button("保存").clicked()
+                {
+                    *status = Some(save_shortcut(action, text, settings, hotkey));
+                }
+            });
             match status {
                 Some(Ok(())) => {
                     ui.colored_label(MINT, "快捷键已生效");
