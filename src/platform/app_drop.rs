@@ -69,6 +69,15 @@ impl AppDropTarget {
         Ok(Self { window, state })
     }
 
+    pub(super) fn peek_hover(&self) -> (bool, Rc<[PathBuf]>, bool) {
+        let state = self.state.borrow();
+        (
+            state.drops.hovering,
+            Rc::clone(&state.drops.hovered_paths),
+            !state.drops.paths.is_empty() || state.drops.unsupported != 0,
+        )
+    }
+
     pub(super) fn take(&self, ctx: &Context) -> AppDrops {
         let mut state = self.state.borrow_mut();
         let point = if state.drops.hovering {

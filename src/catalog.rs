@@ -216,6 +216,11 @@ impl Catalog {
             Some(id) => self.index(id)? + 1,
             None => self.items().len(),
         };
+        self.insert_separator_at(position)
+    }
+
+    pub fn insert_separator_at(&mut self, boundary: usize) -> io::Result<()> {
+        let position = boundary.min(self.items().len());
         let mut draft = self.saved.clone();
         let id = draft.next_id()?;
         draft.items.insert(

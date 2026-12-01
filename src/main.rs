@@ -266,9 +266,21 @@ impl eframe::App for Launcher {
             now.saturating_duration_since(self.started_at).as_secs_f32()
         };
 
+        if self.dock.has_menu_panel() && ctx.input(|input| input.pointer.any_pressed()) {
+            self.dock.close_menu();
+            ctx.request_repaint();
+        }
+        let (drop_hovering, hovered_paths, has_dropped_paths) = self.dock_window.peek_app_drops();
+        self.dock.sync_drop_preview(
+            &self.catalog,
+            self.motion.open,
+            drop_hovering,
+            &hovered_paths,
+            has_dropped_paths,
+        );
         let target = Layout::for_area(self.work_area, self.dock.height(&self.catalog));
         let animation_time = if active && !self.motion.reduce_motion {
-            0.18
+            0.16
         } else {
             0.0
         };
@@ -370,6 +382,10 @@ impl eframe::App for Launcher {
                 let alpha = self.shelf_window.prepare();
                 if active {
                     self.shelf_window.paint_layered(ctx);
+                }
+                if self.dock.has_menu_panel() && ctx.input(|input| input.pointer.any_pressed()) {
+                    self.dock.close_menu();
+                    ctx.request_repaint_of(ViewportId::ROOT);
                 }
                 let drops = self.shelf_window.app_drops(ctx).unwrap_or_else(|error| {
                     self.shelf.set_notice("无法接收桌面拖放", error);

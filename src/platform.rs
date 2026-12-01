@@ -398,6 +398,17 @@ impl SideWindow {
         }
     }
 
+    pub fn peek_app_drops(&self) -> (bool, std::rc::Rc<[std::path::PathBuf]>, bool) {
+        if self.window.is_null() {
+            return (false, std::rc::Rc::default(), false);
+        }
+        if let Some(Ok(target)) = &self.app_drop_target {
+            target.peek_hover()
+        } else {
+            (false, std::rc::Rc::default(), false)
+        }
+    }
+
     pub fn app_drops(&mut self, ctx: &egui::Context) -> Result<AppDrops, String> {
         if self.window.is_null() {
             return Ok(AppDrops::default());

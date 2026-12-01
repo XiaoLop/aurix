@@ -1,9 +1,13 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::mpsc,
+};
 
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, FontId, Id, Key, Modifiers, PointerButton,
     Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, ViewportBuilder,
-    ViewportId, pos2, vec2,
+    ViewportCommand, ViewportId, pos2, vec2,
 };
 
 use crate::{
@@ -22,10 +26,14 @@ const ICON_SIZE: f32 = 30.0;
 const HOVER_SIZE: f32 = 36.0;
 const HOVER_SHIFT_X: f32 = 6.0;
 const APP_HEIGHT: f32 = 52.0;
-const SEPARATOR_HEIGHT: f32 = 18.0;
+const SEPARATOR_HEIGHT: f32 = 22.0;
 const LIST_PADDING: f32 = 16.0;
+const ANIM_TAU: f32 = 0.045;
+const MAX_PREVIEW_ICON_CACHE: usize = 24;
 const PANEL_TITLE: &str = "XL Tools · 应用";
 const PANEL_RADIUS: u8 = 18;
+
+type LoadedPreviewIcon = (PathBuf, u32, Option<egui::ColorImage>);
 
 pub struct Dock {
     icons: HashMap<AppId, CachedIcon>,
@@ -33,25 +41,40 @@ pub struct Dock {
     highlighted: Option<AppId>,
     dragging: Option<AppId>,
     drop_preview: Vec<PathBuf>,
+    drop_preview_rel_y: Option<f32>,
     preview_icons: HashMap<PathBuf, CachedIcon>,
+    loading_preview_icons: HashSet<(PathBuf, u32)>,
+    preview_icon_tx: mpsc::Sender<LoadedPreviewIcon>,
+    preview_icon_rx: mpsc::Receiver<LoadedPreviewIcon>,
     row_centers: Vec<f32>,
+    item_visual_rel_y: HashMap<AppId, f32>,
     panel: Option<Panel>,
     panel_offset_y: f32,
+    panel_focused: bool,
+    panel_opened_this_frame: bool,
     panel_window: platform::SideWindow,
 }
 
 impl Default for Dock {
     fn default() -> Self {
+        let (preview_icon_tx, preview_icon_rx) = mpsc::channel();
         Self {
             icons: HashMap::new(),
             locate: None,
             highlighted: None,
             dragging: None,
             drop_preview: Vec::new(),
+            drop_preview_rel_y: None,
             preview_icons: HashMap::new(),
+            loading_preview_icons: HashSet::new(),
+            preview_icon_tx,
+            preview_icon_rx,
             row_centers: Vec::new(),
+            item_visual_rel_y: HashMap::new(),
             panel: None,
             panel_offset_y: 0.0,
+            panel_focused: false,
+            panel_opened_this_frame: false,
             panel_window: platform::SideWindow::floating(PANEL_TITLE, PANEL_RADIUS),
         }
     }
@@ -64,35 +87,53 @@ struct CachedIcon {
 
 impl CachedIcon {
     fn load(ctx: &Context, name: &str, pixels: u32, source: Option<egui::ColorImage>) -> Self {
-        let texture = source.map(|source| {
-            let bytes: Vec<_> = source
-                .pixels
-                .iter()
-                .flat_map(|pixel| pixel.to_array())
-                .collect();
-            let bitmap =
-                image::RgbaImage::from_raw(source.width() as u32, source.height() as u32, bytes)
-                    .expect("egui icon has four channels per pixel");
-            let resized = image::imageops::resize(
-                &bitmap,
-                pixels,
-                pixels,
-                image::imageops::FilterType::Lanczos3,
-            );
-            let side = pixels as usize;
-            ctx.load_texture(
-                name,
-                egui::ColorImage::from_rgba_premultiplied([side, side], resized.as_raw()),
-                egui::TextureOptions::LINEAR,
-            )
+        let resized = resize_icon(pixels, source);
+        Self::from_resized(ctx, name, pixels, resized)
+    }
+
+    fn from_resized(
+        ctx: &Context,
+        name: &str,
+        pixels: u32,
+        resized: Option<egui::ColorImage>,
+    ) -> Self {
+        let texture = resized.map(|image| {
+            ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
         });
         Self { pixels, texture }
     }
 }
 
+fn resize_icon(pixels: u32, source: Option<egui::ColorImage>) -> Option<egui::ColorImage> {
+    source.map(|source| {
+        let bytes: Vec<_> = source
+            .pixels
+            .iter()
+            .flat_map(|pixel| pixel.to_array())
+            .collect();
+        let bitmap =
+            image::RgbaImage::from_raw(source.width() as u32, source.height() as u32, bytes)
+                .expect("egui icon has four channels per pixel");
+        let resized = image::imageops::resize(
+            &bitmap,
+            pixels,
+            pixels,
+            image::imageops::FilterType::Lanczos3,
+        );
+        let side = pixels as usize;
+        egui::ColorImage::from_rgba_premultiplied([side, side], resized.as_raw())
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SeparatorPanel {
+    InsertAt(usize),
+    Remove(AppId),
+}
+
 enum Panel {
     Manage(AppId),
-    Separator(Option<AppId>),
+    Separator(SeparatorPanel),
     Edit(Edit),
     Notice {
         title: String,
@@ -121,6 +162,82 @@ impl Dock {
             .max(Self::MIN_HEIGHT)
     }
 
+    pub fn has_menu_panel(&self) -> bool {
+        matches!(self.panel, Some(Panel::Separator(_) | Panel::Manage(_)))
+    }
+
+    pub fn close_menu(&mut self) {
+        if self.has_menu_panel() {
+            self.panel = None;
+            self.panel_focused = false;
+            self.panel_opened_this_frame = false;
+        }
+    }
+
+    pub fn sync_drop_preview(
+        &mut self,
+        catalog: &Catalog,
+        enabled: bool,
+        hovering: bool,
+        hovered_paths: &[PathBuf],
+        has_dropped_paths: bool,
+    ) -> bool {
+        if enabled && !hovering && has_dropped_paths {
+            return false;
+        }
+        let mut preview = Vec::new();
+        if enabled && hovering {
+            for path in hovered_paths.iter().filter(|path| is_app_path(path)) {
+                if !catalog.items().iter().any(|item| {
+                    item.target
+                        .path()
+                        .is_some_and(|p| platform::same_path(p, path))
+                }) && !preview
+                    .iter()
+                    .any(|p: &PathBuf| platform::same_path(p, path))
+                {
+                    preview.push(path.clone());
+                }
+            }
+        }
+        if self.drop_preview != preview {
+            self.drop_preview = preview;
+            if self.drop_preview.is_empty() {
+                self.drop_preview_rel_y = None;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn drain_preview_icons(&mut self, ctx: &Context) -> bool {
+        let mut loaded_any = false;
+        while let Ok((path, pixels, resized)) = self.preview_icon_rx.try_recv() {
+            self.loading_preview_icons.remove(&(path.clone(), pixels));
+            self.preview_icons.insert(
+                path,
+                CachedIcon::from_resized(ctx, "dock-drop-preview", pixels, resized),
+            );
+            loaded_any = true;
+        }
+        if self.preview_icons.len() > MAX_PREVIEW_ICON_CACHE {
+            let active = &self.drop_preview;
+            let mut removals: Vec<PathBuf> = self
+                .preview_icons
+                .keys()
+                .filter(|path| !active.contains(path))
+                .cloned()
+                .collect();
+            let excess = self.preview_icons.len() - MAX_PREVIEW_ICON_CACHE;
+            removals.truncate(excess);
+            for path in removals {
+                self.preview_icons.remove(&path);
+            }
+        }
+        loaded_any
+    }
+
     #[cfg(test)]
     pub fn has_panel(&self) -> bool {
         self.panel.is_some()
@@ -135,6 +252,8 @@ impl Dock {
 
     pub fn set_notice(&mut self, title: impl Into<String>, detail: impl Into<String>) {
         self.panel_offset_y = 0.0;
+        self.panel_focused = false;
+        self.panel_opened_this_frame = true;
         self.panel = Some(Panel::Notice {
             title: title.into(),
             detail: detail.into(),
@@ -203,6 +322,9 @@ impl Dock {
         alpha: bool,
         mut drops: platform::AppDrops,
     ) -> Option<Action> {
+        if self.drain_preview_icons(ctx) {
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
         let boundary = drops
             .position
             .map(|pos| self.row_centers.partition_point(|center| *center < pos.y));
@@ -215,24 +337,7 @@ impl Dock {
             );
             ctx.request_repaint_of(ViewportId::ROOT);
         }
-        let mut preview = Vec::new();
-        if enabled && drops.hovering {
-            for path in drops.hovered_paths.iter().filter(|path| is_app_path(path)) {
-                if !catalog.items().iter().any(|item| {
-                    item.target
-                        .path()
-                        .is_some_and(|p| platform::same_path(p, path))
-                }) && !preview
-                    .iter()
-                    .any(|p: &PathBuf| platform::same_path(p, path))
-                {
-                    preview.push(path.clone());
-                }
-            }
-        }
-        if self.drop_preview != preview {
-            self.preview_icons.retain(|path, _| preview.contains(path));
-            self.drop_preview = preview;
+        if self.sync_drop_preview(catalog, enabled, drops.hovering, &drops.hovered_paths, false) {
             ctx.request_repaint_of(ViewportId::ROOT);
         }
         let boundary = boundary
@@ -243,23 +348,33 @@ impl Dock {
             let mut action = child_window_keys(ctx);
             if !enabled {
                 self.dragging = None;
-            } else {
-                if drops.hovering {
-                    ui.painter().rect_stroke(
-                        bounds.shrink(5.0),
-                        18,
-                        Stroke::new(2.0_f32, MINT),
-                        StrokeKind::Inside,
-                    );
-                }
+            } else if drops.hovering {
+                ui.painter().rect_stroke(
+                    bounds.shrink(5.0),
+                    18,
+                    Stroke::new(2.0_f32, MINT),
+                    StrokeKind::Inside,
+                );
             }
 
             if enabled {
+                if self.has_menu_panel() && ui.input(|input| input.pointer.primary_pressed()) {
+                    self.close_menu();
+                    ctx.request_repaint_of(ViewportId::ROOT);
+                }
                 let background = ui.interact(bounds, Id::new("dock-background"), Sense::click());
                 if background.secondary_clicked()
                     && let Some(pos) = background.interact_pointer_pos()
                 {
-                    self.open_panel(ui, Panel::Separator(None), pos.y - bounds.top());
+                    let insert_boundary = self
+                        .row_centers
+                        .partition_point(|center| *center < pos.y)
+                        .min(catalog.items().len());
+                    self.open_panel(
+                        ui,
+                        Panel::Separator(SeparatorPanel::InsertAt(insert_boundary)),
+                        pos.y - bounds.top(),
+                    );
                 }
             }
             let inset = vec2(6.0, LIST_PADDING);
@@ -279,8 +394,21 @@ impl Dock {
         unsupported: usize,
         boundary: Option<usize>,
     ) {
+        let preview_rel_y = self.drop_preview_rel_y;
+        let position = boundary
+            .unwrap_or(catalog.items().len())
+            .min(catalog.items().len());
         match catalog.import(paths, boundary) {
             Ok(mut report) => {
+                if let Some(base_y) = preview_rel_y
+                    && report.added > 0
+                {
+                    let end = (position + report.added).min(catalog.items().len());
+                    for (offset, item) in catalog.items()[position..end].iter().enumerate() {
+                        self.item_visual_rel_y
+                            .insert(item.id, base_y + offset as f32 * APP_HEIGHT);
+                    }
+                }
                 self.locate = match report.last_existing {
                     None => report.last_added,
                     existing => existing,
@@ -320,9 +448,28 @@ impl Dock {
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut rows = Vec::new();
         let mut released_at = None;
+        let mut any_animating = false;
         let dragged_idx = self
             .dragging
             .and_then(|id| catalog.items().iter().position(|item| item.id == id));
+        let dragged_height = dragged_idx
+            .map(|idx| row_height(&catalog.items()[idx].target))
+            .unwrap_or(APP_HEIGHT);
+        let dt = ui.input(|input| input.stable_dt).clamp(0.0, 0.05);
+        let reduce_motion = platform::reduce_motion();
+        let insert_preview_boundary = match self.panel {
+            Some(Panel::Separator(SeparatorPanel::InsertAt(b))) => Some(b),
+            _ => None,
+        };
+        if self.drop_preview.is_empty() {
+            ui.ctx()
+                .animate_bool_with_time(Id::new("dock-drop-preview-alpha"), false, 0.0);
+        }
+        if self.item_visual_rel_y.len() > catalog.items().len() {
+            self.item_visual_rel_y
+                .retain(|id, _| catalog.get(*id).is_some());
+        }
+
         let list = ScrollArea::vertical()
             .id_salt("pinned-apps")
             .max_height(ui.available_height())
@@ -333,12 +480,13 @@ impl Dock {
                 ..Default::default()
             })
             .show(ui, |ui| {
+                let content_top = ui.cursor().top();
                 let preview = dragged_idx.and_then(|from| {
                     let pointer = ui.ctx().pointer_hover_pos()?;
                     if !ui.clip_rect().contains(pointer) {
                         return None;
                     }
-                    let mut top = ui.cursor().top();
+                    let mut top = content_top;
                     let boundary = catalog
                         .items()
                         .iter()
@@ -352,33 +500,41 @@ impl Dock {
                         })
                         .count();
                     if boundary > from {
-                        top -= APP_HEIGHT;
+                        top -= dragged_height;
                     }
                     Some((boundary - usize::from(boundary > from), top))
                 });
 
                 if let Some((_, top)) = preview {
+                    let is_separator = dragged_idx.is_some_and(|idx| {
+                        matches!(catalog.items()[idx].target, Target::Separator)
+                    });
+                    let (gap_h, gap_radius) = if is_separator {
+                        ((dragged_height - 4.0).max(14.0), 9)
+                    } else {
+                        (45.0, 14)
+                    };
                     let gap_rect = Rect::from_center_size(
-                        pos2(ui.clip_rect().center().x, top + APP_HEIGHT * 0.5),
-                        vec2(50.0_f32.min(ui.available_width()), 45.0),
+                        pos2(ui.clip_rect().center().x, top + dragged_height * 0.5),
+                        vec2(50.0_f32.min(ui.available_width()), gap_h),
                     );
                     ui.painter().rect(
                         gap_rect,
-                        14,
+                        gap_radius,
                         MINT.gamma_multiply(0.08),
                         Stroke::new(1.2_f32, MINT.gamma_multiply(0.55)),
                         StrokeKind::Inside,
                     );
                     let bar = Rect::from_center_size(
                         pos2(gap_rect.left() + 2.0, gap_rect.center().y),
-                        vec2(2.5, 14.0),
+                        vec2(2.5, if is_separator { 8.0 } else { 14.0 }),
                     );
                     ui.painter().rect_filled(bar, 2, MINT);
                 }
 
                 for (index, item) in catalog.items().iter().enumerate() {
                     if index == drop_boundary {
-                        self.draw_drop_preview(ui);
+                        self.draw_drop_preview(ui, content_top, dt, reduce_motion, &mut any_animating);
                     }
                     let height = row_height(&item.target);
                     let (slot, _) =
@@ -389,40 +545,90 @@ impl Dock {
                         (Some(from), Some((to, _))) => reorder_shift_slots(index, from, to),
                         _ => 0.0,
                     };
-                    let reorder_y = ui.ctx().animate_value_with_time(
-                        Id::new(("dock-reorder-y", item.id)),
-                        shift * APP_HEIGHT,
-                        0.14,
-                    );
+                    let target_rel_y = (slot.top() - content_top) + shift * dragged_height;
+                    let current_rel_y = match self.item_visual_rel_y.get(&item.id).copied() {
+                        Some(prev_rel_y) => {
+                            if reduce_motion || dt <= 0.0 || (prev_rel_y - target_rel_y).abs() < 0.25
+                            {
+                                target_rel_y
+                            } else {
+                                any_animating = true;
+                                let factor = 1.0 - (-dt / ANIM_TAU).exp();
+                                prev_rel_y + (target_rel_y - prev_rel_y) * factor
+                            }
+                        }
+                        None => target_rel_y,
+                    };
+                    self.item_visual_rel_y.insert(item.id, current_rel_y);
+                    let visual_delta_y = (current_rel_y + content_top) - slot.top();
 
                     if matches!(item.target, Target::Separator) {
+                        let sep_rect = Rect::from_center_size(
+                            slot.center(),
+                            vec2(50.0_f32.min(slot.width()), (SEPARATOR_HEIGHT - 4.0).max(14.0)),
+                        );
                         let response = ui.interact(
-                            slot,
+                            sep_rect,
                             Id::new(("dock-separator", item.id)),
                             if enabled {
-                                Sense::click()
+                                Sense::click_and_drag()
                             } else {
                                 Sense::hover()
                             },
                         );
-                        let (_, scale, alpha) = item_motion(slide, index);
-                        let center = slot.center() + vec2(0.0, reorder_y);
-                        let half = vec2(18.0 * scale, 0.0);
-                        let color = if response.hovered() && self.dragging.is_none() && enabled {
-                            MINT
-                        } else {
-                            RIM
-                        };
-                        ui.painter().line_segment(
-                            [center - half, center + half],
-                            Stroke::new(1.0_f32, color.gamma_multiply(0.85 * alpha)),
-                        );
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "分隔线")
+                        });
+                        if enabled && response.drag_started_by(PointerButton::Primary) {
+                            self.dragging = Some(item.id);
+                            self.highlighted = None;
+                            self.close_menu();
+                        }
+                        if enabled
+                            && response.drag_stopped_by(PointerButton::Primary)
+                            && self.dragging == Some(item.id)
+                        {
+                            released_at = response.interact_pointer_pos();
+                        }
+                        let visual_rect = sep_rect.translate(vec2(0.0, visual_delta_y));
+                        if self.dragging == Some(item.id) {
+                            if preview.is_none() && ui.is_rect_visible(sep_rect) {
+                                ui.painter().rect(
+                                    sep_rect,
+                                    9,
+                                    ISLAND_HOVER.gamma_multiply(0.35),
+                                    Stroke::new(1.0_f32, RIM_SOFT),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                        } else if ui.is_rect_visible(visual_rect) {
+                            let hovered = enabled && self.dragging.is_none() && response.hovered();
+                            let hover_t = ui
+                                .ctx()
+                                .animate_bool_responsive(Id::new(("dock-sep-hover", item.id)), hovered);
+                            if hover_t > 0.0 && hover_t < 1.0 {
+                                any_animating = true;
+                            }
+                            let (enter_x, scale, alpha) = item_motion(slide, index);
+                            paint_separator(
+                                ui.painter(),
+                                visual_rect.translate(vec2(enter_x, 0.0)),
+                                scale,
+                                alpha,
+                                hover_t,
+                            );
+                        }
                         if enabled && response.secondary_clicked() {
                             self.open_panel(
                                 ui,
-                                Panel::Separator(Some(item.id)),
+                                Panel::Separator(SeparatorPanel::Remove(item.id)),
                                 slot.top() - bounds.top(),
                             );
+                        }
+                        if self.dragging == Some(item.id) {
+                            response.on_hover_cursor(egui::CursorIcon::Grabbing);
+                        } else {
+                            response.on_hover_cursor(egui::CursorIcon::Grab);
                         }
                         continue;
                     }
@@ -446,6 +652,7 @@ impl Dock {
                     if enabled && response.drag_started_by(PointerButton::Primary) {
                         self.dragging = Some(item.id);
                         self.highlighted = None;
+                        self.close_menu();
                     }
                     if enabled
                         && response.drag_stopped_by(PointerButton::Primary)
@@ -458,7 +665,7 @@ impl Dock {
                         self.locate = None;
                     }
 
-                    let visual_row = row.translate(vec2(0.0, reorder_y));
+                    let visual_row = row.translate(vec2(0.0, visual_delta_y));
                     if self.dragging == Some(item.id) {
                         if preview.is_none() && ui.is_rect_visible(row) {
                             ui.painter().rect(
@@ -483,7 +690,7 @@ impl Dock {
                             Target::Builtin(BuiltinApp::ThisPc) => Icon::Computer,
                             _ => Icon::Terminal,
                         };
-                        self.paint_slot(
+                        let hover_animating = self.paint_slot(
                             ui,
                             item.id,
                             index,
@@ -493,6 +700,9 @@ impl Dock {
                             self.highlighted == Some(item.id),
                             fallback,
                         );
+                        if hover_animating {
+                            any_animating = true;
+                        }
                     }
                     if enabled && response.clicked() {
                         self.highlighted = None;
@@ -505,13 +715,41 @@ impl Dock {
                 }
 
                 if drop_boundary == catalog.items().len() {
-                    self.draw_drop_preview(ui);
+                    self.draw_drop_preview(ui, content_top, dt, reduce_motion, &mut any_animating);
+                }
+
+                if let Some(insert_boundary) = insert_preview_boundary {
+                    let y = if rows.is_empty() {
+                        content_top + 6.0
+                    } else if insert_boundary == 0 {
+                        rows[0].top()
+                    } else if insert_boundary >= rows.len() {
+                        rows.last().unwrap().bottom()
+                    } else {
+                        (rows[insert_boundary - 1].bottom() + rows[insert_boundary].top()) * 0.5
+                    };
+                    paint_separator_insert_indicator(
+                        ui.painter(),
+                        pos2(ui.clip_rect().center().x, y),
+                    );
+                }
+
+                if let Some(id) = self.dragging
+                    && released_at.is_none()
+                    && let Some(pos) = ui.ctx().pointer_hover_pos()
+                {
+                    let drag_center_y = pos.y.clamp(bounds.top() + 24.0, bounds.bottom() - 24.0);
+                    self.item_visual_rel_y
+                        .insert(id, drag_center_y - dragged_height * 0.5 - content_top);
                 }
             });
 
         self.row_centers.clear();
         self.row_centers
             .extend(rows.iter().map(|row| row.center().y));
+        if any_animating {
+            ui.ctx().request_repaint_of(ViewportId::ROOT);
+        }
         if !enabled {
             return;
         }
@@ -531,22 +769,11 @@ impl Dock {
                 pos.x.clamp(bounds.left() + 26.0, bounds.right() - 26.0),
                 pos.y.clamp(bounds.top() + 24.0, bounds.bottom() - 24.0),
             );
-            self.paint_dragged_icon(ui, id, drag_center);
+            self.paint_dragged_item(ui, catalog, id, drag_center);
         }
         if released_at.is_some() {
-            if in_list {
-                match catalog.reorder(id, boundary) {
-                    Ok(()) => {
-                        for item in catalog.items() {
-                            ui.ctx().animate_value_with_time(
-                                Id::new(("dock-reorder-y", item.id)),
-                                0.0,
-                                0.0,
-                            );
-                        }
-                    }
-                    Err(error) => self.set_notice("无法调整应用顺序", error.to_string()),
-                }
+            if in_list && let Err(error) = catalog.reorder(id, boundary) {
+                self.set_notice("无法调整应用顺序", error.to_string());
             }
             ui.ctx().request_repaint_of(ViewportId::ROOT);
         }
@@ -555,63 +782,143 @@ impl Dock {
         }
     }
 
-    fn draw_drop_preview(&mut self, ui: &mut Ui) {
+    fn draw_drop_preview(
+        &mut self,
+        ui: &mut Ui,
+        content_top: f32,
+        dt: f32,
+        reduce_motion: bool,
+        any_animating: &mut bool,
+    ) {
+        if self.drop_preview.is_empty() {
+            return;
+        }
         let pixels = (HOVER_SIZE * ui.ctx().pixels_per_point())
             .round()
             .clamp(1.0, 256.0) as u32;
-        for path in &self.drop_preview {
+        let mut slots = Vec::with_capacity(self.drop_preview.len());
+        for _ in &self.drop_preview {
             let (slot, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), APP_HEIGHT), Sense::hover());
-            if !ui.is_rect_visible(slot) {
+            slots.push(slot);
+        }
+        let target_rel_y = slots[0].top() - content_top;
+        let current_rel_y = match self.drop_preview_rel_y {
+            Some(prev_rel_y) => {
+                if reduce_motion || dt <= 0.0 || (prev_rel_y - target_rel_y).abs() < 0.25 {
+                    target_rel_y
+                } else {
+                    *any_animating = true;
+                    let factor = 1.0 - (-dt / ANIM_TAU).exp();
+                    prev_rel_y + (target_rel_y - prev_rel_y) * factor
+                }
+            }
+            None => target_rel_y,
+        };
+        self.drop_preview_rel_y = Some(current_rel_y);
+
+        let alpha = ui.ctx().animate_bool_with_time(
+            Id::new("dock-drop-preview-alpha"),
+            true,
+            if reduce_motion { 0.0 } else { 0.14 },
+        );
+        if alpha < 1.0 {
+            *any_animating = true;
+        }
+        let scale = 0.86 + 0.14 * alpha;
+        let visual_offset = (current_rel_y + content_top) - slots[0].top();
+
+        for (index, slot) in slots.iter().enumerate() {
+            let visual_slot = slot.translate(vec2(0.0, visual_offset));
+            if !ui.is_rect_visible(visual_slot) {
                 continue;
             }
-            let card =
-                Rect::from_center_size(slot.center(), vec2(50.0_f32.min(slot.width()), 45.0));
+            let card = Rect::from_center_size(
+                visual_slot.center(),
+                vec2(50.0_f32.min(visual_slot.width()) * scale, 45.0 * scale),
+            );
             ui.painter().rect(
                 card,
                 14,
-                MINT.gamma_multiply(0.12),
-                Stroke::new(1.2_f32, MINT.gamma_multiply(0.70)),
+                MINT.gamma_multiply(0.12 * alpha),
+                Stroke::new(1.2_f32, MINT.gamma_multiply(0.70 * alpha)),
                 StrokeKind::Inside,
             );
-            let cached = self.preview_icons.entry(path.clone()).or_insert_with(|| {
-                CachedIcon::load(
-                    ui.ctx(),
-                    "dock-drop-preview",
-                    pixels,
-                    platform::app_icon(path),
-                )
-            });
-            if cached.pixels != pixels {
-                *cached = CachedIcon::load(
-                    ui.ctx(),
-                    "dock-drop-preview",
-                    pixels,
-                    platform::app_icon(path),
-                );
-            }
+            let bar = Rect::from_center_size(
+                pos2(card.left() + 2.0, card.center().y),
+                vec2(2.5, 14.0 * scale),
+            );
+            ui.painter()
+                .rect_filled(bar, 2, MINT.gamma_multiply(alpha));
+
+            let path = self.drop_preview[index].clone();
+            self.request_preview_icon(ui.ctx(), &path, pixels);
+            let texture = self
+                .preview_icons
+                .get(&path)
+                .filter(|cached| cached.pixels == pixels)
+                .and_then(|cached| cached.texture.as_ref());
             paint_app_icon(
                 ui,
-                cached.texture.as_ref(),
+                texture,
                 card.center(),
-                ICON_SIZE,
-                0.85,
+                ICON_SIZE * scale,
+                0.9 * alpha,
                 Icon::Terminal,
             );
         }
     }
 
+    fn request_preview_icon(&mut self, ctx: &Context, path: &PathBuf, pixels: u32) {
+        if self
+            .preview_icons
+            .get(path)
+            .is_some_and(|cached| cached.pixels == pixels)
+        {
+            return;
+        }
+        let key = (path.clone(), pixels);
+        if !self.loading_preview_icons.insert(key) {
+            return;
+        }
+        let tx = self.preview_icon_tx.clone();
+        let ctx = ctx.clone();
+        let path = path.clone();
+        std::thread::spawn(move || {
+            let resized = resize_icon(pixels, platform::app_icon(&path));
+            let _ = tx.send((path, pixels, resized));
+            ctx.request_repaint_of(ViewportId::ROOT);
+        });
+    }
+
     fn open_panel(&mut self, ui: &Ui, panel: Panel, offset_y: f32) {
         self.panel_offset_y = (offset_y - 12.0).max(0.0);
         self.panel = Some(panel);
+        self.panel_focused = false;
+        self.panel_opened_this_frame = true;
         ui.ctx().request_repaint_of(ViewportId::ROOT);
     }
 
-    fn paint_dragged_icon(&self, ui: &Ui, id: AppId, center: Pos2) {
+    fn paint_dragged_item(&self, ui: &Ui, catalog: &Catalog, id: AppId, center: Pos2) {
         let overlay = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Tooltip,
             Id::new("dock-drag-overlay"),
         ));
+        if catalog
+            .get(id)
+            .is_some_and(|item| matches!(item.target, Target::Separator))
+        {
+            let pill = Rect::from_center_size(center, vec2(50.0, 20.0));
+            overlay.rect(
+                pill,
+                10,
+                ISLAND_HOVER.gamma_multiply(0.95),
+                Stroke::new(1.4_f32, MINT),
+                StrokeKind::Inside,
+            );
+            paint_separator(&overlay, pill, 1.0, 1.0, 1.0);
+            return;
+        }
         let card = Rect::from_center_size(center, vec2(50.0, 45.0));
         overlay.rect(
             card,
@@ -675,14 +982,15 @@ impl Dock {
         hovered: bool,
         highlighted: bool,
         fallback: Icon,
-    ) {
+    ) -> bool {
         let hover_t = ui
             .ctx()
             .animate_bool_responsive(Id::new(("dock-hover", key)), hovered);
-        let (enter_x, enter_scale, enter_alpha) = item_motion(slide, index);
+        let (_, _, enter_alpha) = item_motion(slide, index);
         if enter_alpha <= 0.01 {
-            return;
+            return hover_t > 0.0 && hover_t < 1.0;
         }
+        let (enter_x, enter_scale, _) = item_motion(slide, index);
         let painter = ui.painter();
         let card_rect = rect.translate(vec2(enter_x + 2.5 * hover_t, 0.0));
         let card_alpha = if highlighted { 1.0 } else { hover_t };
@@ -721,6 +1029,7 @@ impl Dock {
             .get(&key)
             .and_then(|cached| cached.texture.as_ref());
         paint_app_icon(ui, texture, icon_center, icon_size, enter_alpha, fallback);
+        hover_t > 0.0 && hover_t < 1.0
     }
 
     fn remove(&mut self, catalog: &mut Catalog, id: AppId) {
@@ -757,11 +1066,14 @@ impl Dock {
     ) -> Option<Action> {
         if !enabled {
             self.panel = None;
+            self.panel_focused = false;
+            self.panel_opened_this_frame = false;
             return None;
         }
         let mut panel = self.panel.take()?;
         let mut keep_open = true;
         let mut action = None;
+        let is_menu = matches!(panel, Panel::Separator(_) | Panel::Manage(_));
         let panel_size = match &panel {
             Panel::Manage(id) => {
                 let has_path = catalog
@@ -769,7 +1081,7 @@ impl Dock {
                     .is_some_and(|item| item.target.path().is_some());
                 vec2(296.0, if has_path { 306.0 } else { 230.0 })
             }
-            Panel::Separator(_) => vec2(218.0, 76.0),
+            Panel::Separator(_) => vec2(224.0, 68.0),
             Panel::Edit(edit) => vec2(336.0, if edit.path.is_some() { 266.0 } else { 200.0 }),
             Panel::Notice { .. } => vec2(336.0, 238.0),
         };
@@ -789,21 +1101,37 @@ impl Dock {
                 .with_taskbar(false),
             |ctx, _| {
                 let alpha = self.panel_window.prepare();
+                if self.panel_opened_this_frame {
+                    if is_menu {
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    }
+                    self.panel_opened_this_frame = false;
+                }
+                let focused = ctx.input(|input| input.viewport().focused);
+                if focused == Some(true) {
+                    self.panel_focused = true;
+                } else if is_menu && self.panel_focused && focused == Some(false) {
+                    keep_open = false;
+                    self.panel_focused = false;
+                    ctx.request_repaint_of(ViewportId::ROOT);
+                    return;
+                }
                 if ctx.input_mut(|input| {
                     input.viewport().close_requested()
                         || input.consume_key(Modifiers::NONE, Key::Escape)
                 }) {
                     keep_open = false;
+                    self.panel_focused = false;
                     ctx.request_repaint_of(ViewportId::ROOT);
                     return;
                 }
                 draw_panel_shell(ctx, alpha, |ui| match &mut panel {
-                    Panel::Separator(id) => {
-                        let removing = id.is_some();
+                    Panel::Separator(sep_action) => {
+                        let removing = matches!(sep_action, SeparatorPanel::Remove(_));
                         let title = if removing {
                             "移除分隔线"
                         } else {
-                            "添加分隔线"
+                            "在此处添加分隔线"
                         };
                         if panel_action_row(
                             ui,
@@ -815,14 +1143,17 @@ impl Dock {
                         )
                         .clicked()
                         {
-                            let result = match *id {
-                                Some(id) => catalog.remove(id),
-                                None => catalog.insert_separator_after(None),
+                            let result = match *sep_action {
+                                SeparatorPanel::Remove(id) => catalog.remove(id),
+                                SeparatorPanel::InsertAt(boundary) => {
+                                    catalog.insert_separator_at(boundary)
+                                }
                             };
                             if let Err(error) = result {
                                 self.set_notice(format!("无法{title}"), error.to_string());
                             }
                             keep_open = false;
+                            self.panel_focused = false;
                         }
                     }
                     Panel::Manage(id) => {
@@ -1139,6 +1470,109 @@ impl Dock {
         }
         action
     }
+}
+
+fn paint_separator(
+    painter: &egui::Painter,
+    rect: Rect,
+    scale: f32,
+    alpha: f32,
+    hover_t: f32,
+) {
+    if alpha <= 0.01 {
+        return;
+    }
+    let center = rect.center();
+    if hover_t > 0.01 {
+        painter.rect(
+            rect,
+            9,
+            ISLAND_HOVER.gamma_multiply(0.85 * hover_t * alpha),
+            Stroke::new(
+                1.0_f32,
+                RIM_SOFT
+                    .lerp_to_gamma(MINT.gamma_multiply(0.45), hover_t)
+                    .gamma_multiply(alpha),
+            ),
+            StrokeKind::Inside,
+        );
+    }
+
+    let wing_outer = 19.0 * scale;
+    let wing_inner = (7.5 + 2.5 * hover_t) * scale;
+    let wing_color = RIM
+        .gamma_multiply(0.55)
+        .lerp_to_gamma(MINT.gamma_multiply(0.75), hover_t)
+        .gamma_multiply(alpha);
+    if wing_outer > wing_inner {
+        painter.line_segment(
+            [
+                pos2(center.x - wing_outer, center.y),
+                pos2(center.x - wing_inner, center.y),
+            ],
+            Stroke::new(1.0_f32, wing_color),
+        );
+        painter.line_segment(
+            [
+                pos2(center.x + wing_inner, center.y),
+                pos2(center.x + wing_outer, center.y),
+            ],
+            Stroke::new(1.0_f32, wing_color),
+        );
+    }
+
+    let pill_w = (10.0 + 4.0 * hover_t) * scale;
+    let pill_h = (4.0 + 0.5 * hover_t) * scale;
+    let pill = Rect::from_center_size(center, vec2(pill_w, pill_h));
+    if hover_t > 0.01 {
+        painter.rect_filled(
+            pill.expand2(vec2(2.5, 2.0)),
+            4,
+            MINT.gamma_multiply(0.18 * hover_t * alpha),
+        );
+    }
+    let rest_fill = ISLAND_SURFACE.lerp_to_gamma(DIM, 0.65);
+    let hover_fill = MINT.lerp_to_gamma(CYAN, 0.35);
+    let pill_fill = rest_fill.lerp_to_gamma(hover_fill, hover_t).gamma_multiply(alpha);
+    let pill_stroke = RIM
+        .gamma_multiply(0.75)
+        .lerp_to_gamma(MINT.gamma_multiply(0.9), hover_t)
+        .gamma_multiply(alpha);
+    painter.rect(
+        pill,
+        3,
+        pill_fill,
+        Stroke::new(1.0_f32, pill_stroke),
+        StrokeKind::Inside,
+    );
+    if hover_t < 0.8 {
+        let dot_w = (4.0 * scale).max(2.0);
+        painter.line_segment(
+            [
+                pos2(center.x - dot_w * 0.5, center.y),
+                pos2(center.x + dot_w * 0.5, center.y),
+            ],
+            Stroke::new(1.0_f32, TEXT.gamma_multiply(0.22 * (1.0 - hover_t) * alpha)),
+        );
+    }
+}
+
+fn paint_separator_insert_indicator(painter: &egui::Painter, center: Pos2) {
+    let glow = Rect::from_center_size(center, vec2(46.0, 6.0));
+    painter.rect_filled(glow, 3, MINT.gamma_multiply(0.16));
+    painter.line_segment(
+        [pos2(center.x - 20.0, center.y), pos2(center.x - 7.5, center.y)],
+        Stroke::new(1.2_f32, MINT.gamma_multiply(0.85)),
+    );
+    painter.line_segment(
+        [pos2(center.x + 7.5, center.y), pos2(center.x + 20.0, center.y)],
+        Stroke::new(1.2_f32, MINT.gamma_multiply(0.85)),
+    );
+    painter.rect_filled(
+        Rect::from_center_size(center, vec2(12.0, 4.0)),
+        2,
+        MINT.lerp_to_gamma(CYAN, 0.35),
+    );
 }
 
 fn paint_app_icon(
@@ -1493,14 +1927,75 @@ mod tests {
             separator_rect.center(),
             PointerButton::Secondary,
         );
-        assert!(matches!(dock.panel, Some(Panel::Separator(Some(id))) if id == separator));
+        assert!(matches!(
+            dock.panel,
+            Some(Panel::Separator(SeparatorPanel::Remove(id))) if id == separator
+        ));
+
+        // Right-clicking in the gap between This PC and CMD targets boundary 1 (between them).
+        let between_apps = pos2(38.0, (this_pc_rect.bottom() + cmd_rect.top()) * 0.5);
+        click_at(&mut dock, &mut catalog, between_apps, PointerButton::Secondary);
+        assert!(matches!(
+            dock.panel,
+            Some(Panel::Separator(SeparatorPanel::InsertAt(1)))
+        ));
+
+        // Primary-clicking elsewhere closes the separator menu.
+        click_at(&mut dock, &mut catalog, pos2(38.0, 380.0), PointerButton::Primary);
+        assert!(!dock.has_panel());
+
+        // Right-clicking below all items targets the end of the list.
         click_at(
             &mut dock,
             &mut catalog,
             pos2(38.0, 380.0),
             PointerButton::Secondary,
         );
-        assert!(matches!(dock.panel, Some(Panel::Separator(None))));
+        assert!(matches!(
+            dock.panel,
+            Some(Panel::Separator(SeparatorPanel::InsertAt(3)))
+        ));
+
+        // Dragging the separator moves it between This PC and CMD.
+        let drag_start = separator_rect.center();
+        let drag_end = pos2(drag_start.x, this_pc_rect.bottom() + 1.0);
+        run(
+            &mut dock,
+            &mut catalog,
+            vec![
+                Event::PointerMoved(drag_start),
+                Event::PointerButton {
+                    pos: drag_start,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        run(
+            &mut dock,
+            &mut catalog,
+            vec![Event::PointerMoved(drag_end)],
+        );
+        run(
+            &mut dock,
+            &mut catalog,
+            vec![Event::PointerButton {
+                pos: drag_end,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(
+            catalog
+                .items()
+                .iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            vec![this_pc, separator, cmd]
+        );
+
         assert!(dock.remove_app(&mut catalog, cmd));
         assert!(Catalog::for_test(database.clone()).get(cmd).is_none());
         std::fs::remove_file(database).unwrap();
