@@ -71,13 +71,16 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 | 匹配字段 | 含义 |
 | --- | --- |
 | `attachments.min`、`attachments.max` | 附件个数下限和上限，默认下限为零，上限不限 |
-| `attachments.kinds` | 允许的附件类型，当前面板可提供 `file`、`image`、`text` |
+| `attachments.kinds` | 允许的附件类型，包括 `file`、`image`、`text` 和 `window` |
 | `attachments.extensions` | 文件扩展名列表，包含前导点，匹配时忽略大小写 |
+| `attachments.appIds` | 唤起面板前的前台应用必须匹配其中一项。支持可执行文件名、完整路径和 Windows 应用用户模型 ID（AUMID），忽略大小写 |
 | `query.mode` | `any` 接受任意查询，`empty` 要求查询为空，`exact` 和 `prefix` 按 `values` 精确或前缀匹配 |
 | `query.mode: "characters"` | 接受由 `allowed` 字符串中的字符和空白组成的非空查询 |
 | `query.mode: "language"` | `language` 为 `any` 时匹配包含任意语言文字的查询。指定 `zh` 时匹配含汉字的查询，指定 `en` 时匹配含英文字母且无汉字的查询。这类命令排在其他匹配项之后 |
 
 `exact` 和 `prefix` 也接受中文命令标题及匹配值的全拼或拼音首字母。例如「问候」可用 `wenhou` 或 `wh` 匹配。
+
+声明 `window` 时，命令需要一个前台窗口上下文。宿主将它计入 `min` 和 `max`，并附在文件、文字等显式附件之后。只声明 `appIds` 可筛选前台应用，例如 `{"appIds":["notepad.exe"],"max":0}`。需要在 Python 中读取窗口标题的命令可声明 `{"kinds":["window"],"appIds":["notepad.exe"],"min":1,"max":1}`。
 
 命令的 `trigger` 默认为 `invoke`，选中后才执行。设置为 `responsive` 后，命令匹配时会在输入短暂停顿后执行。返回文本会显示在命令列表中，空字符串隐藏此项，`PluginError` 显示为错误提示。响应式命令只应读取输入并计算结果，因为编辑查询时可能反复执行。当前宿主丢弃过期的预览，选中结果只会复制文本。
 
@@ -90,6 +93,7 @@ def run(command_id, attachments, query, progress):
 
 - `command_id` 是清单中选中的命令 ID，`query` 是选中时的输入。
 - `attachments` 是字典列表。文件和图片使用 `path` 保存绝对路径，剪贴板图片以临时 PNG 文件传入。文字附件使用 `text` 保存内容。
+- 窗口附件使用 `kind: "window"`、`title` 和 `appId`。`appId` 优先使用 AUMID，其次使用可执行文件名。Windows 未提供标识时为 `null`。
 - 调用 `progress("正在处理")` 更新状态，返回字符串作为结果。可从 `xl_tools_runtime.protocol` 导入 `PluginError`，抛出后面板会显示错误消息。
 
 Rust 与 Python 桥接包通过 UTF-8 JSON 行传递请求、进度、结果和错误。插件的普通标准输出会重定向到标准错误。单次执行的超时为 60 秒，单条协议消息的大小上限为 8 MiB。

@@ -33,6 +33,11 @@ def read_request(stdin):
         kind = attachment.get("kind")
         if kind == "text" and isinstance(attachment.get("text"), str):
             continue
+        if kind == "window" and isinstance(attachment.get("title"), str):
+            if "appId" in attachment and (
+                attachment["appId"] is None or isinstance(attachment["appId"], str)
+            ):
+                continue
         path = attachment.get("path")
         if kind in ("file", "image") and isinstance(path, str) and Path(path).is_absolute():
             continue

@@ -107,14 +107,20 @@ impl Translation {
             return;
         }
         let command = registry
-            .matching(&session.source, &[])
+            .matching(&session.source, &[], None)
             .into_iter()
             .find(|command| command.id.is_translation());
         let Some(command) = command else {
             session.status = Status::Error("请输入要翻译的文字。".into());
             return;
         };
-        match registry.start(command.id, session.source.clone(), Vec::new(), ctx.clone()) {
+        match registry.start(
+            command.id,
+            session.source.clone(),
+            Vec::new(),
+            None,
+            ctx.clone(),
+        ) {
             Ok(task) => {
                 self.task = Some(task);
                 session.status = Status::Running;

@@ -89,6 +89,11 @@ enum Input {
     Text { text: String },
     File { path: PathBuf },
     Image { path: PathBuf },
+    Window {
+        title: String,
+        #[serde(rename = "appId")]
+        app_id: Option<String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -197,6 +202,10 @@ fn execute(
         inputs.push(match attachment {
             Attachment::Text(text) => Input::Text { text },
             Attachment::File(path) => Input::File { path },
+            Attachment::Window(window) => Input::Window {
+                app_id: window.app_id().map(str::to_owned),
+                title: window.title,
+            },
             Attachment::Image(image) => {
                 if files.is_none() {
                     files = Some(

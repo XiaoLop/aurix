@@ -1,6 +1,9 @@
 use eframe::egui::{self, Context, TextureHandle, Ui};
 
-use crate::plugins::{Attachment, CommandId, Registry, Task, TaskEvent};
+use crate::{
+    platform::WindowContext,
+    plugins::{Attachment, CommandId, Registry, Task, TaskEvent},
+};
 
 pub const TASK_HEIGHT: f32 = 146.0;
 
@@ -15,6 +18,7 @@ pub struct AttachmentChip {
 pub struct Commands {
     attachments: Vec<Preview>,
     attachment_revision: u64,
+    window_context: Option<WindowContext>,
     notice: Option<String>,
     task: Option<Task>,
     status: Option<Status>,
@@ -33,6 +37,17 @@ enum Status {
 }
 
 impl Commands {
+    pub(super) fn set_window_context(&mut self, window: Option<WindowContext>) {
+        if self.window_context != window {
+            self.window_context = window;
+            self.attachment_revision += 1;
+        }
+    }
+
+    pub(super) fn window_context(&self) -> Option<&WindowContext> {
+        self.window_context.as_ref()
+    }
+
     pub(super) fn set_notice(&mut self, text: String) {
         self.notice = Some(text);
     }
@@ -157,7 +172,7 @@ impl Commands {
             .iter()
             .map(|item| item.attachment.clone())
             .collect();
-        match registry.start(id, query, attachments, ctx.clone()) {
+        match registry.start(id, query, attachments, self.window_context(), ctx.clone()) {
             Ok(task) => {
                 self.task = Some(task);
                 self.status = Some(Status::Running("正在启动命令…".into()));
@@ -258,6 +273,7 @@ impl Preview {
                 .to_string_lossy()
                 .into_owned(),
             Attachment::Image(_) => return "图片".into(),
+            Attachment::Window(window) => window.title.clone(),
         };
         let mut chars = text.chars();
         let label: String = chars.by_ref().take(26).collect();
@@ -275,6 +291,7 @@ impl Preview {
             Attachment::File(path) => path.display().to_string(),
             Attachment::Text(text) => text.chars().take(240).collect(),
             Attachment::Image(image) => format!("{} × {} 像素", image.width(), image.height()),
+            Attachment::Window(window) => window.app_id().unwrap_or(&window.title).to_owned(),
         }
     }
 }

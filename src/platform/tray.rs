@@ -1,4 +1,4 @@
-use std::{cell::Cell, io, ptr};
+use std::{cell::Cell, io, ptr, rc::Rc};
 
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -18,6 +18,8 @@ use windows_sys::Win32::{
     },
 };
 use windows_sys::w;
+
+use super::foreground::WindowTarget;
 
 const ICON_ID: u32 = 1;
 const SUBCLASS_ID: usize = 1;
@@ -54,10 +56,14 @@ struct TrayState {
     window: Cell<HWND>,
     icon: HICON,
     taskbar_created: u32,
+    invocation_target: Rc<Cell<Option<WindowTarget>>>,
 }
 
 impl Tray {
-    pub(super) fn new(window: HWND) -> io::Result<Self> {
+    pub(super) fn new(
+        window: HWND,
+        invocation_target: Rc<Cell<Option<WindowTarget>>>,
+    ) -> io::Result<Self> {
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         if taskbar_created == 0 {
             return Err(io::Error::last_os_error());
@@ -81,6 +87,7 @@ impl Tray {
             window: Cell::new(ptr::null_mut()),
             icon,
             taskbar_created,
+            invocation_target,
         });
         // The box stays at a fixed address until the subclass has been removed.
         let reference = ptr::from_ref(state.as_ref()) as usize;
@@ -161,10 +168,13 @@ unsafe extern "system" fn tray_proc(
     } else if message == TRAY_CALLBACK {
         match lparam as u16 as u32 {
             NIN_SELECT | NIN_KEYSELECT | WM_LBUTTONUP => {
+                state
+                    .invocation_target
+                    .set(WindowTarget::current_external());
                 post_action(window, TrayAction::Open as u32)
             }
-            WM_CONTEXTMENU => show_menu(window),
-            WM_RBUTTONUP if lparam == WM_RBUTTONUP as LPARAM => show_menu(window),
+            WM_CONTEXTMENU => show_menu(window, state),
+            WM_RBUTTONUP if lparam == WM_RBUTTONUP as LPARAM => show_menu(window, state),
             _ => {}
         }
         return 0;
@@ -176,7 +186,8 @@ fn post_action(window: HWND, action: u32) {
     unsafe { PostMessageW(window, TRAY_COMMAND, action as usize, 0) };
 }
 
-fn show_menu(window: HWND) {
+fn show_menu(window: HWND, state: &TrayState) {
+    let invocation_target = WindowTarget::current_external();
     let identifier = NOTIFYICONIDENTIFIER {
         cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
         hWnd: window,
@@ -198,12 +209,7 @@ fn show_menu(window: HWND) {
             return;
         }
         let mut command = 0;
-        if AppendMenuW(
-            menu,
-            MF_STRING,
-            TrayAction::Open as usize,
-            w!("打开 AURIX"),
-        ) != 0
+        if AppendMenuW(menu, MF_STRING, TrayAction::Open as usize, w!("打开 AURIX")) != 0
             && AppendMenuW(menu, MF_STRING, TrayAction::Exit as usize, w!("退出")) != 0
         {
             SetForegroundWindow(window);
@@ -221,6 +227,7 @@ fn show_menu(window: HWND) {
         }
         DestroyMenu(menu);
         if command != 0 {
+            state.invocation_target.set(invocation_target);
             post_action(window, command);
         }
     }

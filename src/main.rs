@@ -38,6 +38,7 @@ enum Edge {
 }
 
 fn main() {
+    let invocation_target = platform::WindowTarget::current_external();
     let events = Rc::new(platform::HotkeyEvents::default());
     let hook_events = Rc::clone(&events);
     let options = eframe::NativeOptions {
@@ -48,7 +49,7 @@ fn main() {
     if let Err(error) = eframe::run_native(
         "AURIX",
         options,
-        Box::new(move |cc| Ok(Box::new(Launcher::new(cc, events)?))),
+        Box::new(move |cc| Ok(Box::new(Launcher::new(cc, events, invocation_target)?))),
     ) {
         platform::show_error(&error.to_string());
     }
@@ -72,6 +73,7 @@ struct Launcher {
     clipboard_history: Option<platform::ClipboardHistory>,
     invocation_target: Option<platform::WindowTarget>,
     clipboard_restore: Option<ClipboardRestore>,
+    window_list: platform::WindowList,
     plugins: Arc<plugins::Registry>,
     app_index: platform::AppIndex,
     catalog: catalog::Catalog,
@@ -101,11 +103,13 @@ impl Launcher {
     fn new(
         cc: &eframe::CreationContext<'_>,
         events: Rc<platform::HotkeyEvents>,
+        invocation_target: Option<platform::WindowTarget>,
     ) -> std::io::Result<Self> {
         ui::configure(&cc.egui_ctx);
         let now = Instant::now();
         let hotkey = platform::Hotkey::register(cc, events)?;
         let mut palette = ui::Palette::default();
+        palette.set_window_context(invocation_target.and_then(platform::WindowTarget::context));
         let clipboard_history = hotkey
             .start_clipboard_history(&cc.egui_ctx)
             .inspect_err(|error| {
@@ -134,8 +138,9 @@ impl Launcher {
             work_area: platform::work_area(),
             palette,
             clipboard_history,
-            invocation_target: None,
+            invocation_target,
             clipboard_restore: None,
+            window_list: platform::WindowList::default(),
             plugins: Arc::new(plugins),
             app_index,
             catalog,
@@ -169,6 +174,7 @@ impl Launcher {
             self.focus_palette_frames = FOCUS_ATTEMPTS;
         } else if !open {
             self.focus_palette_frames = 0;
+            self.set_invocation_target(None);
             if let Some(restore) = &mut self.clipboard_restore {
                 restore.target = None;
             }
@@ -178,6 +184,12 @@ impl Launcher {
             self.motion.open = open;
             self.motion.reduce_motion = platform::reduce_motion();
         }
+    }
+
+    fn set_invocation_target(&mut self, target: Option<platform::WindowTarget>) {
+        self.invocation_target = target;
+        self.palette
+            .set_window_context(target.and_then(platform::WindowTarget::context));
     }
 
     fn poll_clipboard_history(&mut self, now: Instant) {
@@ -194,7 +206,10 @@ impl Launcher {
                     self.palette.finish_clipboard_history(Some(error));
                 }
                 platform::HistoryEvent::Restored(result) => {
-                    let target = self.clipboard_restore.take().and_then(|restore| restore.target);
+                    let target = self
+                        .clipboard_restore
+                        .take()
+                        .and_then(|restore| restore.target);
                     let notice = match result {
                         Ok(sequence) if sequence != platform::clipboard_sequence() => {
                             Some("剪贴板内容已更新，请重新选择历史条目。".into())
@@ -255,7 +270,7 @@ impl eframe::App for Launcher {
         }
         let now = Instant::now();
         let tray_action = self.hotkey.take_tray_action();
-        if matches!(tray_action, Some(platform::TrayAction::Exit)) {
+        if matches!(tray_action, Some((platform::TrayAction::Exit, _))) {
             self.quit(ctx);
             return;
         }
@@ -263,30 +278,35 @@ impl eframe::App for Launcher {
             .retain(platform::PinnedCapture::is_open);
         self.finish_capture(ctx);
         self.poll_clipboard_history(now);
-        let invocation_target = self.hotkey.take_invocation_target();
-        if self.hotkey.take_toggle() && self.capture.is_none() && self.pending_capture.is_none() {
-            if !self.motion.open {
-                self.invocation_target = invocation_target;
-                self.app_index.refresh(ctx);
-            }
-            self.change_visibility(!self.motion.open, now);
-        }
-        if matches!(tray_action, Some(platform::TrayAction::Open))
+        if let Some(invocation) = self.hotkey.take_toggle()
             && self.capture.is_none()
             && self.pending_capture.is_none()
         {
             if !self.motion.open {
-                self.invocation_target = invocation_target;
+                self.set_invocation_target(invocation.target);
+                self.app_index.refresh(ctx);
+            }
+            self.change_visibility(!self.motion.open, now);
+        }
+        if let Some((platform::TrayAction::Open, invocation)) = tray_action
+            && self.capture.is_none()
+            && self.pending_capture.is_none()
+        {
+            if invocation.target.is_some() || !self.motion.open {
+                self.set_invocation_target(invocation.target);
+            }
+            if !self.motion.open {
                 self.app_index.refresh(ctx);
                 self.change_visibility(true, now);
             }
             self.focus_palette_frames = FOCUS_ATTEMPTS;
         }
-        if self.hotkey.take_clipboard_history_open()
-            && self.capture.is_none() && self.pending_capture.is_none()
+        if let Some(invocation) = self.hotkey.take_clipboard_history_open()
+            && self.capture.is_none()
+            && self.pending_capture.is_none()
         {
-            if invocation_target.is_some() || !self.motion.open {
-                self.invocation_target = invocation_target;
+            if invocation.target.is_some() || !self.motion.open {
+                self.set_invocation_target(invocation.target);
             }
             self.palette.open_clipboard_history();
             self.change_visibility(true, now);
@@ -382,6 +402,12 @@ impl eframe::App for Launcher {
         if self.motion.open && self.palette.accept_input(ctx, clipboard) {
             self.focus_palette_frames = FOCUS_ATTEMPTS;
             ctx.request_repaint();
+        }
+        if let Some(windows) = self
+            .window_list
+            .update(ctx, self.motion.open && self.palette.window_search_open())
+        {
+            self.palette.set_running_windows(windows);
         }
         let mut action = self.palette.draw(
             ctx,
@@ -490,6 +516,15 @@ impl eframe::App for Launcher {
                 self.palette.run_command(&self.plugins, id, query, ctx);
             }
             Some(ui::Action::CopyCommandResult(text)) => ctx.copy_text(text),
+            Some(ui::Action::SwitchWindow(target)) => {
+                if target.activate() {
+                    self.palette.clear_window_search();
+                    self.change_visibility(false, now);
+                } else {
+                    self.palette.show_window_switch_error();
+                }
+                ctx.request_repaint();
+            }
             Some(ui::Action::RestoreClipboard(id)) => {
                 if self.clipboard_restore.is_none() {
                     let restored = self

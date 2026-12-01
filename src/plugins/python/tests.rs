@@ -24,6 +24,28 @@ fn run(execution: Execution, notify: impl Fn(TaskEvent)) -> TaskEvent {
 
 #[test]
 #[ignore = "requires the Python runtime described in README"]
+fn python_round_trip_accepts_window_context() {
+    let fixture = TaskFiles::for_test();
+    let entry = fixture.path().join("window.py");
+    fs::write(
+        &entry,
+        r#"
+def run(command_id, attachments, query, progress):
+    assert attachments == [{"kind": "window", "title": "合成窗口", "appId": "Editor.exe"}]
+    return attachments[0]["title"]
+"#,
+    )
+    .unwrap();
+    let window =
+        crate::platform::WindowContext::new("合成窗口".into(), Some("Editor.exe".into()), None);
+    let mut execution = execution(entry, "window", vec![Attachment::Window(window)]);
+    execution.working_dir = fixture.path().to_path_buf();
+    let result = run(execution, |_| {});
+    assert!(matches!(result, TaskEvent::Result(text) if text == "合成窗口"));
+}
+
+#[test]
+#[ignore = "requires the Python runtime described in README"]
 fn python_round_trip_dispatches_two_commands_and_cleans_temporary_images() {
     let fixture = TaskFiles::for_test();
     let entry = fixture.path().join("测试 插件.py");

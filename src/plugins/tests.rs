@@ -75,13 +75,16 @@ fn registry_isolates_bad_plugins_and_matches_entire_attachment_group() {
     let pdf = Attachment::File(PathBuf::from(r"D:\资料 备份\报告.PdF"));
     let text = Attachment::Text(" 保留原文 ".into());
     let other = Attachment::File(PathBuf::from(r"D:\资料 备份\图片.png"));
-    assert!(registry.matching("", &[]).is_empty());
-    assert!(registry.matching("", &[&other]).is_empty());
-    assert!(registry.matching("总结", &[&pdf, &text]).is_empty());
-    assert_eq!(registry.matching("   ", &[&pdf])[0].id.command, "extract");
+    assert!(registry.matching("", &[], None).is_empty());
+    assert!(registry.matching("", &[&other], None).is_empty());
+    assert!(registry.matching("总结", &[&pdf, &text], None).is_empty());
+    assert_eq!(
+        registry.matching("   ", &[&pdf], None)[0].id.command,
+        "extract"
+    );
     for query in [" 总结一下  ", "  SUMmarize  ", "hz", "zj 正文", "zongjie"] {
         let ids: Vec<_> = registry
-            .matching(query, &[&pdf])
+            .matching(query, &[&pdf], None)
             .into_iter()
             .map(|candidate| candidate.id.command)
             .collect();
@@ -106,11 +109,55 @@ fn exact_and_empty_queries_can_match_text_attachments() {
     let exact = rules(serde_json::json!({ "mode": "exact", "values": [" Format "] }));
     let empty = rules(serde_json::json!({ "mode": "empty" }));
     let input = Attachment::Text("你好".into());
-    assert!(exact.matches("", "format", &[&input]));
-    assert!(!exact.matches("", "format json", &[&input]));
-    assert!(exact.matches("格式化", "gsh", &[&input]));
-    assert!(!exact.matches("格式化", "gsh", &[]));
-    assert!(empty.matches("", "", &[&input, &input]));
-    assert!(!empty.matches("", "", &[&input, &input, &input]));
-    assert!(!empty.matches("", "format", &[&input]));
+    assert!(exact.matches("", "format", &[&input], None));
+    assert!(!exact.matches("", "format json", &[&input], None));
+    assert!(exact.matches("格式化", "gsh", &[&input], None));
+    assert!(!exact.matches("格式化", "gsh", &[], None));
+    assert!(empty.matches("", "", &[&input, &input], None));
+    assert!(!empty.matches("", "", &[&input, &input, &input], None));
+    assert!(!empty.matches("", "format", &[&input], None));
+}
+
+#[test]
+fn window_context_filters_matches_and_preserves_normal_attachment_counts() {
+    let fixture_root = TaskFiles::for_test();
+    let commands = serde_json::json!([
+        {"id":"generic","title":"普通命令","match":{"attachments":{"max":0},"query":{"mode":"empty"}}},
+        {"id":"app-only","title":"仅应用","match":{"attachments":{"appIds":["editor.EXE"],"max":0},"query":{"mode":"empty"}}},
+        {"id":"window","title":"窗口命令","match":{"attachments":{"kinds":["window"],"appIds":["Synthesis.Editor_123!App"],"min":1,"max":1},"query":{"mode":"empty"}}},
+        {"id":"window-file","title":"窗口与文件","match":{"attachments":{"kinds":["window","file"],"extensions":[".txt"],"appIds":["c:/tools/editor.exe"],"min":2,"max":2},"query":{"mode":"empty"}}}
+    ]);
+    fixture(
+        fixture_root.path(),
+        "context",
+        manifest("sample-context", "main.py", commands),
+    );
+    let (registry, errors) = Registry::load(fixture_root.path());
+    assert!(errors.is_empty(), "{errors:?}");
+    let editor = WindowContext::new(
+        "合成编辑窗口".into(),
+        Some(PathBuf::from(r"C:\Tools\Editor.exe")),
+        Some("synthesis.editor_123!App".into()),
+    );
+    let other = WindowContext::new(
+        "其他合成窗口".into(),
+        Some(PathBuf::from(r"C:\Tools\Other.exe")),
+        None,
+    );
+    let text = Attachment::File(PathBuf::from(r"C:\Synthetic\Fixture.TXT"));
+    let pdf = Attachment::File(PathBuf::from(r"C:\Synthetic\Fixture.PDF"));
+    let ids = |attachments: &[&Attachment], window: Option<&WindowContext>| {
+        registry
+            .matching("", attachments, window)
+            .into_iter()
+            .map(|result| result.id.command)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(ids(&[], None), ["generic"]);
+    assert_eq!(ids(&[], Some(&other)), ["generic"]);
+    assert_eq!(ids(&[], Some(&editor)), ["generic", "app-only", "window"]);
+    assert_eq!(ids(&[&text], Some(&editor)), ["window-file"]);
+    assert!(ids(&[&pdf], Some(&editor)).is_empty());
+    assert!(ids(&[&text], Some(&other)).is_empty());
 }

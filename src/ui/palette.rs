@@ -19,7 +19,10 @@ use eframe::egui::{
 use std::path::PathBuf;
 
 use crate::{
-    platform::{HistoryEntry, IndexedApp, LaunchError, PowerAction, SearchTarget, matching_apps},
+    platform::{
+        HistoryEntry, IndexedApp, LaunchError, PowerAction, RunningWindow, SearchTarget,
+        WindowContext, WindowTarget, matching_apps,
+    },
     plugins::{Attachment, Command, CommandId, Registry, Trigger},
 };
 
@@ -46,6 +49,8 @@ enum ResultKey {
     Capture(CaptureMode),
     Clipboard(i64),
     EmptyClipboard,
+    Window(WindowTarget),
+    EmptyWindows,
 }
 
 enum Candidate<'a> {
@@ -55,6 +60,8 @@ enum Candidate<'a> {
     Capture(CaptureMode),
     Clipboard(&'a HistoryEntry),
     EmptyClipboard,
+    Window(&'a RunningWindow),
+    EmptyWindows,
 }
 
 impl Candidate<'_> {
@@ -67,6 +74,8 @@ impl Candidate<'_> {
             Self::Capture(mode) => ResultKey::Capture(*mode),
             Self::Clipboard(entry) => ResultKey::Clipboard(entry.id),
             Self::EmptyClipboard => ResultKey::EmptyClipboard,
+            Self::Window(window) => ResultKey::Window(window.target),
+            Self::EmptyWindows => ResultKey::EmptyWindows,
         }
     }
 
@@ -81,6 +90,8 @@ impl Candidate<'_> {
             (Self::Capture(mode), ResultKey::Capture(key)) => mode == key,
             (Self::Clipboard(entry), ResultKey::Clipboard(id)) => entry.id == *id,
             (Self::EmptyClipboard, ResultKey::EmptyClipboard) => true,
+            (Self::Window(window), ResultKey::Window(target)) => window.target == *target,
+            (Self::EmptyWindows, ResultKey::EmptyWindows) => true,
             _ => false,
         }
     }
@@ -95,7 +106,8 @@ impl Candidate<'_> {
             Self::Responsive(_, Err(_)) => None,
             Self::Capture(mode) => Some(Action::Capture(*mode)),
             Self::Clipboard(entry) => Some(Action::RestoreClipboard(entry.id)),
-            Self::EmptyClipboard => None,
+            Self::Window(window) => Some(Action::SwitchWindow(window.target)),
+            Self::EmptyClipboard | Self::EmptyWindows => None,
         }
     }
 
@@ -147,6 +159,20 @@ impl Candidate<'_> {
                 "",
                 MUTED,
             ),
+            Self::Window(window) => (
+                &window.context.title,
+                window.context.app_id().unwrap_or(&window.context.title),
+                Icon::Computer,
+                "窗口",
+                MINT,
+            ),
+            Self::EmptyWindows => (
+                "没有匹配的窗口",
+                "输入窗口标题或应用名称以搜索",
+                Icon::Search,
+                "",
+                MUTED,
+            ),
         }
     }
 }
@@ -164,10 +190,32 @@ pub struct Palette {
     app_icons: AppIcons,
     clipboard_entries: Vec<HistoryEntry>,
     clipboard_thumbnails: HashMap<i64, egui::TextureHandle>,
+    running_windows: Vec<RunningWindow>,
     logo: Option<egui::TextureHandle>,
 }
 
 impl Palette {
+    pub fn set_window_context(&mut self, window: Option<WindowContext>) {
+        self.commands.set_window_context(window);
+    }
+
+    pub fn window_search_open(&self) -> bool {
+        !self.translation.is_open() && window_query(&self.query).is_some()
+    }
+
+    pub fn set_running_windows(&mut self, windows: Vec<RunningWindow>) {
+        self.running_windows = windows;
+    }
+
+    pub fn clear_window_search(&mut self) {
+        self.query.clear();
+        self.selected_key = None;
+    }
+
+    pub fn show_window_switch_error(&mut self) {
+        self.commands.set_notice("无法激活所选窗口，窗口可能已关闭。".into());
+    }
+
     pub fn open_clipboard_history(&mut self) {
         self.translation.close();
         self.query = "clip ".into();
@@ -293,8 +341,10 @@ impl Palette {
         let ime_blocks_navigation = self.ime_blocks_navigation(ctx, enabled);
         let translating = self.translation.is_open();
         let clipboard_query = clipboard_query(&self.query).map(str::to_lowercase);
+        let window_query = window_query(&self.query).map(str::to_lowercase);
         self.responsive.update(
-            (enabled && !self.composing && !translating && clipboard_query.is_none())
+            (enabled && !self.composing && !translating
+                && clipboard_query.is_none() && window_query.is_none())
                 .then_some(self.query.as_str()),
             &self.commands,
             registry,
@@ -318,6 +368,18 @@ impl Palette {
                         .collect();
                     if matches.is_empty() {
                         vec![Candidate::EmptyClipboard]
+                    } else {
+                        matches
+                    }
+                } else if let Some(query) = &window_query {
+                    let matches: Vec<_> = self
+                        .running_windows
+                        .iter()
+                        .filter(|window| window.matches(query))
+                        .map(Candidate::Window)
+                        .collect();
+                    if matches.is_empty() {
+                        vec![Candidate::EmptyWindows]
                     } else {
                         matches
                     }
@@ -577,6 +639,8 @@ impl Palette {
                                 egui::RichText::new("输入原文…").color(DIM)
                             } else if clipboard_query.is_some() {
                                 egui::RichText::new("搜索剪贴板历史…").color(DIM)
+                            } else if window_query.is_some() {
+                                egui::RichText::new("搜索运行窗口…").color(DIM)
                             } else if has_attachments {
                                 egui::RichText::new("搜索").color(DIM)
                             } else {
@@ -838,6 +902,8 @@ impl Palette {
                                                 Candidate::Responsive(_, Err(_)) => "↑ ↓  导航",
                                                 Candidate::Clipboard(_) => "↑ ↓  导航    ·    Enter  回贴",
                                                 Candidate::EmptyClipboard => "剪贴板历史",
+                                                Candidate::Window(_) => "↑ ↓  导航    ·    Enter  切换窗口",
+                                                Candidate::EmptyWindows => "运行窗口",
                                                 _ => "↑ ↓  Navigate    ·    Enter  Select",
                                             },
                                             11.5,
@@ -911,7 +977,7 @@ impl Palette {
 
     fn results<'a>(&self, registry: &'a Registry, apps: &'a [IndexedApp]) -> Vec<Candidate<'a>> {
         let attachments = self.commands.attachments();
-        let commands = registry.matching(&self.query, &attachments);
+        let commands = registry.matching(&self.query, &attachments, self.commands.window_context());
         let apps = if attachments.is_empty() {
             matching_apps(apps, &self.query)
         } else {
@@ -946,10 +1012,18 @@ impl Palette {
 }
 
 fn clipboard_query(query: &str) -> Option<&str> {
+    utility_query(query, &["clip", "jqb", "剪贴板"])
+}
+
+fn window_query(query: &str) -> Option<&str> {
+    utility_query(query, &["win", "窗口", "ck"])
+}
+
+fn utility_query<'a>(query: &'a str, aliases: &[&str]) -> Option<&'a str> {
     let query = query.trim_start();
     let end = query.find(char::is_whitespace).unwrap_or(query.len());
     let keyword = &query[..end];
-    (keyword.eq_ignore_ascii_case("clip") || keyword.eq_ignore_ascii_case("jqb") || keyword == "剪贴板")
+    aliases.iter().any(|alias| keyword.eq_ignore_ascii_case(alias))
         .then(|| query[end..].trim())
 }
 
@@ -1208,6 +1282,27 @@ mod tests {
         assert_eq!(clipboard_query("jqb"), Some(""));
         assert_eq!(clipboard_query("剪贴板 editor"), Some("editor"));
         assert_eq!(clipboard_query("clipboard-manager"), None);
+    }
+
+    #[test]
+    fn window_search_switches_the_selected_or_filtered_window() {
+        let ctx = Context::default();
+        let registry = Registry::default();
+        let first = WindowTarget::for_test(1);
+        let second = WindowTarget::for_test(2);
+        let mut palette = Palette { query: "窗口".into(), ..Default::default() };
+        palette.set_running_windows(vec![
+            RunningWindow::new(first, WindowContext::new("合成 Alpha".into(), Some("Editor.exe".into()), None)),
+            RunningWindow::new(second, WindowContext::new("合成 Beta".into(), Some("Viewer.exe".into()), None)),
+        ]);
+        assert!(palette.window_search_open());
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        let navigate = egui::RawInput { events: vec![key(Key::ArrowDown), key(Key::Enter)], ..Default::default() };
+        assert!(matches!(frame(&ctx, &mut palette, &registry, navigate), Some(Action::SwitchWindow(target)) if target == second));
+
+        palette.query = "WIN Editor 合成".into();
+        let enter = egui::RawInput { events: vec![key(Key::Enter)], ..Default::default() };
+        assert!(matches!(frame(&ctx, &mut palette, &registry, enter), Some(Action::SwitchWindow(target)) if target == first));
     }
 
     #[test]

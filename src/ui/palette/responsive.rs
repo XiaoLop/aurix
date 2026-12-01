@@ -51,7 +51,7 @@ impl ResponsiveCommands {
             }
             self.scheduled = query.and_then(|query| {
                 let ids: Vec<_> = registry
-                    .matching(query, &commands.attachments())
+                    .matching(query, &commands.attachments(), commands.window_context())
                     .into_iter()
                     .filter(|command| command.trigger == Trigger::Responsive)
                     .map(|command| command.id)
@@ -93,6 +93,7 @@ impl ResponsiveCommands {
                     id.clone(),
                     query.to_owned(),
                     attachments.iter().map(|item| (*item).clone()).collect(),
+                    commands.window_context(),
                     ctx.clone(),
                 ) {
                     Ok(task) => self.tasks.push(PreviewTask {
