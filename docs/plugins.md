@@ -32,15 +32,25 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 ```
 
-开发版在每次启动插件子进程时读取项目根目录的 `.env`。已有的进程环境变量优先。文件使用一行一个 `NAME=value` 的格式，支持空行、以 `#` 开头的注释行和成对引号包裹的值。
+每个 Worker 在初始化时读取 `.env`。优先级从高到低依次为继承的进程环境变量、AURIX 数据目录的 `.env`、应用资源目录的 `.env`。资源目录在开发版是仓库目录，在安装版是 `aurix.exe` 所在目录。文件使用一行一个 `NAME=value` 的格式，支持空行、以 `#` 开头的注释行和成对引号包裹的值。
 
-`make package` 会把项目的 `.env` 原样放进安装包。安装版每次运行插件时，从 `aurix.exe` 同目录读取该文件。修改后再次执行命令即可生效。Git 会忽略项目根目录的 `.env`。安装包中的变量也可以被读取，包含真实密钥的安装包仅供自用。
+`make package` 会把项目的 `.env` 原样放进安装包。Git 会忽略项目根目录的 `.env`。安装包中的变量也可以被读取，包含真实密钥的安装包仅供自用。
 
 ## 添加插件
 
 1. 在仓库的 `plugins/` 下创建独立的插件子目录，加入 `plugin.json` 和 Python 入口。
 2. 如果插件需要第三方包，在根目录的 `pyproject.toml` 的 `[project.optional-dependencies]` 中声明依赖，用 `uv lock` 更新 `uv.lock`，再运行 `make sync-plugins`。这个命令会同步运行包和所有已声明的可选依赖。
-3. 重启 AURIX 使其加载清单。清单错误记录在数据目录的 `plugins.log`。
+3. 在 AURIX 托盘菜单选择「重新加载插件」。清单错误记录在数据目录的 `plugins.log`。
+
+## 设置中心联调（2.1.2）
+
+| 场景 | 宿主接口与结果 |
+| --- | --- |
+| 用户点击重新扫描清单 | 在宿主更新线程调用 `Registry::reload(&mut self) -> ReloadReport`。`applied` 表示新扫描是否已应用，`changed` 返回新增、修改及移除的插件 ID，`diagnostics` 包含本次扫描的错误并追加到数据目录的 `plugins.log`。清单无效的插件从可用命令中移除。整个目录无法读取时继续使用上次成功扫描的清单。 |
+| 设置中心保存翻译密钥 | 将更新写入 `platform::data_dir()?.join(".env")`（支持从应用资源目录读取默认值）。写入成功后调用 `Registry::refresh_workers(Some(&["translation"]))` 并请求宿主重绘。下一次翻译读取已提交的值。已有进程环境变量优先，无需将配置值写入日志或改变宿主环境。 |
+| 保存全局插件配置 | 写入成功后调用 `Registry::refresh_workers(None)` 并请求宿主重绘。空 ID 列表不会触发刷新。 |
+
+`Launcher` 持有 `Arc<RwLock<Registry>>`，从设置中心提交更新时可获取 `write()` 守卫并调用上述方法。重载仅刷新发生清单变更的插件 Worker。刷新会取消这些 Worker 尚未完成的请求，后续请求创建新进程并重读环境文件，无关 Worker 继续运行。仅变更密钥或 Python 源码时可直接刷新对应 Worker。设置保存使用支持同目录替换的文件写入方式时，先完成文件替换，再发出刷新。
 
 开发版从构建时的仓库路径读取 `plugins/`，默认使用仓库中的 `.venv\Scripts\python.exe`。安装版从程序目录读取 `plugins\`，默认使用随附的 `python\python.exe`。两种版本都可用 `AURIX_PYTHON` 指定其他解释器的绝对路径。指定的解释器需包含运行包和所需依赖。本地插件代码以当前用户权限执行。
 
@@ -92,4 +102,6 @@ def run(command_id, attachments, query, progress):
 - `attachments` 是字典列表。文件和图片使用 `path` 保存绝对路径，剪贴板图片以临时 PNG 文件传入。文字附件使用 `text` 保存内容。
 - 调用 `progress("正在处理")` 更新状态，返回字符串作为结果。可从 `xl_tools_runtime.protocol` 导入 `PluginError`，抛出后面板会显示错误消息。
 
-Rust 与 Python 桥接包通过 UTF-8 JSON 行传递请求、进度、结果和错误。插件的普通标准输出会重定向到标准错误。单次执行的超时为 60 秒，单条协议消息的大小上限为 8 MiB。
+Rust 与 Python 桥接包通过 UTF-8 JSON 行传递请求、进度、结果和错误。插件的普通标准输出会重定向到标准错误。宿主按插件 ID 复用进程，同一插件的请求串行执行。插件入口在 Worker 启动后加载，模块变量可能跨请求保留，请在每次调用中重新初始化请求级状态。请求提交后最多等待 60 秒，单条协议消息的大小上限为 8 MiB。取消、超时或崩溃时宿主回收该进程，下次请求会启动新进程。空闲 5 分钟也会回收进程。
+
+直接调用 `python -m xl_tools_runtime --entry ...` 时仍可通过 stdin 发送一条请求并关闭 stdin。宿主加 `--worker` 后可在同一连接上发送多条请求。

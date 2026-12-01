@@ -36,6 +36,7 @@ static ICON_RESOURCE: IconResource = IconResource(*include_bytes!("../../assets/
 pub enum TrayAction {
     Open = 1,
     Exit = 2,
+    ReloadPlugins = 3,
 }
 
 impl TrayAction {
@@ -43,6 +44,7 @@ impl TrayAction {
         match command {
             value if value == Self::Open as usize => Some(Self::Open),
             value if value == Self::Exit as usize => Some(Self::Exit),
+            value if value == Self::ReloadPlugins as usize => Some(Self::ReloadPlugins),
             _ => None,
         }
     }
@@ -198,12 +200,13 @@ fn show_menu(window: HWND) {
             return;
         }
         let mut command = 0;
-        if AppendMenuW(
-            menu,
-            MF_STRING,
-            TrayAction::Open as usize,
-            w!("打开 AURIX"),
-        ) != 0
+        if AppendMenuW(menu, MF_STRING, TrayAction::Open as usize, w!("打开 AURIX")) != 0
+            && AppendMenuW(
+                menu,
+                MF_STRING,
+                TrayAction::ReloadPlugins as usize,
+                w!("重新加载插件"),
+            ) != 0
             && AppendMenuW(menu, MF_STRING, TrayAction::Exit as usize, w!("退出")) != 0
         {
             SetForegroundWindow(window);

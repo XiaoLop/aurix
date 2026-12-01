@@ -4,7 +4,7 @@ mod python;
 mod tests;
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -34,7 +34,7 @@ pub enum Attachment {
     Image(Arc<image::RgbaImage>),
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
     Text,
@@ -75,15 +75,27 @@ pub struct Command<'a> {
 
 #[derive(Default)]
 pub struct Registry {
+    root: PathBuf,
     plugins: Vec<Plugin>,
+    workers: python::WorkerPool,
+    revision: u64,
+    worker_revisions: HashMap<String, u64>,
+    all_workers_revision: u64,
 }
 
+pub struct ReloadReport {
+    pub applied: bool,
+    pub changed: Vec<String>,
+    pub diagnostics: Vec<String>,
+}
+
+#[derive(PartialEq, Eq)]
 struct Plugin {
     manifest: Manifest,
     entry: PathBuf,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Manifest {
     schema_version: u32,
@@ -93,7 +105,7 @@ struct Manifest {
     commands: Vec<Declaration>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Runtime {
     Python,
@@ -107,7 +119,7 @@ pub enum Trigger {
     Responsive,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Declaration {
     id: String,
     title: String,
@@ -119,14 +131,14 @@ struct Declaration {
     rules: Rules,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Rules {
     #[serde(default)]
     attachments: AttachmentRule,
     query: QueryRule,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct AttachmentRule {
     #[serde(default)]
@@ -140,7 +152,7 @@ struct AttachmentRule {
     max: Option<usize>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(tag = "mode", rename_all = "lowercase")]
 enum QueryRule {
     Any,
@@ -187,16 +199,23 @@ impl Registry {
     }
 
     pub fn load(root: &Path) -> (Self, Vec<String>) {
-        let mut errors = Vec::new();
-        let entries = match fs::read_dir(root) {
-            Ok(entries) => entries,
-            Err(error) => {
-                return (
-                    Self::default(),
-                    vec![format!("{}: {error}", root.display())],
-                );
-            }
+        let (plugins, errors) = match Self::scan(root) {
+            Ok(result) => result,
+            Err(error) => (Vec::new(), vec![error]),
         };
+        (
+            Self {
+                root: root.to_owned(),
+                plugins,
+                ..Self::default()
+            },
+            errors,
+        )
+    }
+
+    fn scan(root: &Path) -> Result<(Vec<Plugin>, Vec<String>), String> {
+        let mut errors = Vec::new();
+        let entries = fs::read_dir(root).map_err(|error| format!("{}: {error}", root.display()))?;
         let mut directories = Vec::new();
         for entry in entries {
             match entry.and_then(|entry| Ok((entry.file_type()?, entry.path()))) {
@@ -219,7 +238,67 @@ impl Registry {
                 Err(error) => errors.push(format!("{}: {error}", directory.display())),
             }
         }
-        (Self { plugins }, errors)
+        Ok((plugins, errors))
+    }
+
+    pub fn reload(&mut self) -> ReloadReport {
+        let report = match Self::scan(&self.root) {
+            Ok((plugins, diagnostics)) => {
+                let changed: BTreeSet<_> = self
+                    .plugins
+                    .iter()
+                    .filter(|old| !plugins.contains(old))
+                    .chain(plugins.iter().filter(|new| !self.plugins.contains(new)))
+                    .map(|plugin| plugin.manifest.id.clone())
+                    .collect();
+                self.plugins = plugins;
+                let changed: Vec<_> = changed.into_iter().collect();
+                self.refresh_workers(Some(
+                    &changed.iter().map(String::as_str).collect::<Vec<_>>(),
+                ));
+                ReloadReport {
+                    applied: true,
+                    changed,
+                    diagnostics,
+                }
+            }
+            Err(error) => ReloadReport {
+                applied: false,
+                changed: Vec::new(),
+                diagnostics: vec![error],
+            },
+        };
+        log_diagnostics(&report.diagnostics);
+        report
+    }
+
+    /// Call after committing plugin configuration writes. `None` refreshes all workers.
+    pub fn refresh_workers(&mut self, ids: Option<&[&str]>) {
+        if ids.is_some_and(|ids| ids.is_empty()) {
+            return;
+        }
+        self.workers.retire(ids);
+        self.revision = self.revision.wrapping_add(1);
+        if let Some(ids) = ids {
+            for id in ids {
+                self.worker_revisions
+                    .insert((*id).to_owned(), self.revision);
+            }
+        } else {
+            self.all_workers_revision = self.revision;
+            self.worker_revisions.clear();
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn worker_revision(&self, id: &CommandId) -> u64 {
+        self.worker_revisions
+            .get(&id.plugin)
+            .copied()
+            .unwrap_or(self.all_workers_revision)
     }
 
     pub fn matching(&self, query: &str, attachments: &[&Attachment]) -> Vec<Command<'_>> {
@@ -281,9 +360,14 @@ impl Registry {
             return Err("当前附件或输入已不符合命令条件。".into());
         }
         match plugin.manifest.runtime {
-            Runtime::Python => {
-                python::start(plugin.entry.clone(), id.command, query, attachments, ctx)
-            }
+            Runtime::Python => self.workers.start(
+                id.plugin,
+                plugin.entry.clone(),
+                id.command,
+                query,
+                attachments,
+                ctx,
+            ),
         }
     }
 }

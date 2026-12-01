@@ -13,7 +13,7 @@ mod ui;
 
 use std::{
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 
@@ -91,8 +91,7 @@ struct Launcher {
     motion: Motion,
     work_area: platform::WorkArea,
     palette: ui::Palette,
-    plugins: Arc<plugins::Registry>,
-    plugin_root: std::path::PathBuf,
+    plugins: Arc<RwLock<plugins::Registry>>,
     app_index: platform::AppIndex,
     catalog: catalog::Catalog,
     shelf_catalog: shelf::Shelf,
@@ -162,8 +161,7 @@ impl Launcher {
             ),
             work_area,
             palette: ui::Palette::default(),
-            plugins: Arc::new(plugins),
-            plugin_root,
+            plugins: Arc::new(RwLock::new(plugins)),
             app_index,
             catalog,
             shelf_catalog,
@@ -257,6 +255,12 @@ impl eframe::App for Launcher {
         if matches!(tray_action, Some(platform::TrayAction::Exit)) {
             self.quit(ctx);
             return;
+        }
+        if matches!(tray_action, Some(platform::TrayAction::ReloadPlugins)) {
+            let report = self.plugins.write().unwrap().reload();
+            self.palette.show_plugin_reload(&report);
+            self.change_visibility(true, now);
+            ctx.request_repaint();
         }
         self.pinned_captures
             .retain(platform::PinnedCapture::is_open);
@@ -369,7 +373,7 @@ impl eframe::App for Launcher {
         }
         let mut action = self.palette.draw(
             ctx,
-            &self.plugins,
+            &self.plugins.read().unwrap(),
             self.app_index.apps(),
             palette_opacity,
             palette_morph,
@@ -483,7 +487,8 @@ impl eframe::App for Launcher {
             .or(action);
         match action {
             Some(ui::Action::RunCommand(id, query)) => {
-                self.palette.run_command(&self.plugins, id, query, ctx);
+                self.palette
+                    .run_command(&self.plugins.read().unwrap(), id, query, ctx);
             }
             Some(ui::Action::CopyCommandResult(text)) => ctx.copy_text(text),
             Some(ui::Action::Capture(mode)) => self.request_capture(mode, now, ctx),
@@ -540,13 +545,11 @@ impl eframe::App for Launcher {
             self.appearance_settings
                 .draw(ui, self.settings.as_mut().ok());
             ui.separator();
-            plugin_action = self.plugin_settings.draw(ui, &self.plugins);
+            plugin_action = self.plugin_settings.draw(ui, &self.plugins.read().unwrap());
         });
         if matches!(plugin_action, Some(ui::PluginSettingsAction::Reload)) {
-            let (plugins, diagnostics) = plugins::Registry::load(&self.plugin_root);
-            plugins::log_diagnostics(&diagnostics);
-            self.plugins = Arc::new(plugins);
-            self.plugin_settings.report_reload(true, diagnostics.len());
+            let report = self.plugins.write().unwrap().reload();
+            self.plugin_settings.report_reload(report.applied, report.diagnostics.len());
         }
         let updated = self.appearance_settings.appearance;
         if appearance != updated {

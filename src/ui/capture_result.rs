@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
 
@@ -97,7 +97,7 @@ impl CaptureResult {
         }
     }
 
-    pub fn show(&self, ctx: &Context, registry: &Arc<Registry>, hotkey: &Hotkey) -> bool {
+    pub fn show(&self, ctx: &Context, registry: &Arc<RwLock<Registry>>, hotkey: &Hotkey) -> bool {
         if self.content.lock().unwrap().is_none() {
             return false;
         }
@@ -119,7 +119,7 @@ impl CaptureResult {
                     wake_launcher();
                 }
                 if let Some(content) = content.as_mut() {
-                    content.update(ctx, &registry);
+                    content.update(ctx, &registry.read().unwrap());
                     content.draw(ctx);
                 }
             },

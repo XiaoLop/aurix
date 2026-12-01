@@ -3,6 +3,80 @@ use std::{fs, path::Path};
 use super::*;
 use crate::plugins::python::TaskFiles;
 
+#[test]
+fn reload_applies_valid_manifest_changes_and_keeps_unrelated_commands() {
+    let root = TaskFiles::for_test();
+    let commands = |title| {
+        serde_json::json!([{
+            "id": "run", "title": title, "match": {"query": {"mode": "any"}}
+        }])
+    };
+    fixture(
+        root.path(),
+        "edit",
+        manifest("edit", "main.py", commands("Before")),
+    );
+    fixture(
+        root.path(),
+        "keep",
+        manifest("keep", "main.py", commands("Stable")),
+    );
+    fixture(
+        root.path(),
+        "remove",
+        manifest("remove", "main.py", commands("Remove")),
+    );
+    let (mut registry, diagnostics) = Registry::load(root.path());
+    assert!(diagnostics.is_empty());
+    let keep = registry
+        .matching("", &[])
+        .into_iter()
+        .find(|command| command.title == "Stable")
+        .unwrap()
+        .id;
+
+    fs::write(
+        root.path().join("edit/plugin.json"),
+        manifest("edit", "main.py", commands("After")).to_string(),
+    )
+    .unwrap();
+    fixture(
+        root.path(),
+        "add",
+        manifest("add", "main.py", commands("Added")),
+    );
+    fs::remove_file(root.path().join("remove/plugin.json")).unwrap();
+    fs::remove_file(root.path().join("remove/main.py")).unwrap();
+    fs::remove_dir(root.path().join("remove")).unwrap();
+    fixture(
+        root.path(),
+        "broken",
+        manifest("broken", "main.py", commands("Invalid")),
+    );
+    fs::write(root.path().join("broken/plugin.json"), "{").unwrap();
+
+    let report = registry.reload();
+    assert!(report.applied);
+    assert_eq!(report.changed, ["add", "edit", "remove"]);
+    assert_eq!(report.diagnostics.len(), 1);
+    assert!(report.diagnostics[0].contains("broken"));
+    assert_eq!(registry.worker_revision(&keep), 0);
+    let commands = registry.matching("", &[]);
+    assert_eq!(
+        commands
+            .iter()
+            .map(|command| command.title)
+            .collect::<Vec<_>>(),
+        ["Added", "After", "Stable"]
+    );
+    assert_eq!(registry.worker_revision(&commands[1].id), 1);
+    assert!(registry.reload().changed.is_empty());
+    assert_eq!(registry.revision(), 1);
+    registry.root = root.path().join("missing");
+    let failed = registry.reload();
+    assert!(!failed.applied);
+    assert_eq!(registry.matching("", &[]).len(), 3);
+}
 fn manifest(id: &str, entry: &str, commands: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "schemaVersion": 1,
