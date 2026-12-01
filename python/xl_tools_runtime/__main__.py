@@ -10,11 +10,11 @@ from pathlib import Path
 from .protocol import PluginError, Reporter, read_request
 
 
-def load_environment(path):
+def read_environment(path):
     try:
         contents = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        return
+        return {}
     except (OSError, ValueError) as error:
         raise PluginError("无法读取 .env，请检查文件权限和 UTF-8 编码。") from error
 
@@ -32,6 +32,18 @@ def load_environment(path):
                 raise PluginError(f".env 第 {number} 行的引号未闭合。")
             value = value[1:-1]
         variables[name] = value
+    return variables
+
+
+def load_environment_files(paths):
+    # Parse all files before applying any values so retries cannot inherit partial reads.
+    variables = {}
+    for path in reversed(paths):
+        try:
+            variables.update(read_environment(path))
+        except PluginError as error:
+            print(f"{path}: {error}", file=sys.stderr)
+            raise
     for name, value in variables.items():
         os.environ.setdefault(name, value)
 
@@ -39,7 +51,7 @@ def load_environment(path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--entry", type=Path, required=True)
-    parser.add_argument("--env-file", type=Path)
+    parser.add_argument("--env-file", type=Path, action="append", default=[])
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args()
 
@@ -64,8 +76,7 @@ def main():
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 if run is None:
-                    if args.env_file is not None:
-                        load_environment(args.env_file)
+                    load_environment_files(args.env_file)
                     run = runpy.run_path(str(args.entry))["run"]
                 text = run(
                     request["commandId"],

@@ -14,20 +14,22 @@ const INPUT_DELAY: Duration = Duration::from_millis(120);
 pub(super) struct ResponsiveCommands {
     query: Option<String>,
     attachment_revision: u64,
+    registry_revision: u64,
     scheduled: Option<(Instant, Vec<CommandId>)>,
     tasks: Vec<PreviewTask>,
-    results: HashMap<CommandId, Result<String, String>>,
+    results: HashMap<CommandId, (u64, Result<String, String>)>,
 }
 
 struct PreviewTask {
     id: CommandId,
     task: Task,
     obsolete: bool,
+    revision: u64,
 }
 
 impl ResponsiveCommands {
     pub fn result(&self, id: &CommandId) -> Option<&Result<String, String>> {
-        self.results.get(id)
+        self.results.get(id).map(|(_, result)| result)
     }
 
     pub fn update(
@@ -39,15 +41,20 @@ impl ResponsiveCommands {
     ) {
         let query = query.map(str::trim).filter(|query| !query.is_empty());
         let now = Instant::now();
-        if query != self.query.as_deref()
-            || commands.attachment_revision() != self.attachment_revision
-        {
+        let input_changed = query != self.query.as_deref()
+            || commands.attachment_revision() != self.attachment_revision;
+        if input_changed || registry.revision() != self.registry_revision {
             self.query = query.map(str::to_owned);
             self.attachment_revision = commands.attachment_revision();
-            self.results.clear();
+            self.registry_revision = registry.revision();
+            self.results.retain(|id, (revision, _)| {
+                !input_changed && *revision == registry.worker_revision(id)
+            });
             for preview in &mut self.tasks {
-                preview.obsolete = true;
-                preview.task.cancel();
+                if input_changed || preview.revision != registry.worker_revision(&preview.id) {
+                    preview.obsolete = true;
+                    preview.task.cancel();
+                }
             }
             self.scheduled = query.and_then(|query| {
                 let ids: Vec<_> = registry
@@ -55,6 +62,13 @@ impl ResponsiveCommands {
                     .into_iter()
                     .filter(|command| command.trigger == Trigger::Responsive)
                     .map(|command| command.id)
+                    .filter(|id| {
+                        !self.results.contains_key(id)
+                            && !self
+                                .tasks
+                                .iter()
+                                .any(|task| !task.obsolete && task.id == *id)
+                    })
                     .collect();
                 (!ids.is_empty()).then_some((now + INPUT_DELAY, ids))
             });
@@ -72,16 +86,14 @@ impl ResponsiveCommands {
                 if !preview.obsolete
                     && let Some(result) = result
                 {
-                    self.results.insert(preview.id.clone(), result);
+                    self.results
+                        .insert(preview.id.clone(), (preview.revision, result));
                 }
                 return false;
             }
         });
 
-        // Wait for cancelled workers to exit before launching another set of previews.
-        if let (Some(query), Some((deadline, _))) = (query, &self.scheduled)
-            && self.tasks.is_empty()
-        {
+        if let (Some(query), Some((deadline, _))) = (query, &self.scheduled) {
             if *deadline > now {
                 ctx.request_repaint_after(*deadline - now);
                 return;
@@ -89,6 +101,7 @@ impl ResponsiveCommands {
             let (_, ids) = self.scheduled.take().unwrap();
             let attachments = commands.attachments();
             for id in ids {
+                let revision = registry.worker_revision(&id);
                 match registry.start(
                     id.clone(),
                     query.to_owned(),
@@ -99,9 +112,10 @@ impl ResponsiveCommands {
                         id,
                         task,
                         obsolete: false,
+                        revision,
                     }),
                     Err(error) => {
-                        self.results.insert(id, Err(error));
+                        self.results.insert(id, (revision, Err(error)));
                     }
                 }
             }

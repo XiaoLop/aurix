@@ -5,7 +5,8 @@ fn execution(entry: PathBuf, command_id: &str, attachments: Vec<Attachment>) -> 
     Execution {
         launch: Launch {
             interpreter: interpreter(&runtime_root),
-            working_dir: entry.parent().unwrap().into(),
+            working_dir: runtime_root,
+            environment: vec![entry.parent().unwrap().join(".env")],
             entry,
         },
         command_id: command_id.into(),
@@ -22,7 +23,7 @@ fn run(
     execute(
         execution,
         process,
-        &AtomicBool::new(false),
+        &|| false,
         Instant::now() + Duration::from_secs(10),
         &notify,
     )
@@ -129,7 +130,7 @@ def run(command_id, attachments, query, progress):
     let cancelled = execute(
         execution(entry.clone(), "slow", vec![]),
         &mut process,
-        &cancel,
+        &|| cancel.load(Ordering::Relaxed),
         Instant::now() + Duration::from_secs(10),
         &|event| {
             if matches!(event, TaskEvent::Progress(_)) {
@@ -148,7 +149,7 @@ def run(command_id, attachments, query, progress):
     let timed_out = execute(
         execution(entry.clone(), "slow", vec![]),
         &mut process,
-        &AtomicBool::new(false),
+        &|| false,
         Instant::now() + Duration::from_millis(500),
         &|_| {},
     )
@@ -168,7 +169,7 @@ def run(command_id, attachments, query, progress):
         let outcome = execute(
             execution(entry.clone(), command, vec![]),
             &mut process,
-            &AtomicBool::new(false),
+            &|| false,
             Instant::now() + Duration::from_secs(10),
             &|_| {},
         );
@@ -255,4 +256,64 @@ def run(command_id, attachments, query, progress):
     println!(
         "calculator latency: cold={cold:?}, other cold={other_cold:?}, warm={warm:?}, after idle={after_idle:?}"
     );
+}
+
+#[test]
+#[ignore = "requires the Python runtime described in README"]
+fn refreshing_configuration_retires_only_affected_workers_and_cancels_old_requests() {
+    let fixture = TaskFiles::for_test();
+    let entry = fixture.path().join("main.py");
+    let environment = fixture.path().join(".env");
+    fs::write(&environment, "AURIX_TEST_WORKER_SETTING=first\n").unwrap();
+    fs::write(
+        &entry,
+        r#"
+import os
+import time
+
+def run(command_id, attachments, query, progress):
+    if command_id == 'wait':
+        progress('waiting')
+        time.sleep(20)
+    return f'{os.getpid()}:{os.environ["AURIX_TEST_WORKER_SETTING"]}'
+"#,
+    )
+    .unwrap();
+    let mut registry = crate::plugins::Registry::default();
+    let submit = |registry: &crate::plugins::Registry, id: &str, command: &str| {
+        registry
+            .workers
+            .submit(
+                id.into(),
+                execution(entry.clone(), command, vec![]),
+                Context::default(),
+                TIMEOUT,
+                IDLE_TIMEOUT,
+            )
+            .unwrap()
+    };
+    let result = |task: &Task| {
+        let event = task.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        let TaskEvent::Result(text) = event else {
+            panic!("expected a result")
+        };
+        text
+    };
+    let old = result(&submit(&registry, "edit", "get"));
+    let stable = result(&submit(&registry, "keep", "get"));
+    let running = submit(&registry, "edit", "wait");
+    assert!(matches!(
+        running.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        TaskEvent::Progress(_)
+    ));
+
+    fs::write(&environment, "AURIX_TEST_WORKER_SETTING=second\n").unwrap();
+    registry.refresh_workers(Some(&["edit"]));
+    let new = result(&submit(&registry, "edit", "get"));
+    assert!(old.ends_with(":first") && new.ends_with(":second"));
+    assert!(matches!(
+        running.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        TaskEvent::Cancelled
+    ));
+    assert_eq!(stable, result(&submit(&registry, "keep", "get")));
 }

@@ -107,7 +107,18 @@ enum Message {
 
 #[derive(Default)]
 pub(super) struct WorkerPool {
-    queues: Mutex<HashMap<String, Sender<Pending>>>,
+    queues: Mutex<HashMap<String, WorkerQueue>>,
+}
+
+struct WorkerQueue {
+    requests: Sender<Pending>,
+    retired: Arc<AtomicBool>,
+}
+
+impl Drop for WorkerQueue {
+    fn drop(&mut self) {
+        self.retired.store(true, Ordering::Relaxed);
+    }
 }
 
 impl WorkerPool {
@@ -134,6 +145,14 @@ impl WorkerPool {
                 interpreter.display()
             ));
         }
+        let bundled_environment = working_dir.join(".env");
+        let mut environment = Vec::new();
+        if let Some(path) = crate::platform::data_dir().map(|directory| directory.join(".env"))
+            && path != bundled_environment
+        {
+            environment.push(path);
+        }
+        environment.push(bundled_environment);
         self.submit(
             plugin_id,
             Execution {
@@ -141,6 +160,7 @@ impl WorkerPool {
                     interpreter,
                     working_dir,
                     entry,
+                    environment,
                 },
                 command_id,
                 query,
@@ -150,6 +170,14 @@ impl WorkerPool {
             TIMEOUT,
             IDLE_TIMEOUT,
         )
+    }
+
+    pub(super) fn retire(&self, ids: Option<&[&str]>) {
+        let mut queues = self.queues.lock().unwrap();
+        match ids {
+            Some(ids) => queues.retain(|id, _| !ids.contains(&id.as_str())),
+            None => queues.clear(),
+        }
     }
 
     fn submit(
@@ -171,18 +199,26 @@ impl WorkerPool {
         };
         let mut queues = self.queues.lock().unwrap();
         if let Some(queue) = queues.get(&plugin_id) {
-            match queue.send(pending) {
+            match queue.requests.send(pending) {
                 Ok(()) => return Ok(Task { cancel, events }),
                 Err(error) => pending = error.0,
             }
         }
         let (queue, requests) = mpsc::channel();
+        let retired = Arc::new(AtomicBool::new(false));
+        let worker_retired = Arc::clone(&retired);
         queue.send(pending).map_err(|_| "无法排入 Python 请求。")?;
         thread::Builder::new()
             .name(format!("python-{plugin_id}"))
-            .spawn(move || run_worker(requests, idle_timeout))
+            .spawn(move || run_worker(requests, idle_timeout, &worker_retired))
             .map_err(|error| format!("无法启动任务：{error}"))?;
-        queues.insert(plugin_id, queue);
+        queues.insert(
+            plugin_id,
+            WorkerQueue {
+                requests: queue,
+                retired,
+            },
+        );
         Ok(Task { cancel, events })
     }
 }
@@ -203,6 +239,7 @@ struct Launch {
     interpreter: PathBuf,
     working_dir: PathBuf,
     entry: PathBuf,
+    environment: Vec<PathBuf>,
 }
 
 struct Execution {
@@ -220,7 +257,7 @@ struct Pending {
     ctx: Context,
 }
 
-fn run_worker(requests: Receiver<Pending>, idle_timeout: Duration) {
+fn run_worker(requests: Receiver<Pending>, idle_timeout: Duration, retired: &AtomicBool) {
     let mut process = None;
     loop {
         let request = match requests.recv_timeout(idle_timeout) {
@@ -241,7 +278,7 @@ fn run_worker(requests: Receiver<Pending>, idle_timeout: Duration) {
         let event = match execute(
             request.execution,
             &mut process,
-            &request.cancel,
+            &|| request.cancel.load(Ordering::Relaxed) || retired.load(Ordering::Relaxed),
             request.deadline,
             &notify,
         ) {
@@ -255,7 +292,7 @@ fn run_worker(requests: Receiver<Pending>, idle_timeout: Duration) {
 fn execute(
     execution: Execution,
     process: &mut Option<WorkerProcess>,
-    cancel: &AtomicBool,
+    cancelled: &impl Fn() -> bool,
     deadline: Instant,
     notify: &impl Fn(TaskEvent),
 ) -> Result<TaskEvent, String> {
@@ -263,7 +300,7 @@ fn execute(
     let mut files = None;
     let mut inputs = Vec::with_capacity(execution.attachments.len());
     for (index, attachment) in execution.attachments.into_iter().enumerate() {
-        if let Some(event) = stop_requested(cancel, deadline) {
+        if let Some(event) = stop_requested(cancelled, deadline) {
             return Ok(event);
         }
         inputs.push(match attachment {
@@ -299,7 +336,7 @@ fn execute(
     if line.len() as u64 > MAX_LINE {
         return Err("插件输入过大。请缩小输入后重试。".into());
     }
-    if let Some(event) = stop_requested(cancel, deadline) {
+    if let Some(event) = stop_requested(cancelled, deadline) {
         return Ok(event);
     }
     if process.as_mut().is_some_and(|worker| {
@@ -317,7 +354,7 @@ fn execute(
             supervise(
                 worker.responses.as_ref().unwrap(),
                 &request_id,
-                cancel,
+                cancelled,
                 deadline,
                 notify,
             )
@@ -361,7 +398,8 @@ struct WorkerProcess {
 impl WorkerProcess {
     fn launch(launch: Launch) -> Result<Self, String> {
         let job = ProcessJob::create().map_err(|error| format!("无法创建 Python 任务：{error}"))?;
-        let mut child = Command::new(&launch.interpreter)
+        let mut command = Command::new(&launch.interpreter);
+        command
             .args([
                 "-X",
                 "utf8",
@@ -372,9 +410,11 @@ impl WorkerProcess {
                 "--worker",
                 "--entry",
             ])
-            .arg(&launch.entry)
-            .arg("--env-file")
-            .arg(launch.working_dir.join(".env"))
+            .arg(&launch.entry);
+        for path in &launch.environment {
+            command.arg("--env-file").arg(path);
+        }
+        let mut child = command
             .current_dir(&launch.working_dir)
             .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
             .stdin(Stdio::piped())
@@ -440,8 +480,8 @@ impl Drop for WorkerProcess {
     }
 }
 
-fn stop_requested(cancel: &AtomicBool, deadline: Instant) -> Option<TaskEvent> {
-    if cancel.load(Ordering::Relaxed) {
+fn stop_requested(cancelled: &impl Fn() -> bool, deadline: Instant) -> Option<TaskEvent> {
+    if cancelled() {
         Some(TaskEvent::Cancelled)
     } else if Instant::now() >= deadline {
         Some(TaskEvent::Error(
@@ -460,12 +500,12 @@ enum Supervised {
 fn supervise(
     responses: &Receiver<Result<Response, String>>,
     request_id: &str,
-    cancel: &AtomicBool,
+    cancelled: &impl Fn() -> bool,
     deadline: Instant,
     notify: &impl Fn(TaskEvent),
 ) -> Result<Supervised, String> {
     loop {
-        if let Some(event) = stop_requested(cancel, deadline) {
+        if let Some(event) = stop_requested(cancelled, deadline) {
             return Ok(Supervised::Interrupted(event));
         }
         match responses.recv_timeout(Duration::from_millis(20)) {

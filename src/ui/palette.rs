@@ -140,6 +140,21 @@ pub struct Palette {
 }
 
 impl Palette {
+    pub fn show_plugin_reload(&mut self, report: &crate::plugins::ReloadReport) {
+        let message = if !report.applied {
+            "无法重新加载插件。请查看 plugins.log。".into()
+        } else if report.diagnostics.is_empty() {
+            format!("插件扫描完成，变更 {} 个。", report.changed.len())
+        } else {
+            format!(
+                "插件扫描完成，变更 {} 个，{} 条诊断见 plugins.log。",
+                report.changed.len(),
+                report.diagnostics.len()
+            )
+        };
+        self.commands.set_notice(message);
+    }
+
     pub fn viewport_height(&self) -> f32 {
         self.viewport_height
     }
