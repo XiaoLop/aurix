@@ -169,6 +169,7 @@ pub(super) fn label(
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
     Search,
+    Plus,
     Close,
     Code,
     Terminal,
@@ -213,6 +214,10 @@ pub(super) fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color
         Icon::Search => {
             painter.circle_stroke(point(10.0, 10.0), 6.1 * unit, stroke);
             line(&[(14.5, 14.5), (20.0, 20.0)]);
+        }
+        Icon::Plus => {
+            line(&[(5.0, 12.0), (19.0, 12.0)]);
+            line(&[(12.0, 5.0), (12.0, 19.0)]);
         }
         Icon::Close => {
             line(&[(5.0, 5.0), (19.0, 19.0)]);

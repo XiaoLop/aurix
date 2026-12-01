@@ -23,7 +23,7 @@ use eframe::egui::{
 };
 
 const PALETTE: Vec2 = vec2(580.0, 384.0);
-const DOCK: Vec2 = vec2(76.0, 424.0);
+const DOCK_WIDTH: f32 = 76.0;
 const SHELF: Vec2 = vec2(316.0, 424.0);
 const DOCK_TITLE: &str = "XL Tools Dock";
 const SHELF_TITLE: &str = "XL Tools Files";
@@ -67,7 +67,7 @@ fn window(title: &str, size: Vec2) -> ViewportBuilder {
 struct Launcher {
     hotkey: platform::Hotkey,
     motion: Motion,
-    layout: Layout,
+    work_area: Rect,
     palette: ui::Palette,
     plugins: Arc<plugins::Registry>,
     app_index: platform::AppIndex,
@@ -117,7 +117,7 @@ impl Launcher {
         Ok(Self {
             hotkey,
             motion: Motion::new(now),
-            layout: Layout::for_area(platform::work_area()),
+            work_area: platform::work_area(),
             palette: ui::Palette::default(),
             plugins: Arc::new(plugins),
             app_index,
@@ -148,7 +148,7 @@ impl Launcher {
 
     fn change_visibility(&mut self, open: bool, now: Instant) {
         if open && !self.motion.open {
-            self.layout = Layout::for_area(platform::work_area());
+            self.work_area = platform::work_area();
             self.focus_palette_frames = FOCUS_ATTEMPTS;
         } else if !open {
             self.focus_palette_frames = 0;
@@ -266,10 +266,22 @@ impl eframe::App for Launcher {
             now.saturating_duration_since(self.started_at).as_secs_f32()
         };
 
+        let target = Layout::for_area(self.work_area, self.dock.height(&self.catalog));
+        let animation_time = if active && !self.motion.reduce_motion {
+            0.18
+        } else {
+            0.0
+        };
+        let dock_height = ctx.animate_value_with_time(
+            egui::Id::new("dock-height"),
+            target.dock_height,
+            animation_time,
+        );
+        let layout = Layout::for_area(self.work_area, dock_height.round());
         let palette_slide = self.motion.slide(0.0);
         let palette_morph = self.motion.spring(0.0);
         let palette_opacity = self.motion.opacity(0.0);
-        let palette_position = self.layout.palette - vec2(0.0, (1.0 - palette_slide) * 56.0);
+        let palette_position = layout.palette - vec2(0.0, (1.0 - palette_slide) * 56.0);
         if self.last_palette_position != Some(palette_position) {
             ctx.send_viewport_cmd(WindowCommand::OuterPosition(palette_position));
             self.last_palette_position = Some(palette_position);
@@ -315,15 +327,15 @@ impl eframe::App for Launcher {
         }
 
         let dock_slide = self.motion.slide(0.04);
-        let dock_position = self.layout.dock - vec2((1.0 - dock_slide) * DOCK.x, 0.0);
+        let dock_position = layout.dock - vec2((1.0 - dock_slide) * DOCK_WIDTH, 0.0);
 
         let shelf_slide = self.motion.slide(0.06);
-        let shelf_position = self.layout.shelf + vec2((1.0 - shelf_slide) * SHELF.x, 0.0);
+        let shelf_position = layout.shelf + vec2((1.0 - shelf_slide) * SHELF.x, 0.0);
 
         // Keep both native viewports available so the next wake can reuse their GL surfaces.
         let dock_action = ctx.show_viewport_immediate(
             ViewportId::from_hash_of("xl-tools-dock"),
-            window(DOCK_TITLE, DOCK)
+            window(DOCK_TITLE, vec2(DOCK_WIDTH, layout.dock_height))
                 .with_drag_and_drop(false)
                 .with_position(dock_position)
                 .with_visible(active)
@@ -376,7 +388,8 @@ impl eframe::App for Launcher {
         let panel_action = self.dock.draw_panel(
             ctx,
             &mut self.catalog,
-            self.layout.dock + vec2(DOCK.x + 8.0, 12.0),
+            layout.dock + vec2(DOCK_WIDTH + 8.0, 12.0),
+            self.work_area,
             self.motion.open,
         );
         let shelf_panel_action = self.shelf.draw_panel(
@@ -416,12 +429,6 @@ impl eframe::App for Launcher {
                 }
                 ctx.request_repaint();
             }
-            Some(ui::Action::OpenBuiltin(builtin)) => {
-                if self.dock.launch_builtin(builtin) {
-                    self.change_visibility(false, Instant::now());
-                }
-                ctx.request_repaint();
-            }
             Some(ui::Action::Hide) => {
                 self.change_visibility(false, now);
                 ctx.request_repaint();
@@ -457,27 +464,51 @@ impl eframe::App for Launcher {
 struct Layout {
     palette: Pos2,
     dock: Pos2,
+    dock_height: f32,
     shelf: Pos2,
 }
 
 impl Layout {
-    fn for_area(area: Rect) -> Self {
+    fn for_area(area: Rect, desired_dock_height: f32) -> Self {
         let palette = pos2(area.center().x - PALETTE.x / 2.0, area.top() + 8.0);
-        let mut dock_y = area.center().y - DOCK.y / 2.0;
         let mut shelf_y = area.center().y - SHELF.y / 2.0;
-
-        if area.width() < DOCK.x + PALETTE.x + SHELF.x + 16.0 {
-            let safe_top = (palette.y + PALETTE.y + 8.0).min(area.bottom() - DOCK.y.max(SHELF.y));
-            dock_y = dock_y.max(safe_top).max(area.top() + 8.0);
+        let below_palette = palette.y + PALETTE.y + 8.0;
+        if area.width() < DOCK_WIDTH + PALETTE.x + SHELF.x + 16.0 {
+            let safe_top = below_palette.min(area.bottom() - SHELF.y);
             shelf_y = shelf_y.max(safe_top).max(area.top() + 8.0);
         }
+
+        let dock_top = if palette.x < area.left() + DOCK_WIDTH + 8.0
+            && area.bottom() - below_palette >= ui::Dock::MIN_HEIGHT
+        {
+            below_palette
+        } else {
+            area.top()
+        };
+        let dock_height = desired_dock_height.min((area.bottom() - dock_top).max(1.0));
+        let dock_y = (area.center().y - dock_height / 2.0).max(dock_top);
 
         Self {
             palette,
             dock: pos2(area.left(), dock_y),
+            dock_height,
             shelf: pos2(area.right() - SHELF.x, shelf_y),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dock_height_grows_until_it_fills_the_work_area() {
+    let area = Rect::from_min_size(pos2(0.0, 30.0), vec2(1280.0, 720.0));
+    let short = Layout::for_area(area, 154.0);
+    let taller = Layout::for_area(area, 206.0);
+    let full = Layout::for_area(area, 900.0);
+    assert_eq!(short.dock_height, 154.0);
+    assert_eq!(taller.dock_height, 206.0);
+    assert!(taller.dock.y < short.dock.y);
+    assert_eq!(full.dock.y, area.top());
+    assert_eq!(full.dock.y + full.dock_height, area.bottom());
 }
 
 struct Motion {

@@ -6,7 +6,7 @@ use std::{
     rc::Rc,
 };
 
-use eframe::egui::{Context, ViewportId};
+use eframe::egui::{Context, Pos2, ViewportId, pos2};
 use windows::{
     Win32::{
         Foundation::{HWND, POINTL},
@@ -26,17 +26,26 @@ use windows::{
     },
     core::{Ref, Result, implement},
 };
+use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::ScreenToClient};
 
 #[derive(Default)]
 pub struct AppDrops {
     pub hovering: bool,
+    pub hovered_paths: Rc<[PathBuf]>,
+    pub position: Option<Pos2>,
     pub paths: Vec<PathBuf>,
     pub unsupported: usize,
 }
 
+#[derive(Default)]
+struct DropState {
+    drops: AppDrops,
+    screen_position: Option<POINTL>,
+}
+
 pub(super) struct AppDropTarget {
     window: HWND,
-    state: Rc<RefCell<AppDrops>>,
+    state: Rc<RefCell<DropState>>,
 }
 
 impl AppDropTarget {
@@ -45,7 +54,7 @@ impl AppDropTarget {
         ctx: &Context,
     ) -> Result<Self> {
         let window = HWND(window);
-        let state = Rc::new(RefCell::new(AppDrops::default()));
+        let state = Rc::new(RefCell::new(DropState::default()));
         let target: IDropTarget = DropReceiver {
             state: Rc::clone(&state),
             ctx: ctx.clone(),
@@ -60,12 +69,30 @@ impl AppDropTarget {
         Ok(Self { window, state })
     }
 
-    pub(super) fn take(&self) -> AppDrops {
+    pub(super) fn take(&self, ctx: &Context) -> AppDrops {
         let mut state = self.state.borrow_mut();
+        let point = if state.drops.hovering {
+            state.screen_position
+        } else {
+            state.screen_position.take()
+        };
+        let position = point.and_then(|point| {
+            let mut client = POINT {
+                x: point.x,
+                y: point.y,
+            };
+            if unsafe { ScreenToClient(self.window.0, &mut client) } == 0 {
+                return None;
+            }
+            let scale = ctx.pixels_per_point();
+            Some(pos2(client.x as f32 / scale, client.y as f32 / scale))
+        });
         AppDrops {
-            hovering: state.hovering,
-            paths: std::mem::take(&mut state.paths),
-            unsupported: std::mem::take(&mut state.unsupported),
+            hovering: state.drops.hovering,
+            hovered_paths: Rc::clone(&state.drops.hovered_paths),
+            position,
+            paths: std::mem::take(&mut state.drops.paths),
+            unsupported: std::mem::take(&mut state.drops.unsupported),
         }
     }
 }
@@ -82,7 +109,7 @@ impl Drop for AppDropTarget {
 
 #[implement(IDropTarget, Agile = false)]
 struct DropReceiver {
-    state: Rc<RefCell<AppDrops>>,
+    state: Rc<RefCell<DropState>>,
     ctx: Context,
     supported: Cell<bool>,
 }
@@ -92,26 +119,41 @@ impl IDropTarget_Impl for DropReceiver_Impl {
         &self,
         data: Ref<IDataObject>,
         _: MODIFIERKEYS_FLAGS,
-        _: &POINTL,
+        point: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let supported = data.as_ref().is_some_and(|data| {
-            (unsafe { data.QueryGetData(&file_drop_format()).is_ok() })
-                || shell_items(data).is_some()
-        });
+        let files = data.as_ref().map(dropped_paths).unwrap_or_default();
+        let supported = !files.paths.is_empty()
+            || files.unsupported != 0
+            || data.as_ref().is_some_and(|data| {
+                (unsafe { data.QueryGetData(&file_drop_format()).is_ok() })
+                    || shell_items(data).is_some()
+            });
         self.supported.set(supported);
-        self.update_hover(set_effect(effect, supported));
+        let mut state = self.state.borrow_mut();
+        state.drops.hovered_paths = files.paths.into();
+        state.drops.hovering = set_effect(effect, supported);
+        state.screen_position = state.drops.hovering.then_some(*point);
+        drop(state);
+        self.ctx.request_repaint_of(ViewportId::ROOT);
         Ok(())
     }
 
-    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        self.update_hover(set_effect(effect, self.supported.get()));
+    fn DragOver(
+        &self,
+        _: MODIFIERKEYS_FLAGS,
+        point: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        let hovering = set_effect(effect, self.supported.get());
+        self.update_hover(hovering.then_some(*point));
         Ok(())
     }
 
     fn DragLeave(&self) -> Result<()> {
         self.supported.set(false);
-        self.update_hover(false);
+        self.state.borrow_mut().drops.hovered_paths = Rc::default();
+        self.update_hover(None);
         Ok(())
     }
 
@@ -119,7 +161,7 @@ impl IDropTarget_Impl for DropReceiver_Impl {
         &self,
         data: Ref<IDataObject>,
         _: MODIFIERKEYS_FLAGS,
-        _: &POINTL,
+        point: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
         let mut files = AppDrops::default();
@@ -129,10 +171,14 @@ impl IDropTarget_Impl for DropReceiver_Impl {
         let accepted = set_effect(effect, !files.paths.is_empty() || files.unsupported != 0);
         self.supported.set(false);
         let mut state = self.state.borrow_mut();
-        state.hovering = false;
+        state.drops.hovering = false;
+        state.drops.hovered_paths = Rc::default();
         if accepted {
-            state.paths.extend(files.paths);
-            state.unsupported += files.unsupported;
+            state.screen_position = Some(*point);
+            state.drops.paths.extend(files.paths);
+            state.drops.unsupported += files.unsupported;
+        } else {
+            state.screen_position = None;
         }
         drop(state);
         self.ctx.request_repaint_of(ViewportId::ROOT);
@@ -141,9 +187,12 @@ impl IDropTarget_Impl for DropReceiver_Impl {
 }
 
 impl DropReceiver {
-    fn update_hover(&self, hovering: bool) {
-        if self.state.borrow().hovering != hovering {
-            self.state.borrow_mut().hovering = hovering;
+    fn update_hover(&self, point: Option<POINTL>) {
+        let mut state = self.state.borrow_mut();
+        if state.screen_position != point || state.drops.hovering != point.is_some() {
+            state.screen_position = point;
+            state.drops.hovering = point.is_some();
+            drop(state);
             self.ctx.request_repaint_of(ViewportId::ROOT);
         }
     }
@@ -299,7 +348,7 @@ mod tests {
             CoTaskMemFree(Some(full.cast()));
             result.unwrap()
         };
-        let state = Rc::new(RefCell::new(AppDrops::default()));
+        let state = Rc::new(RefCell::new(DropState::default()));
         let target: IDropTarget = DropReceiver {
             state: state.clone(),
             ctx: Context::default(),
@@ -311,15 +360,26 @@ mod tests {
         let mut effect = DROPEFFECT_LINK;
         unsafe { target.DragEnter(&data, keys, point, &mut effect).unwrap() };
         assert_eq!(effect, DROPEFFECT_LINK);
-        assert!(state.borrow().hovering);
+        assert!(state.borrow().drops.hovering);
+        assert_eq!(
+            state.borrow().drops.hovered_paths.as_ref(),
+            &[shortcut.0.clone()]
+        );
+        assert!(state.borrow().drops.paths.is_empty());
+        unsafe { target.DragLeave().unwrap() };
+        assert!(!state.borrow().drops.hovering);
+        assert!(state.borrow().drops.hovered_paths.is_empty());
+
+        unsafe { target.DragEnter(&data, keys, point, &mut effect).unwrap() };
         unsafe { target.Drop(&data, keys, point, &mut effect).unwrap() };
-        assert!(!state.borrow().hovering);
-        assert_eq!(state.borrow().paths, [shortcut.0.clone()]);
+        assert!(!state.borrow().drops.hovering);
+        assert!(state.borrow().drops.hovered_paths.is_empty());
+        assert_eq!(state.borrow().drops.paths, [shortcut.0.clone()]);
         assert!(shortcut.0.is_file());
 
         effect = DROPEFFECT_MOVE;
         unsafe { target.Drop(&data, keys, point, &mut effect).unwrap() };
         assert_eq!(effect, DROPEFFECT_NONE);
-        assert_eq!(state.borrow().paths.len(), 1);
+        assert_eq!(state.borrow().drops.paths.len(), 1);
     }
 }

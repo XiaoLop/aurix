@@ -62,8 +62,6 @@ pub enum BuiltinApp {
 }
 
 impl BuiltinApp {
-    pub const ALL: [Self; 2] = [Self::ThisPc, Self::Cmd];
-
     pub const fn label(self) -> &'static str {
         match self {
             Self::ThisPc => "我的电脑",

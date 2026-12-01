@@ -73,7 +73,6 @@ pub enum Action {
     RunCommand(crate::plugins::CommandId, String),
     CopyCommandResult(String),
     Capture(CaptureMode),
-    OpenBuiltin(crate::platform::BuiltinApp),
     Hide,
     Quit,
 }

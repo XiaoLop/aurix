@@ -405,7 +405,7 @@ impl SideWindow {
         match self.app_drop_target.get_or_insert_with(|| {
             AppDropTarget::register(self.window, ctx).map_err(|error| Some(error.to_string()))
         }) {
-            Ok(target) => Ok(target.take()),
+            Ok(target) => Ok(target.take(ctx)),
             Err(error) => error.take().map_or_else(|| Ok(AppDrops::default()), Err),
         }
     }

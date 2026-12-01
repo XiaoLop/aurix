@@ -49,6 +49,6 @@ xl-tools/
 | `target/package/` | `make package` 生成的 Windows 安装包目录 |
 | `XL_TOOLS_PYTHON` | 覆盖插件解释器路径 |
 
-首次使用 SQLite 时，固定列表从空库开始。旧版 `apps.json` 和 `shelf.json` 保留在数据目录中，由旧版读取。
+首次使用 SQLite 时，左侧应用栏会包含默认应用和分隔线，右侧资源架为空。旧版 `apps.json` 和 `shelf.json` 保留在数据目录中，由旧版读取。
 
 更多操作见[窗口与操作](windows.md)，插件清单及入口约定见[本地命令插件](plugins.md)。
