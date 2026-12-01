@@ -96,6 +96,8 @@ struct Launcher {
     capture_result: Option<ui::CaptureResult>,
     pinned_captures: Vec<platform::PinnedCapture>,
     started_at: Instant,
+    settings: std::io::Result<storage::Settings>,
+    settings_center: ui::SettingsCenter,
 }
 
 impl Launcher {
@@ -111,6 +113,9 @@ impl Launcher {
         let work_area = hotkey.work_area();
         let (catalog, error) = catalog::Catalog::load();
         let (shelf_catalog, shelf_error) = shelf::Shelf::load();
+        let settings = storage::database_path()
+            .ok_or_else(|| std::io::Error::other("无法定位数据目录"))
+            .and_then(storage::Settings::open);
         let plugin_root = plugins::resource_root()?.join("plugins");
         let (plugins, diagnostics) = plugins::Registry::load(&plugin_root);
         plugins::log_diagnostics(&diagnostics);
@@ -146,6 +151,8 @@ impl Launcher {
             capture_result: None,
             pinned_captures: Vec::new(),
             started_at: now,
+            settings,
+            settings_center: ui::SettingsCenter::default(),
         })
     }
 
@@ -442,6 +449,7 @@ impl eframe::App for Launcher {
             }
             Some(ui::Action::CopyCommandResult(text)) => ctx.copy_text(text),
             Some(ui::Action::Capture(mode)) => self.request_capture(mode, now, ctx),
+            Some(ui::Action::OpenSettings) => self.settings_center.open(self.work_area),
             Some(ui::Action::OpenIndexedApp(target, name)) => {
                 match target.launch() {
                     Ok(true) => self.change_visibility(false, now),
@@ -469,6 +477,16 @@ impl eframe::App for Launcher {
             Some(ui::Action::Quit) => self.quit(ctx),
             None => {}
         }
+        self.settings_center.show(ctx, |ui| match &self.settings {
+            Ok(settings) => {
+                ui.label("数据目录");
+                let location = settings.path().parent().unwrap_or(settings.path());
+                ui.label(location.display().to_string());
+            }
+            Err(error) => {
+                ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
+            }
+        });
         if active {
             self.hotkey.keep_windows_above_pins(
                 &self.dock_window,

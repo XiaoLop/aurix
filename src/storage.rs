@@ -4,7 +4,9 @@ use std::{
     time::Duration,
 };
 
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 
 pub const DATABASE_FILE: &str = "aurix.db";
 pub const LEGACY_DATABASE_FILE: &str = "xl-tools.db";
@@ -43,11 +45,7 @@ pub fn database_path() -> Option<PathBuf> {
     })
 }
 
-pub fn read<T>(
-    path: &Path,
-    collection: &str,
-    read_items: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
-) -> io::Result<(CollectionState, T)> {
+fn open_database(path: &Path) -> io::Result<Connection> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             io::Error::new(
@@ -56,9 +54,71 @@ pub fn read<T>(
             )
         })?;
     }
+    let map_error = |error| database_error("打开数据库", path, error);
+    let connection = Connection::open(path).map_err(map_error)?;
+    connection
+        .busy_timeout(Duration::from_millis(500))
+        .map_err(map_error)?;
+    Ok(connection)
+}
+
+pub struct Settings {
+    path: PathBuf,
+    connection: Connection,
+}
+
+impl Settings {
+    pub fn open(path: PathBuf) -> io::Result<Self> {
+        let connection = open_database(&path)?;
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS settings (
+                     key TEXT PRIMARY KEY,
+                     value TEXT NOT NULL
+                 ) STRICT;",
+            )
+            .map_err(|error| database_error("初始化设置", &path, error))?;
+        Ok(Self { path, connection })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn get(&self, key: &str) -> io::Result<Option<String>> {
+        self.connection
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|error| database_error("读取设置", &self.path, error))
+    }
+
+    pub fn save(&mut self, values: &[(&str, &str)]) -> io::Result<()> {
+        let result = (|| {
+            let transaction = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            for &(key, value) in values {
+                transaction.execute(
+                    "INSERT INTO settings VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![key, value],
+                )?;
+            }
+            transaction.commit()
+        })();
+        result.map_err(|error| database_error("保存设置", &self.path, error))
+    }
+}
+
+pub fn read<T>(
+    path: &Path,
+    collection: &str,
+    read_items: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
+) -> io::Result<(CollectionState, T)> {
+    let mut connection = open_database(path)?;
     let result = (|| {
-        let mut connection = Connection::open(path)?;
-        connection.busy_timeout(Duration::from_millis(500))?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(SCHEMA)?;
         let version: i64 =
@@ -160,4 +220,41 @@ pub fn path_text(path: &Path) -> rusqlite::Result<&str> {
 
 fn database_error(operation: &str, path: &Path, error: rusqlite::Error) -> io::Error {
     io::Error::other(format!("{operation}失败\n{}\n{error}", path.display()))
+}
+
+#[cfg(test)]
+#[test]
+fn settings_persist_in_fresh_and_existing_databases() {
+    let directory = std::env::temp_dir().join(format!("aurix-settings-{}", std::process::id()));
+    fs::create_dir_all(&directory).unwrap();
+    let fresh = directory.join(DATABASE_FILE);
+    let existing = directory.join(LEGACY_DATABASE_FILE);
+    let fixture = Connection::open(&existing).unwrap();
+    fixture
+        .execute_batch(
+            "CREATE TABLE synthetic_existing (data TEXT);
+        INSERT INTO synthetic_existing VALUES ('keep me');
+        PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    for path in [&fresh, &existing] {
+        let mut settings = Settings::open(path.to_path_buf()).unwrap();
+        assert_eq!(settings.get("missing").unwrap(), None);
+        settings
+            .save(&[("example", "first"), ("other", "keep")])
+            .unwrap();
+        settings.save(&[("example", "updated")]).unwrap();
+        drop(settings);
+        let reopened = Settings::open(path.to_path_buf()).unwrap();
+        assert_eq!(reopened.get("example").unwrap().as_deref(), Some("updated"));
+        assert_eq!(reopened.get("other").unwrap().as_deref(), Some("keep"));
+    }
+    let existing_value: String = fixture
+        .query_row("SELECT data FROM synthetic_existing", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(existing_value, "keep me");
+    drop(fixture);
+    fs::remove_file(fresh).unwrap();
+    fs::remove_file(existing).unwrap();
+    fs::remove_dir(directory).unwrap();
 }

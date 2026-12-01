@@ -4,6 +4,7 @@ mod capture;
 mod capture_result;
 mod dock;
 mod palette;
+mod settings;
 mod shelf;
 mod widgets;
 
@@ -11,6 +12,7 @@ pub use capture::CaptureMode;
 pub use capture_result::CaptureResult;
 pub use dock::Dock;
 pub use palette::Palette;
+pub use settings::SettingsCenter;
 pub use shelf::Shelf;
 
 const ISLAND_BG: Color32 = Color32::from_rgb(12, 13, 17);
@@ -73,6 +75,7 @@ pub enum Action {
     RunCommand(crate::plugins::CommandId, String),
     CopyCommandResult(String),
     Capture(CaptureMode),
+    OpenSettings,
     Hide,
     Quit,
 }

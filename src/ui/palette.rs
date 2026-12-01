@@ -42,6 +42,7 @@ enum ResultKey {
     App(SearchTarget, String),
     Command(CommandId),
     Capture(CaptureMode),
+    Settings,
 }
 
 enum Candidate<'a> {
@@ -49,6 +50,7 @@ enum Candidate<'a> {
     Command(Command<'a>),
     Responsive(Command<'a>, Result<String, String>),
     Capture(CaptureMode),
+    Settings,
 }
 
 impl Candidate<'_> {
@@ -59,6 +61,7 @@ impl Candidate<'_> {
                 ResultKey::Command(command.id.clone())
             }
             Self::Capture(mode) => ResultKey::Capture(*mode),
+            Self::Settings => ResultKey::Settings,
         }
     }
 
@@ -71,6 +74,7 @@ impl Candidate<'_> {
                 &command.id == id
             }
             (Self::Capture(mode), ResultKey::Capture(key)) => mode == key,
+            (Self::Settings, ResultKey::Settings) => true,
             _ => false,
         }
     }
@@ -84,6 +88,7 @@ impl Candidate<'_> {
             Self::Responsive(_, Ok(text)) => Some(Action::CopyCommandResult(text.clone())),
             Self::Responsive(_, Err(_)) => None,
             Self::Capture(mode) => Some(Action::Capture(*mode)),
+            Self::Settings => Some(Action::OpenSettings),
         }
     }
 
@@ -118,6 +123,13 @@ impl Candidate<'_> {
                 mode.title(),
                 mode.description(),
                 Icon::Computer,
+                "命令",
+                CYAN,
+            ),
+            Self::Settings => (
+                "设置 AURIX",
+                "打开设置与工具中心",
+                Icon::Settings,
                 "命令",
                 CYAN,
             ),
@@ -822,7 +834,12 @@ impl Palette {
         self.app_icons.load_requested(ctx);
         if matches!(
             action,
-            Some(Action::OpenIndexedApp(..) | Action::RunCommand(..) | Action::Capture(..))
+            Some(
+                Action::OpenIndexedApp(..)
+                    | Action::RunCommand(..)
+                    | Action::Capture(..)
+                    | Action::OpenSettings
+            )
         ) {
             if !matches!(&action, Some(Action::RunCommand(id, _)) if id.is_translation()) {
                 self.query.clear();
@@ -844,6 +861,10 @@ impl Palette {
         };
         let mut results = Vec::new();
         if attachments.is_empty() {
+            let settings_query: String = self.query.split_whitespace().flat_map(str::chars).collect();
+            if ["设置aurix", "aurix设置", "shezhi"].contains(&settings_query.to_lowercase().as_str()) {
+                results.push(Candidate::Settings);
+            }
             results.extend(
                 CaptureMode::matching(&self.query).map(Candidate::Capture),
             );
@@ -1083,6 +1104,22 @@ mod tests {
         assert_eq!(floating.center().x, resting.center().x);
         assert!(floating.center().y > resting.center().y);
         assert!(floating.bottom() < 60.0); // The search field starts at y = 60.
+    }
+
+    #[test]
+    fn settings_search_dispatches_the_shared_entry() {
+        let registry = registry();
+        for query in ["设置 AURIX", "shezhi", "SHEZHI"] {
+            let ctx = Context::default();
+            let mut palette = Palette { query: query.into(), ..Default::default() };
+            frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+            let action = frame(&ctx, &mut palette, &registry, egui::RawInput {
+                events: vec![key(Key::Enter)],
+                ..Default::default()
+            });
+            assert!(matches!(action, Some(Action::OpenSettings)), "{query}");
+            assert!(palette.query.is_empty());
+        }
     }
 
     #[test]

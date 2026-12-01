@@ -756,7 +756,12 @@ impl Dock {
                 }
             });
 
-        any_animating |= self.draw_fixed_app_slot(ui, catalog.items().len(), slide, enabled);
+        let (animating, clicked) =
+            self.draw_fixed_app_slot(ui, catalog.items().len(), slide, enabled);
+        any_animating |= animating;
+        if clicked {
+            *action = Some(Action::OpenSettings);
+        }
 
         self.row_centers.clear();
         self.row_centers
@@ -986,7 +991,13 @@ impl Dock {
     }
 
     /// Draw the permanent, non-removable fixed app icon anchored below the catalog list.
-    fn draw_fixed_app_slot(&mut self, ui: &mut Ui, index: usize, slide: f32, enabled: bool) -> bool {
+    fn draw_fixed_app_slot(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        slide: f32,
+        enabled: bool,
+    ) -> (bool, bool) {
         let (sep_slot, _) = ui.allocate_exact_size(
             vec2(ui.available_width(), PINNED_FOOTER_SEPARATOR_HEIGHT),
             Sense::hover(),
@@ -1016,7 +1027,7 @@ impl Dock {
             },
         );
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "AURIX 常驻应用")
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "设置 AURIX")
         });
         let hovered = enabled && self.dragging.is_none() && response.hovered();
         let texture = self
@@ -1035,11 +1046,10 @@ impl Dock {
                 Some(&texture),
                 Icon::Terminal,
             );
-        // Non-removable placeholder slot: clicking intentionally performs no action yet.
-        let _ = response
-            .on_hover_text("AURIX 应用（常驻 · 暂未绑定功能）")
+        let response = response
+            .on_hover_text("打开 AURIX 设置与工具中心")
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        animating
+        (animating, enabled && response.clicked())
     }
 
     #[allow(clippy::too_many_arguments)]
