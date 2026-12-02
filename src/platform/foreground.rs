@@ -17,17 +17,11 @@ use windows_sys::Win32::{
     System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     },
-    UI::{
-        Input::KeyboardAndMouse::{
-            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-            SendInput, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
-        },
-        WindowsAndMessaging::{
-            EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow,
-            GetShellWindow, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId,
-            IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
-            WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        },
+    UI::WindowsAndMessaging::{
+        EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow,
+        GetShellWindow, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+        WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     },
 };
 
@@ -55,10 +49,6 @@ impl WindowTarget {
     pub(crate) fn current_external() -> Option<Self> {
         Self::from_handle(unsafe { GetForegroundWindow() })
             .filter(|window| window.process != std::process::id())
-    }
-
-    pub(super) fn executable(self) -> Option<PathBuf> {
-        self.inspect_process(process_executable).flatten()
     }
 
     fn inspect_process<T>(self, inspect: impl FnOnce(HANDLE) -> T) -> Option<T> {
@@ -329,43 +319,4 @@ unsafe extern "system" fn find_hosted_app(handle: HWND, param: LPARAM) -> i32 {
         return 0;
     }
     1
-}
-
-pub(crate) fn paste_into(target: WindowTarget) -> bool {
-    let handle = target.handle as HWND;
-    let current = WindowTarget::from_handle(unsafe { GetForegroundWindow() });
-    if !current.is_some_and(|window| window.process == std::process::id())
-        || WindowTarget::from_handle(handle) != Some(target)
-        || [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
-            .into_iter()
-            .any(|key| unsafe { GetAsyncKeyState(i32::from(key)) < 0 })
-        || unsafe { SetForegroundWindow(handle) == 0 || GetForegroundWindow() != handle }
-    {
-        return false;
-    }
-
-    let input = [
-        (VK_CONTROL, 0),
-        (VK_V, 0),
-        (VK_V, KEYEVENTF_KEYUP),
-        (VK_CONTROL, KEYEVENTF_KEYUP),
-    ]
-    .map(|(key, flags)| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: key,
-                dwFlags: flags,
-                ..Default::default()
-            },
-        },
-    });
-    let sent = unsafe {
-        SendInput(
-            input.len() as u32,
-            input.as_ptr(),
-            size_of::<INPUT>() as i32,
-        )
-    };
-    sent == input.len() as u32
 }

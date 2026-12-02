@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::{platform::WindowContext, search::pinyin_forms};
 
-pub use config::{PluginConfig, diagnostics_tail};
+pub use config::{PluginConfig, TranslationService, diagnostics_tail};
 use panel::PanelAction;
 #[cfg(test)]
 pub(crate) use python::TaskFiles as TestPluginFiles;
@@ -103,6 +103,7 @@ pub struct Registry {
     revision: u64,
     worker_revisions: HashMap<String, u64>,
     all_workers_revision: u64,
+    translation_services: Vec<TranslationService>,
 }
 
 pub struct ReloadReport {
@@ -215,8 +216,18 @@ impl QueryLanguage {
 }
 
 impl Registry {
+    pub fn translation_services(&self) -> &[TranslationService] {
+        &self.translation_services
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_translation_services(&mut self, services: Vec<TranslationService>) {
+        self.translation_services = services;
+    }
+
     pub fn save_translation_key(&mut self, config: &PluginConfig, key: &str) -> io::Result<()> {
         config.save_api_key(key)?;
+        self.translation_services = config.configured_translation_services();
         self.refresh_workers(Some(&["translation"]));
         Ok(())
     }
@@ -232,10 +243,12 @@ impl Registry {
             Ok(result) => result,
             Err(error) => (Vec::new(), vec![error]),
         };
+        let translation_services = load_translation_services(root);
         (
             Self {
                 root: root.to_owned(),
                 plugins,
+                translation_services,
                 ..Self::default()
             },
             errors,
@@ -282,9 +295,14 @@ impl Registry {
                     .collect();
                 self.plugins = plugins;
                 let changed: Vec<_> = changed.into_iter().collect();
-                self.refresh_workers(Some(
-                    &changed.iter().map(String::as_str).collect::<Vec<_>>(),
-                ));
+                let translation_services = load_translation_services(&self.root);
+                let services_changed = translation_services != self.translation_services;
+                self.translation_services = translation_services;
+                let mut workers: Vec<_> = changed.iter().map(String::as_str).collect();
+                if services_changed && !workers.contains(&"translation") {
+                    workers.push("translation");
+                }
+                self.refresh_workers(Some(&workers));
                 ReloadReport {
                     applied: true,
                     changed,
@@ -447,6 +465,15 @@ impl Registry {
             }
         }
     }
+}
+
+fn load_translation_services(root: &Path) -> Vec<TranslationService> {
+    if root.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    let data_dir = crate::platform::data_dir();
+    let resource_root = root.parent().unwrap_or(root);
+    PluginConfig::new(data_dir.as_deref(), resource_root).configured_translation_services()
 }
 
 impl Plugin {

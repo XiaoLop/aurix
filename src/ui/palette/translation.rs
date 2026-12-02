@@ -32,18 +32,13 @@ static TARGETS: LazyLock<[Choice; 5]> = LazyLock::new(|| {
         label: label.into(),
     })
 });
-static SERVICES: LazyLock<[Choice; 2]> = LazyLock::new(|| {
-    [("volcengine", "火山引擎"), ("azure", "Azure Translator")].map(|(value, label)| Choice {
-        value: value.into(),
-        label: label.into(),
-    })
-});
 
 #[derive(Default)]
 pub(in crate::ui) struct Translation {
     session: Option<Session>,
     task: Option<Task>,
     options: Options,
+    services: Vec<Choice>,
 }
 
 struct Session {
@@ -61,7 +56,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             target: "auto".into(),
-            service: "volcengine".into(),
+            service: String::new(),
         }
     }
 }
@@ -118,12 +113,52 @@ impl Translation {
         }
     }
 
+    pub(super) fn sync_services(&mut self, registry: &Registry) {
+        let configured = registry.translation_services();
+        let matches_current = self.services.len() == configured.len()
+            && self
+                .services
+                .iter()
+                .zip(configured)
+                .all(|(choice, service)| choice.value == service.id());
+        if !matches_current {
+            self.services = configured
+                .iter()
+                .map(|service| Choice {
+                    value: service.id().into(),
+                    label: service.label().into(),
+                })
+                .collect();
+        }
+        let previous = self.options.service.clone();
+        if self.services.is_empty() {
+            self.options.service.clear();
+        } else if !self
+            .services
+            .iter()
+            .any(|choice| choice.value == self.options.service)
+        {
+            self.options.service.clone_from(&self.services[0].value);
+        }
+        if previous != self.options.service
+            && !previous.is_empty()
+            && let Some(session) = &mut self.session
+            && !matches!(session.status, Status::Waiting(_))
+        {
+            session.status = Status::Waiting(Instant::now());
+            if let Some(task) = &self.task {
+                task.cancel();
+            }
+        }
+    }
+
     pub(in crate::ui) fn update(
         &mut self,
         source: Option<&str>,
         registry: &Registry,
         ctx: &Context,
     ) {
+        self.sync_services(registry);
         let now = Instant::now();
         if let Some(source) = source
             && let Some(session) = &mut self.session
@@ -148,6 +183,12 @@ impl Translation {
         };
         if deadline > now {
             ctx.request_repaint_after(deadline - now);
+            return;
+        }
+        if self.services.is_empty() {
+            session.status = Status::Error(
+                "未配置翻译服务密钥，请在设置与工具中心或 .env 中配置。".into(),
+            );
             return;
         }
         let command = registry
@@ -226,13 +267,19 @@ impl Translation {
                     &mut self.options.target,
                     &*TARGETS,
                 );
-                let service = draw_select(
-                    ui,
-                    "translation-service",
-                    "翻译服务",
-                    &mut self.options.service,
-                    &*SERVICES,
-                );
+                let service = if self.services.is_empty() {
+                    ui.label(egui::RichText::new("翻译服务").color(MUTED));
+                    ui.label(egui::RichText::new("未配置密钥").color(CORAL));
+                    false
+                } else {
+                    draw_select(
+                        ui,
+                        "translation-service",
+                        "翻译服务",
+                        &mut self.options.service,
+                        &self.services,
+                    )
+                };
                 target || service
             })
             .inner;
@@ -468,8 +515,12 @@ def on_action(command_id, attachments, query, action, reporter):
 "#,
         )
         .unwrap();
-        let (registry, diagnostics) = Registry::load(&root);
+        let (mut registry, diagnostics) = Registry::load(&root);
         assert!(diagnostics.is_empty());
+        registry.set_translation_services(vec![
+            crate::plugins::TranslationService::Volcengine,
+            crate::plugins::TranslationService::Azure,
+        ]);
         let ctx = Context::default();
         let mut translation = Translation::default();
         let wait_for_result = |translation: &mut Translation, source: &str| {
@@ -509,5 +560,63 @@ def on_action(command_id, attachments, query, action, reporter):
             wait_for_result(&mut translation, "Next"),
             "translate:translate:azure:ja:Next"
         );
+    }
+
+    #[test]
+    fn service_selector_lists_only_providers_with_configured_keys() {
+        use crate::plugins::TranslationService;
+
+        let ctx = Context::default();
+        let mut registry = Registry::default();
+        let mut translation = Translation::default();
+
+        translation.open("Hello".into());
+        translation.update(Some("Hello"), &registry, &ctx);
+        assert!(translation.services.is_empty());
+        assert!(translation.options.service.is_empty());
+        assert!(matches!(
+            translation.output("Hello"),
+            Some(Err(message)) if message.contains("未配置翻译服务密钥")
+        ));
+
+        registry.set_translation_services(vec![TranslationService::Azure]);
+        translation.open("Hello".into());
+        translation.update(Some("Hello"), &registry, &ctx);
+        assert_eq!(
+            translation
+                .services
+                .iter()
+                .map(|choice| choice.value.as_str())
+                .collect::<Vec<_>>(),
+            ["azure"]
+        );
+        assert_eq!(translation.options.service, "azure");
+
+        registry.set_translation_services(vec![
+            TranslationService::Volcengine,
+            TranslationService::Azure,
+        ]);
+        translation.sync_services(&registry);
+        assert_eq!(
+            translation
+                .services
+                .iter()
+                .map(|choice| choice.value.as_str())
+                .collect::<Vec<_>>(),
+            ["volcengine", "azure"]
+        );
+        assert_eq!(translation.options.service, "azure");
+
+        registry.set_translation_services(vec![TranslationService::Volcengine]);
+        translation.sync_services(&registry);
+        assert_eq!(
+            translation
+                .services
+                .iter()
+                .map(|choice| choice.value.as_str())
+                .collect::<Vec<_>>(),
+            ["volcengine"]
+        );
+        assert_eq!(translation.options.service, "volcengine");
     }
 }

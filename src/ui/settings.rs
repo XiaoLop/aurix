@@ -76,7 +76,7 @@ impl SettingsCenter {
 }
 
 pub struct ShortcutSettings {
-    fields: [(String, Option<Result<(), String>>); 2],
+    fields: [(String, Option<Result<(), String>>); 1],
 }
 
 impl ShortcutSettings {

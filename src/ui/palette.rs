@@ -5,8 +5,6 @@ mod responsive;
 mod search_templates;
 pub(super) mod translation;
 
-use std::collections::HashMap;
-
 use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, load_logo, pill_button};
 use super::{
     Action, CORAL, CYAN, CaptureMode, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED,
@@ -23,7 +21,7 @@ use std::path::PathBuf;
 
 use crate::{
     platform::{
-        HistoryEntry, IndexedApp, LaunchError, PowerAction, RunningWindow, SearchTarget, Shortcut,
+        IndexedApp, LaunchError, PowerAction, RunningWindow, SearchTarget, Shortcut,
         WindowContext, WindowTarget, matching_apps,
     },
     plugins::{Attachment, Command, CommandId, Registry, Trigger},
@@ -31,7 +29,7 @@ use crate::{
 };
 
 use app_icons::AppIcons;
-use commands::{ATTACHMENT_ROW_HEIGHT, Commands};
+use commands::Commands;
 use responsive::ResponsiveCommands;
 use search_templates::{SearchMatch, SearchTemplates};
 use translation::Translation;
@@ -54,8 +52,6 @@ enum ResultKey {
     Capture(CaptureMode),
     Settings,
     SearchTemplate(String),
-    Clipboard(i64),
-    EmptyClipboard,
     Window(WindowTarget),
     EmptyWindows,
 }
@@ -67,8 +63,6 @@ enum Candidate<'a> {
     Capture(CaptureMode),
     Settings,
     SearchTemplate(SearchMatch),
-    Clipboard(&'a HistoryEntry),
-    EmptyClipboard,
     Window(&'a RunningWindow),
     EmptyWindows,
 }
@@ -83,8 +77,6 @@ impl Candidate<'_> {
             Self::Capture(mode) => ResultKey::Capture(*mode),
             Self::Settings => ResultKey::Settings,
             Self::SearchTemplate(result) => ResultKey::SearchTemplate(result.prefix.clone()),
-            Self::Clipboard(entry) => ResultKey::Clipboard(entry.id),
-            Self::EmptyClipboard => ResultKey::EmptyClipboard,
             Self::Window(window) => ResultKey::Window(window.target),
             Self::EmptyWindows => ResultKey::EmptyWindows,
         }
@@ -103,8 +95,6 @@ impl Candidate<'_> {
             (Self::SearchTemplate(result), ResultKey::SearchTemplate(prefix)) => {
                 &result.prefix == prefix
             }
-            (Self::Clipboard(entry), ResultKey::Clipboard(id)) => entry.id == *id,
-            (Self::EmptyClipboard, ResultKey::EmptyClipboard) => true,
             (Self::Window(window), ResultKey::Window(target)) => window.target == *target,
             (Self::EmptyWindows, ResultKey::EmptyWindows) => true,
             _ => false,
@@ -125,9 +115,8 @@ impl Candidate<'_> {
             Self::Capture(mode) => Some(Action::Capture(*mode)),
             Self::Settings => Some(Action::OpenSettings),
             Self::SearchTemplate(result) => Some(Action::OpenSearchUrl(result.url.clone())),
-            Self::Clipboard(entry) => Some(Action::RestoreClipboard(entry.id)),
             Self::Window(window) => Some(Action::SwitchWindow(window.target)),
-            Self::EmptyClipboard | Self::EmptyWindows => None,
+            Self::EmptyWindows => None,
         }
     }
 
@@ -175,20 +164,6 @@ impl Candidate<'_> {
             Self::SearchTemplate(result) => {
                 (&result.title, &result.url, Icon::Search, "网页", CYAN)
             }
-            Self::Clipboard(entry) => (
-                &entry.title,
-                &entry.source,
-                Icon::Document,
-                if entry.thumbnail.is_some() { "图片" } else { "文本" },
-                VIOLET,
-            ),
-            Self::EmptyClipboard => (
-                "没有匹配的剪贴板条目",
-                "输入内容或来源应用以搜索",
-                Icon::Search,
-                "",
-                MUTED,
-            ),
             Self::Window(window) => (
                 &window.context.title,
                 window.context.app_id().unwrap_or(&window.context.title),
@@ -222,8 +197,6 @@ pub struct Palette {
     app_icons: AppIcons,
     usage: SearchUsage,
     search_templates: SearchTemplates,
-    clipboard_entries: Vec<HistoryEntry>,
-    clipboard_thumbnails: HashMap<i64, egui::TextureHandle>,
     running_windows: Vec<RunningWindow>,
     logo: Option<egui::TextureHandle>,
     toggle_shortcut: Option<(Shortcut, String)>,
@@ -302,27 +275,6 @@ impl Palette {
         self.commands.set_notice("无法激活所选窗口，窗口可能已关闭。".into());
     }
 
-    pub fn open_clipboard_history(&mut self) {
-        self.translation.close();
-        self.query = "clip ".into();
-        self.selected_key = None;
-    }
-
-    pub fn set_clipboard_history(&mut self, entries: Vec<HistoryEntry>) {
-        self.clipboard_thumbnails
-            .retain(|id, _| entries.iter().any(|entry| entry.id == *id));
-        self.clipboard_entries = entries;
-    }
-
-    pub fn finish_clipboard_history(&mut self, notice: Option<String>) {
-        if let Some(notice) = notice {
-            self.commands.set_notice(notice);
-        } else {
-            self.query.clear();
-            self.selected_key = None;
-        }
-    }
-
     pub fn viewport_height(&self) -> f32 {
         self.viewport_height
     }
@@ -345,7 +297,7 @@ impl Palette {
             changed |= self.commands.attach(ctx, attachment);
         }
         let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-        for path in dropped.into_iter().filter_map(|file| file.path) {
+        if let Some(path) = dropped.into_iter().filter_map(|file| file.path).next() {
             let attachment = std::path::absolute(path)
                 .map(Attachment::File)
                 .map_err(|error| format!("无法读取拖入的文件路径：{error}"));
@@ -367,6 +319,7 @@ impl Palette {
         if id.is_translation() {
             self.query = query.clone();
             self.translation.open(query);
+            self.translation.sync_services(registry);
             ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
             ctx.request_repaint();
             self.record_command_use(&id);
@@ -527,11 +480,9 @@ impl Palette {
         let ime_blocks_navigation = self.ime_blocks_navigation(ctx, enabled);
         let translating = self.translation.is_open();
         let showing_panel = self.commands.has_panel();
-        let clipboard_query = clipboard_query(&self.query).map(str::to_lowercase);
         let window_query = window_query(&self.query).map(str::to_lowercase);
         self.responsive.update(
-            (enabled && !self.composing && !translating && !showing_panel
-                && clipboard_query.is_none() && window_query.is_none())
+            (enabled && !self.composing && !translating && !showing_panel && window_query.is_none())
                 .then_some(self.query.as_str()),
             &self.commands,
             registry,
@@ -546,18 +497,6 @@ impl Palette {
 
                 let results = if translating || showing_panel {
                     Vec::new()
-                } else if let Some(query) = &clipboard_query {
-                    let matches: Vec<_> = self
-                        .clipboard_entries
-                        .iter()
-                        .filter(|entry| entry.matches(query))
-                        .map(Candidate::Clipboard)
-                        .collect();
-                    if matches.is_empty() {
-                        vec![Candidate::EmptyClipboard]
-                    } else {
-                        matches
-                    }
                 } else if let Some(query) = &window_query {
                     let matches: Vec<_> = self
                         .running_windows
@@ -714,7 +653,7 @@ impl Palette {
                             );
                             let chips = self.commands.chips();
                             let has_attachments = !chips.is_empty();
-                            let inline_chip = (chips.len() == 1).then(|| &chips[0]);
+                            let inline_chip = chips.first();
                             let has_query = !self.query.is_empty();
                             let input_right_inset = if has_query { 38.0 } else { 12.0 };
 
@@ -833,8 +772,6 @@ impl Palette {
 
                             let hint_text = if translating {
                                 egui::RichText::new("输入原文…").color(DIM)
-                            } else if clipboard_query.is_some() {
-                                egui::RichText::new("搜索剪贴板历史…").color(DIM)
                             } else if window_query.is_some() {
                                 egui::RichText::new("搜索运行窗口…").color(DIM)
                             } else if has_attachments {
@@ -885,21 +822,7 @@ impl Palette {
                                 inputs_changed |= body_ui
                                     .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
                                         ui.set_clip_rect(rect.intersect(body_rect));
-                                        let mut removed = false;
-                                        if chips.len() > 1 {
-                                            let strip = Rect::from_min_size(
-                                                rect.min,
-                                                vec2(rect.width(), ATTACHMENT_ROW_HEIGHT),
-                                            );
-                                            if let Some(index) =
-                                                draw_attachment_row(ui, strip, &chips, enabled)
-                                                && !inputs_changed
-                                            {
-                                                removed = self.commands.remove_attachment(index);
-                                            }
-                                            ui.advance_cursor_after_rect(strip);
-                                        }
-                                        self.commands.draw_attachments(ui) || removed
+                                        self.commands.draw_attachments(ui)
                                     })
                                     .inner;
                                 if inputs_changed {
@@ -1057,14 +980,6 @@ impl Palette {
                                                         row.left_center() + vec2(26.0, 0.0);
                                                     let texture = match result {
                                                         Candidate::App(app) => self.app_icons.get(&app.target),
-                                                        Candidate::Clipboard(entry) => entry.thumbnail.as_ref().map(|image| {
-                                                            self.clipboard_thumbnails.entry(entry.id).or_insert_with(|| {
-                                                                let image = egui::ColorImage::from_rgba_unmultiplied(
-                                                                    [image.width() as usize, image.height() as usize], image.as_raw(),
-                                                                );
-                                                                ctx.load_texture("剪贴板缩略图", image, egui::TextureOptions::LINEAR)
-                                                            }).id()
-                                                        }),
                                                         _ => None,
                                                     };
                                                     if let Some(texture) = texture {
@@ -1135,8 +1050,6 @@ impl Palette {
                                             match &results[self.selected] {
                                                 Candidate::Responsive(_, Ok(_)) => "↑ ↓  切换候选    ·    Enter  复制结果",
                                                 Candidate::Responsive(_, Err(_)) => "↑ ↓  切换候选",
-                                                Candidate::Clipboard(_) => "↑ ↓  切换候选    ·    Enter  回贴",
-                                                Candidate::EmptyClipboard => "剪贴板历史",
                                                 Candidate::Window(_) => "↑ ↓  切换候选    ·    Enter  切换窗口",
                                                 Candidate::EmptyWindows => "运行窗口",
                                                 _ => "↑ ↓  切换候选    ·    Enter  执行",
@@ -1292,10 +1205,6 @@ impl Palette {
     }
 }
 
-fn clipboard_query(query: &str) -> Option<&str> {
-    utility_query(query, &["clip", "jqb", "剪贴板"])
-}
-
 fn window_query(query: &str) -> Option<&str> {
     utility_query(query, &["win", "窗口", "ck"])
 }
@@ -1324,43 +1233,6 @@ fn keycap(painter: &Painter, rect: Rect, text: &str) {
         10.5,
         MUTED,
     );
-}
-
-fn draw_attachment_row(
-    ui: &mut egui::Ui,
-    rect: Rect,
-    chips: &[commands::AttachmentChip],
-    enabled: bool,
-) -> Option<usize> {
-    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-        ui.set_clip_rect(ui.clip_rect().intersect(rect));
-        egui::ScrollArea::horizontal()
-            .id_salt("attachments")
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                let mut remove = None;
-                ui.horizontal(|ui| {
-                    for chip in chips {
-                        let min = ui.next_widget_position();
-                        let (width, clicked) = draw_inline_attachment_chip(
-                            ui,
-                            &ui.painter().clone(),
-                            min + vec2(0.0, 13.0),
-                            chip,
-                            152.0,
-                            enabled,
-                        );
-                        ui.allocate_space(vec2(width, 26.0));
-                        if clicked {
-                            remove = Some(chip.index);
-                        }
-                    }
-                });
-                remove
-            })
-            .inner
-    })
-    .inner
 }
 
 fn draw_inline_attachment_chip(
@@ -1616,14 +1488,6 @@ mod tests {
                 Some(Action::Capture(CaptureMode::Translate)),
             ), "{query}");
         }
-    }
-
-    #[test]
-    fn clipboard_keywords_accept_search_terms_and_do_not_intercept_other_commands() {
-        assert_eq!(clipboard_query(" CLIP  合成文本 "), Some("合成文本"));
-        assert_eq!(clipboard_query("jqb"), Some(""));
-        assert_eq!(clipboard_query("剪贴板 editor"), Some("editor"));
-        assert_eq!(clipboard_query("clipboard-manager"), None);
     }
 
     #[test]
@@ -2232,12 +2096,13 @@ mod tests {
         let registry = registry();
         let mut palette = Palette::default();
         let ctx = Context::default();
+        // Dropping multiple files only attaches one file
         frame(
             &ctx,
             &mut palette,
             &registry,
             egui::RawInput {
-                dropped_files: vec![pdf()],
+                dropped_files: vec![pdf(), pdf()],
                 ..Default::default()
             },
         );
@@ -2260,61 +2125,39 @@ mod tests {
     }
 
     #[test]
-    fn dropping_a_batch_and_removing_one_preserves_the_other_files() {
+    fn attaching_a_second_file_replaces_the_previous_attachment() {
         let ctx = Context::default();
         let registry = Registry::default();
         let mut palette = Palette::default();
-        let mut dropped = vec![pdf()];
-        for name in ["two.pdf", "three.pdf"] {
-            let mut file = pdf();
-            file.path.as_mut().unwrap().set_file_name(name);
-            dropped.push(file);
-        }
+        let mut second = pdf();
+        second.path.as_mut().unwrap().set_file_name("two.pdf");
         frame(
             &ctx,
             &mut palette,
             &registry,
             egui::RawInput {
-                dropped_files: dropped,
+                dropped_files: vec![pdf()],
                 ..Default::default()
             },
         );
-        let captions = |palette: &Palette| {
-            palette
-                .commands
-                .chips()
-                .into_iter()
-                .map(|chip| chip.caption)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(captions(&palette), ["报告.PdF", "two.pdf", "three.pdf"]);
-        assert_eq!(palette.commands.attachment_height(), ATTACHMENT_ROW_HEIGHT);
-        let remove_center = ctx
-            .read_response(Id::new("chip-rm").with(1_usize))
-            .unwrap()
-            .rect
-            .center();
-        for pressed in [true, false] {
-            frame(
-                &ctx,
-                &mut palette,
-                &registry,
-                egui::RawInput {
-                    events: vec![
-                        egui::Event::PointerMoved(remove_center),
-                        egui::Event::PointerButton {
-                            pos: remove_center,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: Modifiers::NONE,
-                        },
-                    ],
-                    ..Default::default()
-                },
-            );
-        }
-        assert_eq!(captions(&palette), ["报告.PdF", "three.pdf"]);
-        assert_eq!(palette.commands.attachments().len(), 2);
+        frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                dropped_files: vec![second],
+                ..Default::default()
+            },
+        );
+        let captions = palette
+            .commands
+            .chips()
+            .into_iter()
+            .map(|chip| chip.caption)
+            .collect::<Vec<_>>();
+        assert_eq!(captions, ["two.pdf"]);
+        assert_eq!(palette.commands.attachment_height(), 0.0);
+        assert_eq!(palette.commands.attachments().len(), 1);
     }
 
     #[test]

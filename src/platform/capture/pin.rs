@@ -511,7 +511,6 @@ unsafe extern "system" fn window_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::SelectionAction;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GW_HWNDPREV, GetLayeredWindowAttributes, HWND_TOPMOST, SWP_SHOWWINDOW,
     };
@@ -580,7 +579,7 @@ mod tests {
             &Context::default(),
             Selection {
                 image,
-                action: SelectionAction::Mode(CaptureMode::Pin),
+                mode: CaptureMode::Pin,
                 position: POINT {
                     x: -32_000,
                     y: -32_000,

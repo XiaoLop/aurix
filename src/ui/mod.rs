@@ -82,7 +82,6 @@ pub enum Action {
     RunCommand(crate::plugins::CommandId, String),
     CopyCommandResult(String),
     CopyResponsiveResult(crate::plugins::CommandId, String),
-    RestoreClipboard(i64),
     SwitchWindow(crate::platform::WindowTarget),
     Capture(CaptureMode),
     OpenSettings,
