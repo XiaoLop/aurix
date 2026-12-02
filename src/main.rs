@@ -153,7 +153,6 @@ impl Launcher {
         let mut hotkey = platform::Hotkey::register(cc, events, instance)?;
         let shortcut_settings = ui::ShortcutSettings::load(settings.as_ref().ok(), &mut hotkey);
         let mut palette = ui::Palette::default();
-        palette.set_toggle_shortcut(hotkey.shortcut(platform::ShortcutAction::Toggle));
         let appearance_settings = ui::AppearanceSettings::load(settings.as_ref().ok());
         palette.set_window_context(invocation_target.and_then(platform::WindowTarget::context));
         let palette_window = hotkey.layered_window();
@@ -707,12 +706,6 @@ impl eframe::App for Launcher {
                 );
             }
         });
-        if self
-            .palette
-            .set_toggle_shortcut(self.hotkey.shortcut(platform::ShortcutAction::Toggle))
-        {
-            ctx.request_repaint();
-        }
         match plugin_action {
             Some(ui::PluginSettingsAction::Reload) => {
                 let report = self.plugins.write().unwrap().reload();

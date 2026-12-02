@@ -82,33 +82,6 @@ pub(super) fn edge_surface<T>(
         .inner
 }
 
-pub(super) fn draw_spectrum(
-    painter: &Painter,
-    center: Pos2,
-    bars: usize,
-    time: f32,
-    from: Color32,
-    to: Color32,
-) {
-    let spacing = 5.0_f32;
-    let start_x = center.x - (bars as f32 - 1.0) * spacing * 0.5;
-    for i in 0..bars {
-        let phase = time * 5.2 + i as f32 * 0.95;
-        let h = 5.0 + 11.0 * (0.5 + 0.5 * phase.sin());
-        let x = start_x + i as f32 * spacing;
-        let t = if bars > 1 {
-            i as f32 / (bars - 1) as f32
-        } else {
-            0.0
-        };
-        painter.rect_filled(
-            Rect::from_center_size(pos2(x, center.y), vec2(2.6, h)),
-            2,
-            from.lerp_to_gamma(to, t),
-        );
-    }
-}
-
 pub(super) fn pill_button(
     ui: &mut Ui,
     rect: Rect,

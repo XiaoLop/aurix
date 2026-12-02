@@ -5,10 +5,10 @@ mod responsive;
 mod search_templates;
 pub(super) mod translation;
 
-use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, load_logo, pill_button};
+use super::widgets::{Icon, icon, kind_badge, label, load_logo, pill_button};
 use super::{
     Action, CORAL, CYAN, CaptureMode, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, ImageAction,
-    MINT, MUTED, RIM, RIM_SOFT, TEXT, VIOLET,
+    MINT, MUTED, RIM, RIM_SOFT, TEXT,
 };
 use eframe::egui::{
     self, Align2, Color32, Context, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke,
@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use crate::{
     platform::{
         ClipboardInput, IndexedApp, LaunchError, PowerAction, RunningWindow, SearchTarget,
-        Shortcut, WindowContext, WindowTarget, matching_apps,
+        WindowContext, WindowTarget, matching_apps,
     },
     plugins::{Attachment, Command, CommandId, Registry, Trigger},
     storage::search_usage::{SearchUsage, timestamp},
@@ -38,6 +38,7 @@ const PILL_WIDTH: f32 = 228.0;
 const PILL_HEIGHT: f32 = 44.0;
 const FULL_WIDTH: f32 = 556.0;
 const COMPACT_HEIGHT: f32 = 110.0;
+const HELP_HEIGHT: f32 = 106.0;
 const FOOTER_HEIGHT: f32 = 40.0;
 const ROW_TOP_OFFSET: f32 = 106.0;
 const ROW_HEIGHT: f32 = 43.0;
@@ -240,18 +241,10 @@ pub struct Palette {
     search_templates: SearchTemplates,
     running_windows: Vec<RunningWindow>,
     logo: Option<egui::TextureHandle>,
-    toggle_shortcut: Option<(Shortcut, String)>,
+    help_open: bool,
 }
 
 impl Palette {
-    pub fn set_toggle_shortcut(&mut self, shortcut: Option<Shortcut>) -> bool {
-        if self.toggle_shortcut.as_ref().map(|(active, _)| *active) == shortcut {
-            return false;
-        }
-        self.toggle_shortcut = shortcut.map(|active| (active, active.to_string()));
-        true
-    }
-
     pub fn show_plugin_reload(&mut self, report: &crate::plugins::ReloadReport) {
         let message = if !report.applied {
             "无法重新加载插件。请查看 plugins.log。".into()
@@ -559,6 +552,9 @@ impl Palette {
         focus: bool,
         reduce_motion: bool,
     ) -> Option<Action> {
+        if !enabled {
+            self.help_open = false;
+        }
         self.commands.poll();
         self.commands.update_previews(ctx, enabled);
         self.app_icons.poll(ctx);
@@ -621,7 +617,8 @@ impl Palette {
                 } else {
                     self.commands.task_height()
                 };
-                let base_height = Self::target_height(results.len());
+                let help_height = if self.help_open { HELP_HEIGHT } else { 0.0 };
+                let base_height = Self::target_height(results.len()) + help_height;
 
                 let anim_time = if reduce_motion { 0.0 } else { 0.16 };
                 let target_h = base_height + attachment_height + task_height;
@@ -660,17 +657,6 @@ impl Palette {
                 );
 
                 let input_id = Id::new(SEARCH_INPUT_ID);
-                let keys = if enabled && show_list && !ime_blocks_navigation {
-                    ctx.input_mut(|input| {
-                        (
-                            input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp),
-                            input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown),
-                            input.consume_key(Modifiers::NONE, Key::Enter),
-                        )
-                    })
-                } else {
-                    (0, 0, false)
-                };
                 let copy_enter = enabled
                     && self.translation.is_ready()
                     && !ime_blocks_navigation
@@ -762,27 +748,45 @@ impl Palette {
 
                             let mut chips_w = 0.0_f32;
                             let mut chip_rm = None;
+                            let mut help_has_focus = false;
+                            let mut help_clicked = false;
 
                             if visible_body {
                                 let bp = body_ui.painter().clone();
-                                let mut spectrum_x = island.right() - 156.0;
-                                if let Some((_, label)) = &self.toggle_shortcut {
-                                    let width = (label.len() as f32 * 6.0 + 16.0).max(62.0);
-                                    let shortcut = Rect::from_min_size(
-                                        pos2(island.right() - 52.0 - width, island.top() + 13.0),
-                                        vec2(width, 22.0),
-                                    );
-                                    keycap(&bp, shortcut, label);
-                                    spectrum_x = shortcut.left() - 42.0;
-                                }
-                                draw_spectrum(
-                                    &bp,
-                                    pos2(spectrum_x, island.top() + 24.0),
-                                    5,
-                                    time,
-                                    CYAN,
-                                    VIOLET,
+                                let help_rect = Rect::from_min_size(
+                                    pos2(island.right() - 124.0, island.top() + 11.0),
+                                    vec2(72.0, 26.0),
                                 );
+                                let help = pill_button(
+                                    body_ui,
+                                    help_rect,
+                                    "操作说明",
+                                    enabled && body_alpha > 0.6,
+                                    self.help_open,
+                                    10,
+                                );
+                                label(
+                                    &bp,
+                                    help_rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    "操作说明",
+                                    12.0,
+                                    if self.help_open { MINT } else { MUTED },
+                                );
+                                help_has_focus = help.has_focus();
+                                help_clicked = help.clicked();
+                                if help_clicked {
+                                    self.help_open = !self.help_open;
+                                    ctx.request_repaint();
+                                }
+
+                                if help_height > 0.0 {
+                                    draw_help(
+                                        &bp,
+                                        search.left_bottom() + vec2(0.0, 7.0),
+                                        search.width(),
+                                    );
+                                }
 
                                 let hide_rect = Rect::from_min_size(
                                     pos2(island.right() - 44.0, island.top() + 11.0),
@@ -851,6 +855,22 @@ impl Palette {
                                 chips_w = 26.0 + galley_w + 22.0;
                             }
 
+                            let keys = if enabled
+                                && show_list
+                                && !ime_blocks_navigation
+                                && !help_has_focus
+                            {
+                                ctx.input_mut(|input| {
+                                    (
+                                        input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp),
+                                        input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown),
+                                        input.consume_key(Modifiers::NONE, Key::Enter),
+                                    )
+                                })
+                            } else {
+                                (0, 0, false)
+                            };
+
                             if let Some(index) = chip_rm {
                                 inputs_changed |= self.commands.remove_attachment(index);
                                 ctx.request_repaint();
@@ -891,7 +911,7 @@ impl Palette {
                                     .text_color(TEXT)
                                     .hint_text(hint_text),
                             );
-                            if focus && enabled {
+                            if (focus || help_clicked) && enabled {
                                 input.request_focus();
                             }
                             if input.changed() {
@@ -910,7 +930,7 @@ impl Palette {
 
                             if visible_body && attachment_height > 0.0 {
                                 let rect = Rect::from_min_size(
-                                    pos2(island.left() + 16.0, island.top() + 99.0),
+                                    pos2(island.left() + 16.0, island.top() + 99.0 + help_height),
                                     vec2((island.width() - 32.0).max(80.0), attachment_height),
                                 );
                                 inputs_changed |= body_ui
@@ -993,7 +1013,10 @@ impl Palette {
                                                 let rows = Rect::from_min_size(
                                                     pos2(
                                                         island.left() + 16.0,
-                                                        island.top() + ROW_TOP_OFFSET + attachment_height,
+                                                        island.top()
+                                                            + ROW_TOP_OFFSET
+                                                            + help_height
+                                                            + attachment_height,
                                                     ),
                                                     vec2(
                                                         (island.width() - 32.0).max(80.0),
@@ -1446,22 +1469,42 @@ fn matches_slash_filter(filter: &str, keywords: &[String], title: &str) -> bool 
         })
 }
 
-fn keycap(painter: &Painter, rect: Rect, text: &str) {
+fn draw_help(painter: &Painter, top_left: Pos2, width: f32) {
+    let rect = Rect::from_min_size(top_left, vec2(width, HELP_HEIGHT - 7.0));
     painter.rect(
         rect,
-        10,
+        14,
         ISLAND_SURFACE,
         Stroke::new(1.0_f32, RIM_SOFT),
         StrokeKind::Inside,
     );
-    label(
-        painter,
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        10.5,
-        MUTED,
-    );
+    for (index, (title, description)) in [
+        ("搜索应用", "输入应用名、拼音或拼音首字母"),
+        ("查看命令", "输入 /"),
+        ("切换窗口", "输入 @，再输入应用名或窗口标题"),
+        ("操作结果", "↑ ↓ 选择，Enter 执行，Esc 隐藏面板"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = rect.top() + 18.0 + index as f32 * 21.0;
+        label(
+            painter,
+            pos2(rect.left() + 14.0, y),
+            Align2::LEFT_CENTER,
+            title,
+            12.0,
+            TEXT,
+        );
+        label(
+            painter,
+            pos2(rect.left() + 93.0, y),
+            Align2::LEFT_CENTER,
+            description,
+            12.0,
+            MUTED,
+        );
+    }
 }
 
 fn draw_inline_attachment_chip(

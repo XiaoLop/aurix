@@ -180,6 +180,7 @@ impl Drop for Registration {
 pub(super) struct ShortcutBindings([Option<Registration>; 1]);
 
 impl ShortcutBindings {
+    #[cfg(test)]
     pub(super) fn active(&self, action: ShortcutAction) -> Option<Shortcut> {
         self.0[action as usize]
             .as_ref()

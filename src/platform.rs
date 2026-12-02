@@ -244,10 +244,6 @@ impl Hotkey {
         Ok(())
     }
 
-    pub fn shortcut(&self, action: ShortcutAction) -> Option<Shortcut> {
-        self.shortcuts.active(action)
-    }
-
     pub(crate) fn take_toggle(&self) -> Option<PaletteInvocation> {
         self.events.toggle.take()
     }
