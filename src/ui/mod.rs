@@ -14,7 +14,8 @@ pub use capture_result::CaptureResult;
 pub use dock::Dock;
 pub use palette::Palette;
 pub use settings::{
-    AppearanceSettings, PluginSettings, PluginSettingsAction, SettingsCenter, ShortcutSettings,
+    AppearanceSettings, PluginSettings, PluginSettingsAction, SettingsCenter, SettingsSection,
+    ShortcutSettings,
 };
 pub use shelf::Shelf;
 

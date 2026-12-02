@@ -599,25 +599,33 @@ impl eframe::App for Launcher {
             None => {}
         }
         let mut plugin_action = None;
-        self.settings_center.show(ctx, |ui| {
-            match &self.settings {
-                Ok(settings) => {
-                    ui.label("数据目录");
-                    let location = settings.path().parent().unwrap_or(settings.path());
-                    ui.label(location.display().to_string());
-                }
-                Err(error) => {
-                    ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
-                }
+        self.settings_center.show(ctx, |ui, section| match section {
+            ui::SettingsSection::General => {
+                self.appearance_settings
+                    .draw(ui, self.settings.as_mut().ok());
             }
-            ui.separator();
-            self.shortcut_settings
-                .draw(ui, self.settings.as_mut().ok(), &mut self.hotkey);
-            ui.separator();
-            self.appearance_settings
-                .draw(ui, self.settings.as_mut().ok());
-            ui.separator();
-            plugin_action = self.plugin_settings.draw(ui, &self.plugins.read().unwrap());
+            ui::SettingsSection::Shortcuts => {
+                self.shortcut_settings
+                    .draw(ui, self.settings.as_mut().ok(), &mut self.hotkey);
+            }
+            ui::SettingsSection::Plugins => {
+                plugin_action = self
+                    .plugin_settings
+                    .draw_plugins(ui, &self.plugins.read().unwrap());
+            }
+            ui::SettingsSection::Diagnostics => {
+                let data_dir = match &self.settings {
+                    Ok(settings) => Ok(settings.path().parent().unwrap_or(settings.path())),
+                    Err(error) => Err(error.to_string()),
+                };
+                self.plugin_settings.draw_diagnostics(
+                    ui,
+                    match &data_dir {
+                        Ok(path) => Ok(*path),
+                        Err(error) => Err(error.as_str()),
+                    },
+                );
+            }
         });
         if self
             .palette

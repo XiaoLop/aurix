@@ -103,6 +103,7 @@ enum RequestKind {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Input {
+    #[cfg(test)]
     Text { text: String },
     File { path: PathBuf },
     Image { path: PathBuf },
@@ -364,6 +365,7 @@ fn execute(
             return Ok(event);
         }
         inputs.push(match attachment {
+            #[cfg(test)]
             Attachment::Text(text) => Input::Text { text },
             Attachment::File(path) => Input::File { path },
             Attachment::Window(window) => Input::Window {

@@ -345,6 +345,7 @@ impl Commands {
 impl Preview {
     fn caption(&self) -> String {
         let text = match &self.attachment {
+            #[cfg(test)]
             Attachment::Text(text) => text
                 .trim_start()
                 .chars()
@@ -373,6 +374,7 @@ impl Preview {
     fn detail(&self) -> String {
         match &self.attachment {
             Attachment::File(path) => path.display().to_string(),
+            #[cfg(test)]
             Attachment::Text(text) => text.chars().take(240).collect(),
             Attachment::Image(image) => format!("{} × {} 像素", image.width(), image.height()),
             Attachment::Window(window) => window.app_id().unwrap_or(&window.title).to_owned(),
