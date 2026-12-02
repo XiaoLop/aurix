@@ -44,7 +44,7 @@ HSL_COLOR = re.compile(
 def convert_unit(payload):
     match = re.fullmatch(r"(\S+)\s+(\S+)\s+(?:to|->|→)\s+(\S+)", payload, re.IGNORECASE)
     if not match:
-        raise PluginError("请输入数值、源单位和目标单位，例如 unit 10 km to mi。")
+        raise PluginError("请输入数值、源单位和目标单位，例如 /unit 10 km to mi。")
     number, source_symbol, target_symbol = match.groups()
     source = source_symbol.lower().removeprefix("°")
     target = target_symbol.lower().removeprefix("°")
@@ -82,7 +82,7 @@ def convert_base(payload):
         re.IGNORECASE | re.ASCII,
     )
     if not match:
-        raise PluginError("请输入数值、源进制和目标进制，例如 base ff 16 to 10。")
+        raise PluginError("请输入数值、源进制和目标进制，例如 /base ff 16 to 10。")
     literal, source, target = match.groups()
     digits = literal.lstrip("+-").lower()
     if len(digits) > 256:
@@ -133,7 +133,7 @@ def convert_timestamp(payload, milliseconds):
 def transcode(payload, is_url):
     parts = payload.split(maxsplit=1)
     if len(parts) != 2 or parts[0].lower() not in {"encode", "decode"}:
-        command = "url" if is_url else "b64"
+        command = "/url" if is_url else "/b64"
         raise PluginError(f"请使用 {command} encode <文本> 或 {command} decode <文本>。")
     operation, text = parts[0].lower(), parts[1]
     try:
@@ -227,7 +227,7 @@ def run(command_id, attachments, query, progress):
         case "base":
             return convert_base(payload)
         case "timestamp":
-            return convert_timestamp(payload, keyword.lower() == "tsms")
+            return convert_timestamp(payload, keyword.lower().lstrip("/") == "tsms")
         case "base64" | "url":
             return transcode(payload, command_id == "url")
         case "json":

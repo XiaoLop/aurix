@@ -91,6 +91,13 @@ pub struct Command<'a> {
     pub uses_keyword: bool,
 }
 
+pub struct SlashCommand<'a> {
+    pub id: CommandId,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub keywords: &'a [String],
+}
+
 impl Command<'_> {
     pub fn matches_title(&self, normalized_query: &str) -> bool {
         self.title.to_lowercase() == normalized_query
@@ -349,6 +356,34 @@ impl Registry {
             .get(&id.plugin)
             .copied()
             .unwrap_or(self.all_workers_revision)
+    }
+
+    pub fn slash_commands(&self) -> Vec<SlashCommand<'_>> {
+        self.plugins
+            .iter()
+            .flat_map(|plugin| {
+                plugin.manifest.commands.iter().filter_map(move |command| {
+                    let QueryRule::Keyword { values } = &command.rules.query else {
+                        return None;
+                    };
+                    if command.rules.attachments.min > 0
+                        || command.rules.attachments.kinds.contains(&Kind::Window)
+                        || !values.iter().any(|value| value.trim().starts_with('/'))
+                    {
+                        return None;
+                    }
+                    Some(SlashCommand {
+                        id: CommandId {
+                            plugin: plugin.manifest.id.clone(),
+                            command: command.id.clone(),
+                        },
+                        title: &command.title,
+                        description: &command.description,
+                        keywords: values,
+                    })
+                })
+            })
+            .collect()
     }
 
     pub fn matching(

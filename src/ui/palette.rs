@@ -54,8 +54,18 @@ enum ResultKey {
     Image(ImageAction),
     Settings,
     SearchTemplate(String),
+    SlashGuide(String),
     Window(WindowTarget),
     EmptyWindows,
+}
+
+struct SlashGuide {
+    key: String,
+    title: String,
+    description: String,
+    fill: Option<String>,
+    icon: Icon,
+    kind: &'static str,
 }
 
 enum Candidate<'a> {
@@ -66,6 +76,7 @@ enum Candidate<'a> {
     Image(ImageAction),
     Settings,
     SearchTemplate(SearchMatch),
+    SlashGuide(SlashGuide),
     Window(&'a RunningWindow),
     EmptyWindows,
 }
@@ -81,6 +92,7 @@ impl Candidate<'_> {
             Self::Image(action) => ResultKey::Image(*action),
             Self::Settings => ResultKey::Settings,
             Self::SearchTemplate(result) => ResultKey::SearchTemplate(result.prefix.clone()),
+            Self::SlashGuide(guide) => ResultKey::SlashGuide(guide.key.clone()),
             Self::Window(window) => ResultKey::Window(window.target),
             Self::EmptyWindows => ResultKey::EmptyWindows,
         }
@@ -100,9 +112,17 @@ impl Candidate<'_> {
             (Self::SearchTemplate(result), ResultKey::SearchTemplate(prefix)) => {
                 &result.prefix == prefix
             }
+            (Self::SlashGuide(guide), ResultKey::SlashGuide(key)) => &guide.key == key,
             (Self::Window(window), ResultKey::Window(target)) => window.target == *target,
             (Self::EmptyWindows, ResultKey::EmptyWindows) => true,
             _ => false,
+        }
+    }
+
+    fn prefill(&self) -> Option<&str> {
+        match self {
+            Self::SlashGuide(guide) => guide.fill.as_deref(),
+            _ => None,
         }
     }
 
@@ -121,6 +141,7 @@ impl Candidate<'_> {
             Self::Image(action) => Some(Action::Image(*action)),
             Self::Settings => Some(Action::OpenSettings),
             Self::SearchTemplate(result) => Some(Action::OpenSearchUrl(result.url.clone())),
+            Self::SlashGuide(_) => None,
             Self::Window(window) => Some(Action::SwitchWindow(window.target)),
             Self::EmptyWindows => None,
         }
@@ -177,6 +198,13 @@ impl Candidate<'_> {
             Self::SearchTemplate(result) => {
                 (&result.title, &result.url, Icon::Search, "网页", CYAN)
             }
+            Self::SlashGuide(guide) => (
+                &guide.title,
+                &guide.description,
+                guide.icon,
+                guide.kind,
+                CYAN,
+            ),
             Self::Window(window) => (
                 &window.context.title,
                 window.context.app_id().unwrap_or(&window.context.title),
@@ -538,8 +566,17 @@ impl Palette {
         let translating = self.translation.is_open();
         let showing_panel = self.commands.has_panel();
         let window_query = window_query(&self.query).map(str::to_lowercase);
+        let slash_guide = !translating
+            && !showing_panel
+            && self.commands.attachments().is_empty()
+            && slash_guide_query(&self.query).is_some();
         self.responsive.update(
-            (enabled && !self.composing && !translating && !showing_panel && window_query.is_none())
+            (enabled
+                && !self.composing
+                && !translating
+                && !showing_panel
+                && window_query.is_none()
+                && !slash_guide)
                 .then_some(self.query.as_str()),
             &self.commands,
             registry,
@@ -967,12 +1004,17 @@ impl Palette {
                                                     rows_ui, rows, count, enabled && !inputs_changed,
                                                     &mut self.selected, &mut self.first_visible, &mut self.wheel_remainder,
                                                 );
+                                                let mut prefill_query: Option<String> = None;
                                                 if !inputs_changed {
                                                     if self.selected != previous_selection || keys.0 != 0 || keys.1 != 0 {
                                                         self.selected_key = Some(results[self.selected].key());
                                                     }
                                                     if keys.2 {
-                                                        action = results[self.selected].action(&self.query);
+                                                        if let Some(fill) = results[self.selected].prefill() {
+                                                            prefill_query = Some(fill.to_owned());
+                                                        } else {
+                                                            action = results[self.selected].action(&self.query);
+                                                        }
                                                     }
                                                 }
                                                 let first_visible = self.first_visible;
@@ -1021,7 +1063,11 @@ impl Palette {
                                                     if response.clicked() {
                                                         self.selected = index;
                                                         self.selected_key = Some(result.key());
-                                                        action = result.action(&self.query);
+                                                        if let Some(fill) = result.prefill() {
+                                                            prefill_query = Some(fill.to_owned());
+                                                        } else {
+                                                            action = result.action(&self.query);
+                                                        }
                                                     }
                                                     if selected {
                                                         rp.rect_filled(
@@ -1037,6 +1083,10 @@ impl Palette {
                                                         row.left_center() + vec2(26.0, 0.0);
                                                     let texture = match result {
                                                         Candidate::App(app) => self.app_icons.get(&app.target),
+                                                        Candidate::Window(window) => window
+                                                            .icon_target
+                                                            .as_ref()
+                                                            .and_then(|target| self.app_icons.get(target)),
                                                         _ => None,
                                                     };
                                                     if let Some(texture) = texture {
@@ -1096,6 +1146,29 @@ impl Palette {
                                                         );
                                                     }
                                                 }
+                                                if let Some(fill) = prefill_query {
+                                                    self.query = fill;
+                                                    self.selected = 0;
+                                                    self.selected_key = None;
+                                                    self.first_visible = 0;
+                                                    self.wheel_remainder = 0.0;
+                                                    inputs_changed = true;
+                                                    rows_ui.memory_mut(|memory| {
+                                                        memory.request_focus(input_id);
+                                                    });
+                                                    if let Some(mut state) =
+                                                        egui::TextEdit::load_state(ctx, input_id)
+                                                    {
+                                                        let end = egui::text::CCursor::new(
+                                                            self.query.chars().count(),
+                                                        );
+                                                        state.cursor.set_char_range(Some(
+                                                            egui::text::CCursorRange::one(end),
+                                                        ));
+                                                        state.store(ctx, input_id);
+                                                    }
+                                                    ctx.request_repaint();
+                                                }
                                             },
                                         );
 
@@ -1113,6 +1186,10 @@ impl Palette {
                                             match &results[self.selected] {
                                                 Candidate::Responsive(_, Ok(_)) => "↑ ↓  切换候选    ·    Enter  复制结果",
                                                 Candidate::Responsive(_, Err(_)) => "↑ ↓  切换候选",
+                                                Candidate::SlashGuide(guide) if guide.fill.is_some() => {
+                                                    "↑ ↓  切换候选    ·    Enter  填入命令"
+                                                }
+                                                Candidate::SlashGuide(_) => "↑ ↓  切换候选",
                                                 Candidate::Window(_) => "↑ ↓  切换候选    ·    Enter  切换窗口",
                                                 Candidate::EmptyWindows => "运行窗口",
                                                 _ => "↑ ↓  切换候选    ·    Enter  执行",
@@ -1206,10 +1283,16 @@ impl Palette {
 
     fn results<'a>(&self, registry: &'a Registry, apps: &'a [IndexedApp]) -> Vec<Candidate<'a>> {
         let attachments = self.commands.attachments();
+        if attachments.is_empty()
+            && let Some(filter) = slash_guide_query(&self.query)
+        {
+            return self.slash_guides(registry, filter);
+        }
         let mut commands = registry.matching(&self.query, &attachments, self.commands.window_context());
-        if commands
-            .iter()
-            .any(|command| command.uses_keyword && command.trigger == Trigger::Responsive)
+        if self.query.trim_start().starts_with('/')
+            || commands
+                .iter()
+                .any(|command| command.uses_keyword && command.trigger == Trigger::Responsive)
         {
             commands.retain(|command| !command.is_fallback);
         }
@@ -1276,18 +1359,91 @@ impl Palette {
         results.extend(fallback);
         results
     }
+
+    fn slash_guides<'a>(&self, registry: &Registry, filter: &str) -> Vec<Candidate<'a>> {
+        let filter = filter.trim().to_lowercase();
+        let mut results = Vec::new();
+
+        for (prefix, label, url) in self.search_templates.entries() {
+            let slash_prefix = format!("/{prefix}");
+            if !matches_slash_filter(
+                &filter,
+                &[slash_prefix.clone(), "web".into(), "search".into()],
+                label,
+            ) {
+                continue;
+            }
+            results.push(Candidate::SlashGuide(SlashGuide {
+                key: format!("web:{prefix}"),
+                title: format!("{slash_prefix}   {label}  {slash_prefix} <关键词>"),
+                description: format!(
+                    "用法：{slash_prefix} <关键词>  →  {url}\n回车或点击填入 {slash_prefix} "
+                ),
+                fill: Some(format!("{slash_prefix} ")),
+                icon: Icon::Search,
+                kind: "网页",
+            }));
+        }
+
+        for command in registry.slash_commands() {
+            let Some(primary) = command.keywords.first().map(|keyword| keyword.trim()) else {
+                continue;
+            };
+            if !matches_slash_filter(&filter, command.keywords, command.title) {
+                continue;
+            }
+            let title = if command.description.is_empty() {
+                format!("{primary}   {}", command.title)
+            } else {
+                format!("{primary}   {}  {}", command.title, command.description)
+            };
+            let description = if command.description.is_empty() {
+                format!("用法：{primary} <参数>\n回车或点击填入 {primary} ")
+            } else {
+                format!("用法：{}\n回车或点击填入 {primary} ", command.description)
+            };
+            results.push(Candidate::SlashGuide(SlashGuide {
+                key: format!("cmd:{}", command.id.usage_key()),
+                title,
+                description,
+                fill: Some(format!("{primary} ")),
+                icon: COMMAND_ICON,
+                kind: "工具",
+            }));
+        }
+
+        results
+    }
 }
 
 fn window_query(query: &str) -> Option<&str> {
-    utility_query(query, &["win", "窗口", "ck"])
+    query.trim_start().strip_prefix('@').map(str::trim)
 }
 
-fn utility_query<'a>(query: &'a str, aliases: &[&str]) -> Option<&'a str> {
-    let query = query.trim_start();
-    let end = query.find(char::is_whitespace).unwrap_or(query.len());
-    let keyword = &query[..end];
-    aliases.iter().any(|alias| keyword.eq_ignore_ascii_case(alias))
-        .then(|| query[end..].trim())
+fn slash_guide_query(query: &str) -> Option<&str> {
+    let rest = query.trim_start().strip_prefix('/')?;
+    match rest.split_once(char::is_whitespace) {
+        Some((prefix, args)) if args.trim().is_empty() => Some(prefix),
+        Some(_) => None,
+        None => Some(rest),
+    }
+}
+
+fn matches_slash_filter(filter: &str, keywords: &[String], title: &str) -> bool {
+    if filter.is_empty() {
+        return true;
+    }
+    let filter_no_slash = filter.strip_prefix('/').unwrap_or(filter);
+    let title_lower = title.to_lowercase();
+    keywords.iter().any(|keyword| {
+        let keyword = keyword.trim().to_lowercase();
+        let keyword_no_slash = keyword.strip_prefix('/').unwrap_or(&keyword);
+        keyword_no_slash.starts_with(filter_no_slash)
+    }) || title_lower.starts_with(filter_no_slash)
+        || (!filter_no_slash.is_ascii() && title_lower.contains(filter_no_slash))
+        || crate::search::pinyin_forms(title).is_some_and(|(full, initials)| {
+            full.starts_with(filter_no_slash) || initials.starts_with(filter_no_slash)
+        })
 }
 
 fn keycap(painter: &Painter, rect: Rect, text: &str) {
@@ -1569,19 +1725,154 @@ mod tests {
         let registry = Registry::default();
         let first = WindowTarget::for_test(1);
         let second = WindowTarget::for_test(2);
-        let mut palette = Palette { query: "窗口".into(), ..Default::default() };
+        let third = WindowTarget::for_test(3);
+        let mut palette = Palette { query: "@".into(), ..Default::default() };
         palette.set_running_windows(vec![
             RunningWindow::new(first, WindowContext::new("合成 Alpha".into(), Some("Editor.exe".into()), None)),
             RunningWindow::new(second, WindowContext::new("合成 Beta".into(), Some("Viewer.exe".into()), None)),
+            RunningWindow::new(third, WindowContext::new("新标签页 - Microsoft Edge".into(), Some("msedge.exe".into()), None)),
         ]);
         assert!(palette.window_search_open());
         frame(&ctx, &mut palette, &registry, egui::RawInput::default());
         let navigate = egui::RawInput { events: vec![key(Key::ArrowDown), key(Key::Enter)], ..Default::default() };
         assert!(matches!(frame(&ctx, &mut palette, &registry, navigate), Some(Action::SwitchWindow(target)) if target == second));
 
-        palette.query = "WIN Editor 合成".into();
+        palette.query = "@edge".into();
+        let enter = egui::RawInput { events: vec![key(Key::Enter)], ..Default::default() };
+        assert!(matches!(frame(&ctx, &mut palette, &registry, enter), Some(Action::SwitchWindow(target)) if target == third));
+
+        palette.query = "@ Editor 合成".into();
         let enter = egui::RawInput { events: vec![key(Key::Enter)], ..Default::default() };
         assert!(matches!(frame(&ctx, &mut palette, &registry, enter), Some(Action::SwitchWindow(target)) if target == first));
+    }
+
+    #[test]
+    fn window_search_renders_the_window_app_logo_when_available() {
+        let ctx = Context::default();
+        let registry = Registry::default();
+        let explorer = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("explorer.exe");
+        let window = RunningWindow::new(
+            WindowTarget::for_test(10),
+            WindowContext::new("文件资源管理器".into(), Some(explorer), None),
+        );
+        let target = window.icon_target.clone().unwrap();
+        let mut palette = Palette {
+            query: "@".into(),
+            ..Default::default()
+        };
+        palette.set_running_windows(vec![window]);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 384.0))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, true, true, true);
+                },
+            );
+            if let Some(texture_id) = palette.app_icons.get(&target) {
+                let meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
+                assert!(meshes.iter().any(|item| {
+                    matches!(&item.primitive, egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == texture_id)
+                }));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "等待窗口应用图标超时");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn slash_lists_utilities_and_search_templates_with_usage_and_prefills_on_enter() {
+        let ctx = Context::default();
+        let registry = registry();
+        let mut palette = Palette {
+            query: "/".into(),
+            ..Default::default()
+        };
+        let results = palette.results(&registry, &[]);
+        assert_eq!(results.len(), 8);
+        assert!(results.iter().all(|item| matches!(item, Candidate::SlashGuide(_))));
+        assert_eq!(results[0].row().0, "/search   Bing 网页搜索  /search <关键词>");
+        assert_eq!(results[1].row().0, "/unit   单位换算  /unit <number> <单位> to <单位>");
+
+        palette.query = "/se".into();
+        let search_filtered = palette.results(&registry, &[]);
+        assert_eq!(search_filtered.len(), 1);
+        assert_eq!(search_filtered[0].row().0, "/search   Bing 网页搜索  /search <关键词>");
+
+        palette.query = "/u".into();
+        let filtered = palette.results(&registry, &[]);
+        assert_eq!(filtered.len(), 2);
+        assert!(filtered[0].row().0.contains("/unit"));
+        assert!(filtered[1].row().0.contains("/url"));
+
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        let action = frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![key(Key::Enter)],
+                ..Default::default()
+            },
+        );
+        assert!(action.is_none());
+        assert_eq!(palette.query, "/unit ");
+        assert!(palette.results(&registry, &[]).iter().all(|item| matches!(item, Candidate::SlashGuide(_))));
+
+        palette.query = "/search  当前黄金的价格".into();
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        let action = frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![key(Key::Enter)],
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            action,
+            Some(Action::OpenSearchUrl(url))
+                if url == "https://www.bing.com/search?q=%E5%BD%93%E5%89%8D%E9%BB%84%E9%87%91%E7%9A%84%E4%BB%B7%E6%A0%BC"
+        ));
+        assert!(palette.query.is_empty());
+
+        let directory = std::env::temp_dir().join(format!(
+            "aurix-slash-templates-fixture-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let config = directory.join("search-templates.json");
+        std::fs::write(
+            &config,
+            r#"[{"prefix":"wiki","label":"中文维基百科","url":"https://zh.wikipedia.org/w/index.php?search={query}"}]"#,
+        )
+        .unwrap();
+        palette.load_search_templates(&directory);
+        palette.query = "/wiki".into();
+        let web_results = palette.results(&registry, &[]);
+        assert_eq!(web_results.len(), 1);
+        assert_eq!(web_results[0].row().0, "/wiki   中文维基百科  /wiki <关键词>");
+
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![key(Key::Enter)],
+                ..Default::default()
+            },
+        );
+        assert_eq!(palette.query, "/wiki ");
+
+        std::fs::remove_file(config).unwrap();
+        std::fs::remove_dir(directory).unwrap();
     }
 
     #[test]
@@ -1749,24 +2040,24 @@ mod tests {
         let ctx = Context::default();
         let mut palette = Palette::default();
         let cases = [
-            ("unit 10 km to m", Ok("10000 m")),
-            ("unit 32 f to c", Ok("0 c")),
-            ("base -ff 16 to 2", Ok("-11111111")),
-            ("ts 1700000000", Ok("2023-11-14T22:13:20Z")),
-            ("tsms 2023-11-14T22:13:20.001Z", Ok("1700000000001")),
-            ("B64 encode AURIX", Ok("QVVSSVg=")),
-            ("b64 decode IA==", Ok(" ")),
-            ("url encode 搜索 &+", Ok("%E6%90%9C%E7%B4%A2%20%26%2B")),
-            ("url decode %E6%90%9C%E7%B4%A2%20%26%2B", Ok("搜索 &+")),
+            ("/unit 10 km to m", Ok("10000 m")),
+            ("/unit 32 f to c", Ok("0 c")),
+            ("/base -ff 16 to 2", Ok("-11111111")),
+            ("/ts 1700000000", Ok("2023-11-14T22:13:20Z")),
+            ("/tsms 2023-11-14T22:13:20.001Z", Ok("1700000000001")),
+            ("/B64 encode AURIX", Ok("QVVSSVg=")),
+            ("/b64 decode IA==", Ok(" ")),
+            ("/url encode 搜索 &+", Ok("%E6%90%9C%E7%B4%A2%20%26%2B")),
+            ("/url decode %E6%90%9C%E7%B4%A2%20%26%2B", Ok("搜索 &+")),
             (
-                r#"json {"n":123.4567890123456789,"n":[1,{}]}"#,
+                r#"/json {"n":123.4567890123456789,"n":[1,{}]}"#,
                 Ok("{\n  \"n\": 123.4567890123456789,\n  \"n\": [\n    1,\n    {}\n  ]\n}"),
             ),
             (
-                "color #abc",
+                "/color #abc",
                 Ok("#AABBCC  ·  rgb(170, 187, 204)  ·  hsl(210, 25.0%, 73.3%)"),
             ),
-            ("json {,}", Err("JSON 格式无效")),
+            ("/json {,}", Err("JSON 格式无效")),
         ];
         for (query, expected) in cases {
             palette.query = query.into();
@@ -1800,7 +2091,7 @@ mod tests {
                         matches!(action, Some(Action::CopyResponsiveResult(selected, text)) if selected == id && text == expected),
                         "{query}"
                     );
-                    if query.starts_with("color ") {
+                    if query.starts_with("/color ") {
                         assert_eq!(
                             responsive::preview_color(&id, expected),
                             Some(Color32::from_rgb(170, 187, 204))
@@ -1816,13 +2107,13 @@ mod tests {
         }
         assert!(
             registry
-                .matching("unitary", &[], None)
+                .matching("/unitary", &[], None)
                 .iter()
                 .all(|command| !command.uses_keyword)
         );
         assert!(
             registry
-                .matching("unit", &[], None)
+                .matching("/unit", &[], None)
                 .iter()
                 .any(|command| command.uses_keyword)
         );
@@ -1837,25 +2128,16 @@ mod tests {
         std::fs::create_dir_all(&directory).unwrap();
         let config = directory.join("search-templates.json");
         std::fs::write(&config, r#"[
-            {"prefix":"KB","label":"合成站点","url":"https://search.example.test/find?type=docs&q={query}"},
-            {"prefix":"gh","url":"https://override.example.test/?q={query}"}
+            {"prefix":"KB","label":"合成站点","url":"https://search.example.test/find?type=docs&q={query}"}
         ]"#).unwrap();
         let ctx = Context::default();
         let registry = registry();
         let keyword = "合成 &lang=中文+#/搜索";
         let mut palette = Palette {
-            query: format!("kb {keyword}"),
+            query: format!("/kb {keyword}"),
             ..Default::default()
         };
         palette.load_search_templates(&directory);
-        assert!(
-            palette
-                .search_templates
-                .matching("gh tools")
-                .unwrap()
-                .url
-                .starts_with("https://override.example.test/")
-        );
 
         frame(&ctx, &mut palette, &registry, egui::RawInput::default());
         let candidates = palette.results(&registry, &[]);

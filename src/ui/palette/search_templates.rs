@@ -1,9 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    io::ErrorKind,
-    path::Path,
-};
+use std::{collections::HashSet, fs, io, path::Path};
 
 use serde::Deserialize;
 use url::{Url, form_urlencoded};
@@ -12,7 +7,21 @@ const CONFIG_FILE: &str = "search-templates.json";
 const PLACEHOLDER: &str = "{query}";
 
 pub(super) struct SearchTemplates {
-    shortcuts: HashMap<String, Template>,
+    shortcuts: Vec<(String, Template)>,
+}
+
+impl Default for SearchTemplates {
+    fn default() -> Self {
+        Self {
+            shortcuts: vec![(
+                "search".into(),
+                Template {
+                    label: "Bing 网页搜索".into(),
+                    url: "https://www.bing.com/search?q={query}".into(),
+                },
+            )],
+        }
+    }
 }
 
 pub(super) struct SearchMatch {
@@ -33,34 +42,19 @@ struct ConfiguredTemplate {
     url: String,
 }
 
-impl Default for SearchTemplates {
-    fn default() -> Self {
-        let shortcuts = [
-            ("gh", "GitHub", "https://github.com/search?q={query}"),
-            ("bd", "百度", "https://www.baidu.com/s?wd={query}"),
-        ]
-        .into_iter()
-        .map(|(prefix, label, url)| {
-            (
-                prefix.into(),
-                Template {
-                    label: label.into(),
-                    url: url.into(),
-                },
-            )
-        })
-        .collect();
-        Self { shortcuts }
-    }
-}
-
 impl SearchTemplates {
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.shortcuts
+            .iter()
+            .map(|(prefix, template)| (prefix.as_str(), template.label.as_str(), template.url.as_str()))
+    }
+
     pub fn load(directory: &Path) -> Result<Self, String> {
         let file = directory.join(CONFIG_FILE);
         let mut templates = Self::default();
         let source = match fs::read_to_string(&file) {
             Ok(source) => source,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(templates),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(templates),
             Err(error) => return Err(format!("无法读取 {}：{error}", file.display())),
         };
         let configured: Vec<ConfiguredTemplate> =
@@ -94,22 +88,29 @@ impl SearchTemplates {
                 .map(str::trim)
                 .filter(|label| !label.is_empty())
                 .unwrap_or(&prefix);
-            templates.shortcuts.insert(
-                prefix.clone(),
-                Template {
-                    label: label.into(),
-                    url: url.into(),
-                },
-            );
+            let template = Template {
+                label: label.into(),
+                url: url.into(),
+            };
+            if let Some((_, existing)) = templates.shortcuts.iter_mut().find(|(p, _)| p == &prefix)
+            {
+                *existing = template;
+            } else {
+                templates.shortcuts.push((prefix, template));
+            }
         }
         Ok(templates)
     }
 
     pub fn matching(&self, query: &str) -> Option<SearchMatch> {
-        let (prefix, keyword) = query.trim().split_once(char::is_whitespace)?;
+        let rest = query.trim_start().strip_prefix('/')?;
+        let (prefix, keyword) = rest.split_once(char::is_whitespace)?;
         let prefix = prefix.to_ascii_lowercase();
         let keyword = keyword.trim();
-        let template = self.shortcuts.get(&prefix)?;
+        if keyword.is_empty() {
+            return None;
+        }
+        let (_, template) = self.shortcuts.iter().find(|(p, _)| p == &prefix)?;
         let encoded = form_urlencoded::byte_serialize(keyword.as_bytes())
             .collect::<String>()
             .replace('+', "%20");
@@ -142,18 +143,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn built_in_templates_match_complete_prefixes_and_encode_the_entire_keyword() {
+    fn default_templates_provide_search_without_gh_or_bd() {
         let templates = SearchTemplates::default();
         assert_eq!(
-            templates.matching("GH rust & egui").unwrap().url,
-            "https://github.com/search?q=rust%20%26%20egui",
+            templates.entries().collect::<Vec<_>>(),
+            [("search", "Bing 网页搜索", "https://www.bing.com/search?q={query}")]
         );
         assert_eq!(
-            templates.matching("bd 合成数据").unwrap().url,
-            "https://www.baidu.com/s?wd=%E5%90%88%E6%88%90%E6%95%B0%E6%8D%AE",
+            templates.matching("/search  当前黄金的价格").unwrap().url,
+            "https://www.bing.com/search?q=%E5%BD%93%E5%89%8D%E9%BB%84%E9%87%91%E7%9A%84%E4%BB%B7%E6%A0%BC",
         );
-        assert!(templates.matching("gh  ").is_none());
-        assert!(templates.matching("ghost tool").is_none());
+        assert!(templates.matching("/gh rust").is_none());
+        assert!(templates.matching("gh rust").is_none());
+        assert!(templates.matching("/bd 合成数据").is_none());
+        assert!(templates.matching("bd 合成数据").is_none());
+        assert!(templates.matching("/search  ").is_none());
+    }
+
+    #[test]
+    fn configured_templates_match_slash_prefixes_and_encode_the_entire_keyword() {
+        let directory = std::env::temp_dir().join(format!(
+            "aurix-search-templates-unit-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let config = directory.join(CONFIG_FILE);
+        std::fs::write(
+            &config,
+            r#"[
+                {"prefix":"wiki","label":"中文维基百科","url":"https://zh.wikipedia.org/w/index.php?search={query}"},
+                {"prefix":"Docs","url":"https://docs.example.test/search?q={query}"}
+            ]"#,
+        )
+        .unwrap();
+        let templates = SearchTemplates::load(&directory).unwrap();
+        assert_eq!(
+            templates.matching("/WIKI 合成 数据 &").unwrap().url,
+            "https://zh.wikipedia.org/w/index.php?search=%E5%90%88%E6%88%90%20%E6%95%B0%E6%8D%AE%20%26",
+        );
+        assert_eq!(
+            templates.matching("/docs rust").unwrap().title,
+            "在 docs 搜索「rust」",
+        );
+        assert!(templates.matching("wiki 合成数据").is_none());
+        assert!(templates.matching("/wiki  ").is_none());
+        assert!(templates.matching("/wikis tool").is_none());
+
+        std::fs::remove_file(config).unwrap();
+        std::fs::remove_dir(directory).unwrap();
     }
 
     #[test]

@@ -10,6 +10,8 @@ use std::{
 
 use eframe::egui::Context;
 
+use super::SearchTarget;
+
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, HWND, LPARAM},
     Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
@@ -133,6 +135,21 @@ impl WindowContext {
         self.aumid.as_deref().or_else(|| self.executable_name())
     }
 
+    pub(crate) fn icon_target(&self) -> Option<SearchTarget> {
+        self.aumid
+            .as_deref()
+            .map(|aumid| SearchTarget::Shell(format!("shell:AppsFolder\\{aumid}")))
+            .or_else(|| {
+                self.executable
+                    .as_deref()
+                    .filter(|path| {
+                        path.extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                    })
+                    .map(|path| SearchTarget::Tool(path.to_path_buf(), None))
+            })
+    }
+
     pub(crate) fn matches_app(&self, id: &str) -> bool {
         let id = id.trim().replace('/', "\\").to_lowercase();
         [
@@ -149,6 +166,7 @@ impl WindowContext {
 pub(crate) struct RunningWindow {
     pub target: WindowTarget,
     pub context: WindowContext,
+    pub icon_target: Option<SearchTarget>,
     search: String,
 }
 
@@ -161,9 +179,11 @@ impl RunningWindow {
             context.app_id().unwrap_or_default()
         )
         .to_lowercase();
+        let icon_target = context.icon_target();
         Self {
             target,
             context,
+            icon_target,
             search,
         }
     }

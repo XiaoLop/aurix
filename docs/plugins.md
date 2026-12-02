@@ -11,22 +11,24 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 | 插件 | 输入条件 | 输出 |
 | --- | --- | --- |
 | [计算器](../plugins/calculator/plugin.json) | 无附件时输入公式，例如 `1+2` | 命令列表直接显示结果，点击或按回车可复制 |
-| [转换工具](../plugins/utilities/plugin.json) | 无附件时输入下表中的工具命令 | 预览随输入更新，点击结果或按回车复制 |
+| [转换工具](../plugins/utilities/plugin.json) | 无附件时输入 `/` 查看用法，或直接输入下表中的 `/命令` | 预览随输入更新，点击结果或按回车复制 |
 | [翻译](../plugins/translation/plugin.json) | 无附件时直接输入原文 | 支持选定语种及服务，自动模式下中文译成英文，其他受支持语言译成中文 |
 
 计算器支持小数、括号、四则运算、乘方（`^` 或 `**`）和取余（`%`），也接受全角数字及常见的 `×`、`÷`、`−`。公式可用 `=` 开头。未完成的公式不显示结果，除以零等运算错误会在命令列表里提示。
 
 ### 转换工具
 
+在命令面板输入 `/` 可列出所有转换工具命令及用法示例。
+
 | 操作 | 示例 |
 | --- | --- |
-| 单位 | `unit 10 km to mi` 或 `unit 32 f to c`。支持长度、质量、时长、字节和温度 |
-| 进制 | `base ff 16 to 10` 或 `base 0xff to 2`，支持 2 至 36 进制 |
-| 时间戳 | `ts 1700000000` 转为 UTC 日期时间，`ts 2023-11-14T22:13:20Z` 转为 Unix 秒。`tsms` 明确使用毫秒，`ts` 自动识别绝对值至少 1000 亿的数字为毫秒。无时区的日期时间按 UTC 解释 |
-| Base64 | `b64 encode AURIX` 或 `b64 decode QVVSSVg=`，按 UTF-8 文本处理 |
-| URL | `url encode 中文 &` 或 `url decode AURIX%20tools`，按 UTF-8 百分号编解码 |
-| JSON | `json {"name":"AURIX"}`，预览前两行并复制完整的两空格缩进结果 |
-| 颜色 | `color #2a9d8f`、`color rgb(42, 157, 143)` 或 `color hsl(173, 57.8%, 39.0%)`，预览色块并复制 HEX、RGB 和 HSL |
+| 单位 | `/unit 10 km to mi` 或 `/unit 32 f to c`。支持长度、质量、时长、字节和温度 |
+| 进制 | `/base ff 16 to 10` 或 `/base 0xff to 2`，支持 2 至 36 进制 |
+| 时间戳 | `/ts 1700000000` 转为 UTC 日期时间，`/ts 2023-11-14T22:13:20Z` 转为 Unix 秒。`/tsms` 明确使用毫秒，`/ts` 自动识别绝对值至少 1000 亿的数字为毫秒。无时区的日期时间按 UTC 解释 |
+| Base64 | `/b64 encode AURIX` 或 `/b64 decode QVVSSVg=`，按 UTF-8 文本处理 |
+| URL | `/url encode 中文 &` 或 `/url decode AURIX%20tools`，按 UTF-8 百分号编解码 |
+| JSON | `/json {"name":"AURIX"}`，预览前两行并复制完整的两空格缩进结果 |
+| 颜色 | `/color #2a9d8f`、`/color rgb(42, 157, 143)` 或 `/color hsl(173, 57.8%, 39.0%)`，预览色块并复制 HEX、RGB 和 HSL |
 
 输入有误时，候选列表会显示如何修正。回车保留当前输入，便于继续修改。
 
