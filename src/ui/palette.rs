@@ -44,6 +44,7 @@ const ROW_HEIGHT: f32 = 43.0;
 const ROW_STEP: f32 = 48.0;
 const VISIBLE_RESULTS: usize = 4;
 const SEARCH_INPUT_ID: &str = "palette-search";
+const COMMAND_ICON: Icon = Icon::Terminal;
 
 #[derive(Hash, PartialEq, Eq)]
 enum ResultKey {
@@ -142,27 +143,27 @@ impl Candidate<'_> {
             Self::Command(command) => (
                 command.title,
                 command.description,
-                Icon::Terminal,
+                COMMAND_ICON,
                 "命令",
                 CYAN,
             ),
             Self::Responsive(command, Ok(result)) => {
-                (result, result, Icon::Terminal, command.title, CYAN)
+                (result, result, COMMAND_ICON, command.title, CYAN)
             }
             Self::Responsive(command, Err(error)) => {
-                (error, error, Icon::Terminal, command.title, CORAL)
+                (error, error, COMMAND_ICON, command.title, CORAL)
             }
             Self::Capture(mode) => (
                 mode.title(),
                 mode.description(),
-                Icon::Computer,
+                COMMAND_ICON,
                 "命令",
                 CYAN,
             ),
             Self::Image(action) => (
                 action.title(),
                 action.description(),
-                Icon::Computer,
+                COMMAND_ICON,
                 "命令",
                 CYAN,
             ),
@@ -1048,16 +1049,6 @@ impl Palette {
                                                             ),
                                                             Color32::WHITE,
                                                         );
-                                                    } else if let Candidate::Responsive(command, Ok(text)) = result
-                                                        && let Some(color) = responsive::preview_color(&command.id, text)
-                                                    {
-                                                        rp.rect(
-                                                            Rect::from_center_size(icon_center, Vec2::splat(20.0)),
-                                                            5,
-                                                            color,
-                                                            Stroke::new(1.0_f32, RIM),
-                                                            StrokeKind::Inside,
-                                                        );
                                                     } else {
                                                         icon(
                                                             &rp,
@@ -1067,14 +1058,30 @@ impl Palette {
                                                             tint,
                                                         );
                                                     }
+                                                    let mut name_left = row.left() + 50.0;
+                                                    if let Candidate::Responsive(command, Ok(text)) = result
+                                                        && let Some(color) = responsive::preview_color(&command.id, text)
+                                                    {
+                                                        rp.rect(
+                                                            Rect::from_center_size(
+                                                                pos2(name_left + 8.0, row.center().y),
+                                                                Vec2::splat(16.0),
+                                                            ),
+                                                            4,
+                                                            color,
+                                                            Stroke::new(1.0_f32, RIM),
+                                                            StrokeKind::Inside,
+                                                        );
+                                                        name_left += 24.0;
+                                                    }
                                                     let name_painter =
                                                         rp.with_clip_rect(Rect::from_min_max(
-                                                            pos2(row.left() + 50.0, row.top()),
+                                                            pos2(name_left, row.top()),
                                                             pos2(row.right() - 82.0, row.bottom()),
                                                         ));
                                                     label(
                                                         &name_painter,
-                                                        row.left_center() + vec2(50.0, 0.0),
+                                                        pos2(name_left, row.center().y),
                                                         Align2::LEFT_CENTER,
                                                         &name,
                                                         14.5,
