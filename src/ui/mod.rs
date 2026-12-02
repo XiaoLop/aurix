@@ -9,7 +9,7 @@ mod settings;
 mod shelf;
 mod widgets;
 
-pub use capture::CaptureMode;
+pub use capture::{CaptureMode, ImageAction};
 pub use capture_result::CaptureResult;
 pub use dock::Dock;
 pub use palette::Palette;
@@ -85,6 +85,7 @@ pub enum Action {
     CopyResponsiveResult(crate::plugins::CommandId, String),
     SwitchWindow(crate::platform::WindowTarget),
     Capture(CaptureMode),
+    Image(ImageAction),
     OpenSettings,
     Hide,
     Quit,

@@ -71,7 +71,7 @@ impl WorkArea {
         )
     }
 
-    fn physical(self, position: Pos2) -> (i32, i32) {
+    pub(super) fn physical(self, position: Pos2) -> (i32, i32) {
         (
             self.bounds.left + (position.x * self.scale).round() as i32,
             self.bounds.top + (position.y * self.scale).round() as i32,

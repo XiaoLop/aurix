@@ -18,7 +18,7 @@ impl CaptureMode {
 
     pub(super) fn description(self) -> &'static str {
         match self {
-            Self::Copy => "框选后复制到剪贴板，按住 Shift 松开可悬浮",
+            Self::Copy => "框选后复制到剪贴板，并在命令框显示图片命令",
             Self::Pin => "框选后复制到剪贴板，并打开置顶贴图",
             Self::Ocr => "框选后在独立面板查看截图和识别文字",
             Self::Translate => "框选后在独立面板查看截图和译文",
@@ -63,5 +63,32 @@ impl CaptureMode {
                                 ))
                     })
             })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImageAction {
+    Pin,
+    Ocr,
+    SaveAttachment,
+}
+
+impl ImageAction {
+    pub(super) const ALL: [Self; 3] = [Self::Pin, Self::Ocr, Self::SaveAttachment];
+
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Pin => CaptureMode::Pin.title(),
+            Self::Ocr => CaptureMode::Ocr.title(),
+            Self::SaveAttachment => "截图保存为附件",
+        }
+    }
+
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            Self::Pin => "将当前图片打开为置顶贴图",
+            Self::Ocr => "识别当前图片中的文字",
+            Self::SaveAttachment => "保存为 PNG，并将图片替换为文件附件",
+        }
     }
 }

@@ -1,4 +1,4 @@
-use std::{cell::Cell, io, ptr, sync::OnceLock};
+use std::{cell::Cell, io, path::PathBuf, ptr, sync::OnceLock};
 
 use image::{ImageFormat, RgbaImage};
 use windows_sys::{
@@ -7,9 +7,10 @@ use windows_sys::{
         Graphics::{
             Dwm::DwmFlush,
             Gdi::{
-                BLACK_BRUSH, BeginPaint, BitBlt, CAPTUREBLT, EndPaint, FillRect, FrameRect,
-                GdiFlush, GetDC, GetStockObject, InvalidateRect, PAINTSTRUCT, ReleaseDC, SRCCOPY,
-                UpdateWindow, WHITE_BRUSH,
+                BLACK_BRUSH, BeginPaint, BitBlt, CAPTUREBLT, COMPLEXREGION, CreateRectRgn,
+                DeleteObject, EndPaint, FillRect, FrameRect, GdiFlush, GetDC, GetStockObject,
+                GetUpdateRgn, InvalidateRect, PAINTSTRUCT, RGN_ERROR, ReleaseDC, SRCCOPY,
+                SelectClipRgn, UpdateWindow, WHITE_BRUSH,
             },
         },
         UI::{
@@ -50,19 +51,20 @@ pub(crate) fn copy_image(image: &RgbaImage) -> io::Result<()> {
         .map_err(io::Error::other)
 }
 
-pub(crate) fn save_image(window: HWND, image: &RgbaImage) -> io::Result<()> {
-    if let Some(path) = pin::save_path(window)? {
-        image
-            .save_with_format(path, ImageFormat::Png)
-            .map_err(io::Error::other)?;
-    }
-    Ok(())
+pub(crate) fn save_image(window: HWND, image: &RgbaImage) -> io::Result<Option<PathBuf>> {
+    let Some(path) = pin::save_path(window)? else {
+        return Ok(None);
+    };
+    image
+        .save_with_format(&path, ImageFormat::Png)
+        .map_err(io::Error::other)?;
+    Ok(Some(path))
 }
 
 pub(crate) struct Selection {
     pub image: RgbaImage,
     pub mode: CaptureMode,
-    position: POINT,
+    pub(crate) position: POINT,
 }
 
 pub(crate) struct Capture {
@@ -93,6 +95,7 @@ impl Capture {
         }
         let desktop = Bitmap::new(width as u32, height as u32)?;
         let mut dimmed = Bitmap::new(width as u32, height as u32)?;
+        let frame = Bitmap::new(width as u32, height as u32)?;
         // Wait for the launcher windows to be removed from the desktop before taking the snapshot.
         unsafe { DwmFlush() };
         unsafe {
@@ -128,6 +131,7 @@ impl Capture {
         let overlay = Box::new(Overlay {
             desktop,
             dimmed,
+            frame,
             origin,
             width,
             height,
@@ -195,6 +199,7 @@ impl Drop for Capture {
 struct Overlay {
     desktop: Bitmap,
     dimmed: Bitmap,
+    frame: Bitmap,
     origin: POINT,
     width: i32,
     height: i32,
@@ -266,14 +271,24 @@ impl Overlay {
 
     fn paint(&self, window: HWND) {
         let mut paint = PAINTSTRUCT::default();
+        let frame = self.frame.dc();
         unsafe {
+            // The crosshair spans the screen. Preserve the actual dirty region before
+            // BeginPaint consumes it so the back buffer can skip untouched pixels.
+            let update = CreateRectRgn(0, 0, 0, 0);
+            let mut clipped = false;
+            if !update.is_null() {
+                clipped = GetUpdateRgn(window, update, 0) == COMPLEXREGION
+                    && SelectClipRgn(frame, update) != RGN_ERROR;
+                DeleteObject(update);
+            }
             let dc = BeginPaint(window, &mut paint);
             let dirty = paint.rcPaint;
             let width = dirty.right - dirty.left;
             let height = dirty.bottom - dirty.top;
             if width > 0 && height > 0 {
                 BitBlt(
-                    dc,
+                    frame,
                     dirty.left,
                     dirty.top,
                     width,
@@ -285,7 +300,7 @@ impl Overlay {
                 );
                 if let Some(rect) = self.rect.get() {
                     BitBlt(
-                        dc,
+                        frame,
                         rect.left,
                         rect.top,
                         rect.right - rect.left,
@@ -295,16 +310,23 @@ impl Overlay {
                         rect.top,
                         SRCCOPY,
                     );
-                    FrameRect(dc, &rect, GetStockObject(WHITE_BRUSH));
+                    FrameRect(frame, &rect, GetStockObject(WHITE_BRUSH));
                 }
                 if let Some(cursor) = self.cursor.get() {
                     for (radius, stock) in [(1, BLACK_BRUSH), (0, WHITE_BRUSH)] {
                         let brush = GetStockObject(stock);
                         for band in crosshair_bands(cursor, self.width, self.height, radius) {
-                            FillRect(dc, &band, brush);
+                            FillRect(frame, &band, brush);
                         }
                     }
                 }
+                // Present only the finished frame to keep intermediate layers off screen.
+                BitBlt(
+                    dc, dirty.left, dirty.top, width, height, frame, dirty.left, dirty.top, SRCCOPY,
+                );
+            }
+            if clipped {
+                SelectClipRgn(frame, ptr::null_mut());
             }
             EndPaint(window, &paint);
         }
@@ -457,6 +479,70 @@ unsafe extern "system" fn overlay_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::{Graphics::Gdi::GetPixel, UI::WindowsAndMessaging::SW_SHOWNOACTIVATE};
+
+    #[test]
+    fn overlay_repaints_the_selection_and_clears_the_old_crosshair() {
+        let (width, height) = (40, 30);
+        let mut desktop = Bitmap::new(width, height).unwrap();
+        desktop.pixels_mut().fill(200);
+        let mut dimmed = Bitmap::new(width, height).unwrap();
+        dim_bitmap(desktop.pixels(), dimmed.pixels_mut());
+        let overlay = Box::new(Overlay {
+            desktop,
+            dimmed,
+            frame: Bitmap::new(width, height).unwrap(),
+            origin: POINT::default(),
+            width: width as i32,
+            height: height as i32,
+            launcher: ptr::null_mut(),
+            ctx: eframe::egui::Context::default(),
+            mode: CaptureMode::Copy,
+            cursor: Cell::new(None),
+            drag: Cell::new(Some(SelectionDrag {
+                start: POINT { x: 4, y: 5 },
+                dragged: false,
+            })),
+            drag_threshold: POINT { x: 1, y: 1 },
+            rect: Cell::new(None),
+            outcome: Cell::new(None),
+        });
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                width as i32,
+                height as i32,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        };
+        assert!(!window.is_null(), "{}", io::Error::last_os_error());
+        let capture = Capture { window, overlay };
+        let overlay = &capture.overlay;
+        unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+        overlay.paint(window);
+
+        let pixel = |x, y| unsafe { GetPixel(overlay.frame.dc(), x, y) };
+        overlay.move_cursor(window, POINT { x: 32, y: 24 });
+        overlay.paint(window);
+        assert_eq!(pixel(26, 21), 0xc8c8c8);
+        assert_eq!(pixel(4, 9), 0xffffff);
+        assert_eq!(pixel(32, 1), 0xffffff);
+
+        overlay.move_cursor(window, POINT { x: 20, y: 16 });
+        overlay.paint(window);
+        assert_eq!(pixel(12, 10), 0xc8c8c8);
+        assert_eq!(pixel(26, 21), 0x646464);
+        assert_eq!(pixel(32, 1), 0x646464);
+        assert_eq!(pixel(20, 1), 0xffffff);
+    }
 
     #[test]
     fn a_click_or_pointer_jitter_creates_no_selection() {

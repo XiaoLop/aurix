@@ -228,6 +228,23 @@ impl Launcher {
             .set_window_context(target.and_then(platform::WindowTarget::context));
     }
 
+    fn open_palette(
+        &mut self,
+        invocation: platform::PaletteInvocation,
+        now: Instant,
+        ctx: &Context,
+    ) {
+        if invocation.target.is_some() || !self.motion.open {
+            self.set_invocation_target(invocation.target);
+        }
+        if !self.motion.open {
+            self.palette
+                .prefill_clipboard(ctx, || self.hotkey.recent_clipboard_input());
+            self.app_index.refresh(ctx);
+        }
+        self.change_visibility(true, now);
+    }
+
     fn request_capture(&mut self, mode: ui::CaptureMode, now: Instant, ctx: &Context) {
         if self.capture.is_none() {
             self.pending_capture = Some(mode);
@@ -236,7 +253,7 @@ impl Launcher {
         }
     }
 
-    fn finish_capture(&mut self, ctx: &Context) {
+    fn finish_capture(&mut self, ctx: &Context, now: Instant) {
         let Some(result) = self.capture.as_ref().and_then(platform::Capture::result) else {
             return;
         };
@@ -251,16 +268,62 @@ impl Launcher {
                 ));
                 return;
             }
-            if let Err(error) = platform::copy_image(&selection.image) {
+            let copied = platform::copy_image(&selection.image);
+            if let Err(error) = &copied {
                 platform::show_error(&format!("无法复制截图：{error}"));
             }
             if selection.mode == ui::CaptureMode::Pin {
-                match self.hotkey.pin_capture(ctx, selection) {
+                match self.hotkey.pin_capture(
+                    ctx,
+                    Arc::new(selection.image),
+                    Some(selection.position),
+                ) {
                     Ok(pin) => self.pinned_captures.push(pin),
                     Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
                 }
+            } else {
+                let attachment = copied
+                    .ok()
+                    .and_then(|()| platform::read_clipboard_image().ok().flatten())
+                    .unwrap_or_else(|| plugins::Attachment::Image(Arc::new(selection.image)));
+                self.palette.set_attachment(ctx, attachment);
+                self.change_visibility(true, now);
             }
         }
+    }
+
+    fn run_image_action(&mut self, action: ui::ImageAction, ctx: &Context, now: Instant) {
+        let Some(image) = self.palette.attached_image() else {
+            return;
+        };
+        match action {
+            ui::ImageAction::Pin => match self.hotkey.pin_capture(ctx, image, None) {
+                Ok(pin) => {
+                    self.pinned_captures.push(pin);
+                    self.palette.remove_attachment();
+                    self.change_visibility(false, now);
+                }
+                Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
+            },
+            ui::ImageAction::Ocr => {
+                self.capture_result = Some(ui::CaptureResult::new(
+                    ctx,
+                    image,
+                    ui::CaptureMode::Ocr,
+                    self.hotkey.work_area(),
+                ));
+                self.palette.remove_attachment();
+                self.change_visibility(false, now);
+            }
+            ui::ImageAction::SaveAttachment => match self.hotkey.save_capture(&image) {
+                Ok(Some(path)) => self
+                    .palette
+                    .set_attachment(ctx, plugins::Attachment::File(path)),
+                Ok(None) => {}
+                Err(error) => platform::show_error(&format!("无法保存截图：{error}")),
+            },
+        }
+        ctx.request_repaint();
     }
 }
 
@@ -296,7 +359,7 @@ impl eframe::App for Launcher {
         }
         self.pinned_captures
             .retain(platform::PinnedCapture::is_open);
-        self.finish_capture(ctx);
+        self.finish_capture(ctx, now);
         if let Some((image, mode)) = pin_request {
             self.change_visibility(false, now);
             self.capture_result = Some(ui::CaptureResult::new(ctx, image, mode, self.hotkey.work_area()));
@@ -305,11 +368,11 @@ impl eframe::App for Launcher {
             && self.capture.is_none()
             && self.pending_capture.is_none()
         {
-            if !self.motion.open {
-                self.set_invocation_target(invocation.target);
-                self.app_index.refresh(ctx);
+            if self.motion.open {
+                self.change_visibility(false, now);
+            } else {
+                self.open_palette(invocation, now, ctx);
             }
-            self.change_visibility(!self.motion.open, now);
         }
         let open = self.hotkey.take_activation().or(match tray_action {
             Some((platform::TrayAction::Open, invocation)) => Some(invocation),
@@ -319,13 +382,7 @@ impl eframe::App for Launcher {
             && self.capture.is_none()
             && self.pending_capture.is_none()
         {
-            if invocation.target.is_some() || !self.motion.open {
-                self.set_invocation_target(invocation.target);
-            }
-            if !self.motion.open {
-                self.app_index.refresh(ctx);
-            }
-            self.change_visibility(true, now);
+            self.open_palette(invocation, now, ctx);
         }
         if ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(WindowCommand::CancelClose);
@@ -554,6 +611,7 @@ impl eframe::App for Launcher {
                 ctx.request_repaint();
             }
             Some(ui::Action::Capture(mode)) => self.request_capture(mode, now, ctx),
+            Some(ui::Action::Image(action)) => self.run_image_action(action, ctx, now),
             Some(ui::Action::OpenSettings) => {
                 self.appearance_settings.refresh_startup();
                 if !self.settings_center.is_open() {

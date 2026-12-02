@@ -46,7 +46,7 @@ use windows_sys::{
 
 use crate::ui::CaptureMode;
 
-use super::{Bitmap, Selection, copy_image, save_image, wake_launcher};
+use super::{Bitmap, copy_image, save_image, wake_launcher};
 
 pub(crate) struct PinnedCapture {
     window: HWND,
@@ -57,11 +57,11 @@ impl PinnedCapture {
     pub(in crate::platform) fn open(
         launcher: HWND,
         ctx: &Context,
-        selection: Selection,
+        image: Arc<RgbaImage>,
+        position: POINT,
     ) -> io::Result<Self> {
         let instance = unsafe { GetWindowLongPtrW(launcher, GWLP_HINSTANCE) as HINSTANCE };
         register_window(instance)?;
-        let image = Arc::new(selection.image);
         let mut bitmap = Bitmap::new(image.width(), image.height())?;
         let stride = image.width() as usize * 4;
         for (src, dest) in image
@@ -92,8 +92,8 @@ impl PinnedCapture {
                 w!("AurixPinnedCapture"),
                 w!("AURIX 贴图"),
                 WS_POPUP,
-                selection.position.x,
-                selection.position.y,
+                position.x,
+                position.y,
                 view.image.width() as i32,
                 view.image.height() as i32,
                 ptr::null_mut(),
@@ -365,7 +365,9 @@ impl PinView {
         }
         match action {
             COPY => copy_image(&self.image)?,
-            SAVE => save_image(window, &self.image)?,
+            SAVE => {
+                save_image(window, &self.image)?;
+            }
             OCR => self.request_result(CaptureMode::Ocr),
             TRANSLATE => self.request_result(CaptureMode::Translate),
             PASS_THROUGH => self.set_pass_through(window, true)?,
@@ -577,13 +579,10 @@ mod tests {
         let pin = PinnedCapture::open(
             launcher.0,
             &Context::default(),
-            Selection {
-                image,
-                mode: CaptureMode::Pin,
-                position: POINT {
-                    x: -32_000,
-                    y: -32_000,
-                },
+            Arc::new(image),
+            POINT {
+                x: -32_000,
+                y: -32_000,
             },
         )
         .unwrap();

@@ -7,8 +7,8 @@ pub(super) mod translation;
 
 use super::widgets::{Icon, draw_spectrum, icon, kind_badge, label, load_logo, pill_button};
 use super::{
-    Action, CORAL, CYAN, CaptureMode, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED,
-    RIM, RIM_SOFT, TEXT, VIOLET,
+    Action, CORAL, CYAN, CaptureMode, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, ImageAction,
+    MINT, MUTED, RIM, RIM_SOFT, TEXT, VIOLET,
 };
 use eframe::egui::{
     self, Align2, Color32, Context, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke,
@@ -21,8 +21,8 @@ use std::path::PathBuf;
 
 use crate::{
     platform::{
-        IndexedApp, LaunchError, PowerAction, RunningWindow, SearchTarget, Shortcut,
-        WindowContext, WindowTarget, matching_apps,
+        ClipboardInput, IndexedApp, LaunchError, PowerAction, RunningWindow, SearchTarget,
+        Shortcut, WindowContext, WindowTarget, matching_apps,
     },
     plugins::{Attachment, Command, CommandId, Registry, Trigger},
     storage::search_usage::{SearchUsage, timestamp},
@@ -50,6 +50,7 @@ enum ResultKey {
     App(SearchTarget, String),
     Command(CommandId),
     Capture(CaptureMode),
+    Image(ImageAction),
     Settings,
     SearchTemplate(String),
     Window(WindowTarget),
@@ -61,6 +62,7 @@ enum Candidate<'a> {
     Command(Command<'a>),
     Responsive(Command<'a>, Result<String, String>),
     Capture(CaptureMode),
+    Image(ImageAction),
     Settings,
     SearchTemplate(SearchMatch),
     Window(&'a RunningWindow),
@@ -75,6 +77,7 @@ impl Candidate<'_> {
                 ResultKey::Command(command.id.clone())
             }
             Self::Capture(mode) => ResultKey::Capture(*mode),
+            Self::Image(action) => ResultKey::Image(*action),
             Self::Settings => ResultKey::Settings,
             Self::SearchTemplate(result) => ResultKey::SearchTemplate(result.prefix.clone()),
             Self::Window(window) => ResultKey::Window(window.target),
@@ -91,6 +94,7 @@ impl Candidate<'_> {
                 &command.id == id
             }
             (Self::Capture(mode), ResultKey::Capture(key)) => mode == key,
+            (Self::Image(action), ResultKey::Image(key)) => action == key,
             (Self::Settings, ResultKey::Settings) => true,
             (Self::SearchTemplate(result), ResultKey::SearchTemplate(prefix)) => {
                 &result.prefix == prefix
@@ -113,6 +117,7 @@ impl Candidate<'_> {
             )),
             Self::Responsive(_, Err(_)) => None,
             Self::Capture(mode) => Some(Action::Capture(*mode)),
+            Self::Image(action) => Some(Action::Image(*action)),
             Self::Settings => Some(Action::OpenSettings),
             Self::SearchTemplate(result) => Some(Action::OpenSearchUrl(result.url.clone())),
             Self::Window(window) => Some(Action::SwitchWindow(window.target)),
@@ -150,6 +155,13 @@ impl Candidate<'_> {
             Self::Capture(mode) => (
                 mode.title(),
                 mode.description(),
+                Icon::Computer,
+                "命令",
+                CYAN,
+            ),
+            Self::Image(action) => (
+                action.title(),
+                action.description(),
                 Icon::Computer,
                 "命令",
                 CYAN,
@@ -287,6 +299,30 @@ impl Palette {
         ctx.memory(|memory| memory.has_focus(Id::new(SEARCH_INPUT_ID)))
     }
 
+    pub(crate) fn prefill_clipboard(
+        &mut self,
+        ctx: &Context,
+        read: impl FnOnce() -> Option<ClipboardInput>,
+    ) {
+        if !self.query.is_empty()
+            || self.commands.has_panel()
+            || !self.commands.attachments().is_empty()
+            || self.translation.is_open()
+        {
+            return;
+        }
+        match read() {
+            Some(ClipboardInput::Text(text)) => {
+                self.query = text.trim().replace("\r\n", "\n").replace(['\r', '\n'], " ");
+                self.selected_key = None;
+            }
+            Some(ClipboardInput::Attachment(attachment)) => {
+                self.commands.attach(ctx, Ok(attachment));
+            }
+            None => {}
+        }
+    }
+
     pub fn accept_input(
         &mut self,
         ctx: &Context,
@@ -307,6 +343,26 @@ impl Palette {
             self.translation.close();
         }
         changed
+    }
+
+    pub(crate) fn set_attachment(&mut self, ctx: &Context, attachment: Attachment) {
+        self.commands.attach(ctx, Ok(attachment));
+        self.translation.close();
+        self.selected_key = None;
+    }
+
+    pub(crate) fn attached_image(&self) -> Option<std::sync::Arc<image::RgbaImage>> {
+        self.commands
+            .attachments()
+            .into_iter()
+            .find_map(|attachment| match attachment {
+                Attachment::Image(image) => Some(image.clone()),
+                _ => None,
+            })
+    }
+
+    pub(crate) fn remove_attachment(&mut self) {
+        self.commands.pop_attachment();
     }
 
     pub fn run_command(
@@ -1182,6 +1238,16 @@ impl Palette {
             results.extend(
                 CaptureMode::matching(&self.query).map(Candidate::Capture),
             );
+        } else if attachments
+            .iter()
+            .any(|attachment| matches!(attachment, Attachment::Image(_)))
+        {
+            results.extend(
+                ImageAction::ALL
+                    .into_iter()
+                    .filter(|action| action.title().contains(self.query.trim()))
+                    .map(Candidate::Image),
+            );
         }
         let mut fallback = Vec::new();
         for command in commands {
@@ -2039,6 +2105,57 @@ mod tests {
             ),
             Some(Action::RunCommand(id, query)) if id.is_translation() && query == committed_query
         ));
+    }
+
+    #[test]
+    fn image_attachment_offers_actions_for_the_existing_image() {
+        let ctx = Context::default();
+        let registry = registry();
+        let mut palette = Palette::default();
+        palette.set_attachment(
+            &ctx,
+            Attachment::Image(std::sync::Arc::new(image::RgbaImage::new(2, 2))),
+        );
+
+        let results = palette.results(&registry, &[]);
+        assert!(results.len() >= ImageAction::ALL.len());
+        for (candidate, expected) in results.iter().zip(ImageAction::ALL) {
+            assert!(
+                matches!(candidate.action(""), Some(Action::Image(action)) if action == expected)
+            );
+        }
+        assert!(results.iter().all(|candidate| !matches!(candidate, Candidate::Capture(_))));
+
+        palette.set_attachment(&ctx, Attachment::File(PathBuf::from("截图.png")));
+        assert!(palette.attached_image().is_none());
+        assert!(
+            palette
+                .results(&registry, &[])
+                .iter()
+                .all(|candidate| !matches!(candidate, Candidate::Image(_)))
+        );
+    }
+
+    #[test]
+    fn clipboard_prefill_leaves_an_existing_query_or_attachment_alone() {
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        palette.prefill_clipboard(&ctx, || {
+            Some(ClipboardInput::Text("  first\r\nsecond  ".into()))
+        });
+        assert_eq!(palette.query, "first second");
+        palette.prefill_clipboard(&ctx, || panic!("clipboard read with an existing query"));
+
+        palette.query.clear();
+        palette.prefill_clipboard(&ctx, || {
+            Some(ClipboardInput::Attachment(Attachment::File(PathBuf::from(
+                "example.pdf",
+            ))))
+        });
+        assert_eq!(palette.commands.attachments().len(), 1);
+        palette.prefill_clipboard(&ctx, || {
+            panic!("clipboard read with an existing attachment")
+        });
     }
 
     #[test]

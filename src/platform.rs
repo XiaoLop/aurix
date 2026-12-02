@@ -2,15 +2,20 @@ use std::{
     cell::{Cell, RefCell},
     io, ptr,
     rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use eframe::egui::{self, Pos2, Vec2};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::{HWND, POINT, RECT},
     Graphics::{
         Dwm::DwmSetWindowAttribute,
         Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn},
+    },
+    System::DataExchange::{
+        AddClipboardFormatListener, GetClipboardSequenceNumber, RemoveClipboardFormatListener,
     },
     UI::{
         HiDpi::GetDpiForWindow,
@@ -18,7 +23,8 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
             MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW, SPI_GETCLIENTAREAANIMATION,
-            SW_HIDE, ShowWindow, SystemParametersInfoW, WM_HOTKEY, WM_KEYDOWN, WM_PAINT,
+            SW_HIDE, ShowWindow, SystemParametersInfoW, WM_CLIPBOARDUPDATE, WM_HOTKEY, WM_KEYDOWN,
+            WM_PAINT,
         },
     },
 };
@@ -64,6 +70,12 @@ use tray::{TRAY_COMMAND, Tray};
 // The configurable shortcut alternates between Win32 IDs 1–2.
 // This Windows 11 attribute is newer than the SDK bindings in use.
 const DWMWA_REDIRECTIONBITMAP_ALPHA: u32 = 39;
+const AUTO_PASTE_WINDOW: Duration = Duration::from_secs(3);
+
+pub(crate) enum ClipboardInput {
+    Text(String),
+    Attachment(Attachment),
+}
 
 #[derive(Default)]
 pub struct HotkeyEvents {
@@ -73,6 +85,7 @@ pub struct HotkeyEvents {
     tray_invocation_target: Rc<Cell<Option<WindowTarget>>>,
     tray_action: Cell<Option<(TrayAction, PaletteInvocation)>>,
     clipboard: RefCell<Vec<Result<Attachment, String>>>,
+    clipboard_change: Cell<Option<(Instant, u32)>>,
     target: RefCell<Option<(HWND, egui::Context)>>,
 }
 
@@ -90,6 +103,12 @@ impl HotkeyEvents {
                 && message.hwnd == *window
             {
                 match message.message {
+                    WM_CLIPBOARDUPDATE => {
+                        // Track freshness without reading clipboard contents in the background.
+                        let sequence = unsafe { GetClipboardSequenceNumber() };
+                        self.clipboard_change.set(Some((Instant::now(), sequence)));
+                        return true;
+                    }
                     WM_HOTKEY if self.shortcut_ids[0].get() == Some(message.wParam) => {
                         if self.toggle.take().is_none() {
                             self.toggle.set(Some(PaletteInvocation {
@@ -156,9 +175,13 @@ fn wake_launcher(window: HWND, ctx: &egui::Context) {
     }
 }
 
-fn read_clipboard_image() -> Result<Option<Attachment>, String> {
+pub(crate) fn read_clipboard_image() -> Result<Option<Attachment>, String> {
     let mut clipboard =
         arboard::Clipboard::new().map_err(|error| format!("无法打开剪贴板：{error}"))?;
+    clipboard_image(&mut clipboard)
+}
+
+fn clipboard_image(clipboard: &mut arboard::Clipboard) -> Result<Option<Attachment>, String> {
     let image = match clipboard.get_image() {
         Ok(image) => image,
         Err(arboard::Error::ContentNotAvailable) => return Ok(None),
@@ -195,6 +218,9 @@ impl Hotkey {
         let window = handle.hwnd.get() as HWND;
         let activation = instance.listen(window)?;
         events.target.replace(Some((window, cc.egui_ctx.clone())));
+        if unsafe { AddClipboardFormatListener(window) } == 0 {
+            eprintln!("无法监听剪贴板变化：{}", io::Error::last_os_error());
+        }
         let tray = Tray::new(window, Rc::clone(&events.tray_invocation_target))
             .inspect_err(|error| eprintln!("Could not initialize the AURIX tray: {error}"))
             .ok();
@@ -233,9 +259,21 @@ impl Hotkey {
     pub(super) fn pin_capture(
         &self,
         ctx: &egui::Context,
-        selection: capture::Selection,
+        image: Arc<image::RgbaImage>,
+        position: Option<POINT>,
     ) -> io::Result<PinnedCapture> {
-        PinnedCapture::open(self.window, ctx, selection)
+        let position = position.unwrap_or_else(|| {
+            let (x, y) = self.work_area().physical(egui::pos2(24.0, 24.0));
+            POINT { x, y }
+        });
+        PinnedCapture::open(self.window, ctx, image, position)
+    }
+
+    pub(super) fn save_capture(
+        &self,
+        image: &image::RgbaImage,
+    ) -> io::Result<Option<std::path::PathBuf>> {
+        capture::save_image(self.window, image)
     }
 
     pub(super) fn keep_windows_above_pins(
@@ -280,6 +318,31 @@ impl Hotkey {
         std::mem::take(&mut *self.events.clipboard.borrow_mut())
     }
 
+    pub(crate) fn recent_clipboard_input(&self) -> Option<ClipboardInput> {
+        let (changed_at, sequence) = self.events.clipboard_change.get()?;
+        if changed_at.elapsed() > AUTO_PASTE_WINDOW
+            || sequence == 0
+            || sequence != unsafe { GetClipboardSequenceNumber() }
+        {
+            return None;
+        }
+        let mut clipboard = arboard::Clipboard::new().ok()?;
+        if let Ok(files) = clipboard.get().file_list()
+            && let Some(file) = files.into_iter().next()
+        {
+            return Some(ClipboardInput::Attachment(Attachment::File(file)));
+        }
+        if let Ok(text) = clipboard.get_text()
+            && !text.trim().is_empty()
+        {
+            return Some(ClipboardInput::Text(text));
+        }
+        clipboard_image(&mut clipboard)
+            .ok()
+            .flatten()
+            .map(ClipboardInput::Attachment)
+    }
+
     pub fn layered_window(&self) -> LayeredWindow {
         LayeredWindow::new(self.window, true)
     }
@@ -307,6 +370,7 @@ fn enable_redirection_alpha(window: HWND) -> bool {
 
 impl Drop for Hotkey {
     fn drop(&mut self) {
+        unsafe { RemoveClipboardFormatListener(self.window) };
         self.events.target.replace(None);
     }
 }
