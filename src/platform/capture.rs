@@ -1,4 +1,11 @@
-use std::{cell::Cell, io, path::PathBuf, ptr, sync::OnceLock};
+use std::{
+    cell::Cell,
+    io,
+    path::PathBuf,
+    ptr,
+    sync::{Arc, Mutex, OnceLock, mpsc},
+    thread,
+};
 
 use image::{ImageFormat, RgbaImage};
 use windows_sys::{
@@ -50,6 +57,68 @@ pub(crate) fn copy_image(image: &RgbaImage) -> io::Result<()> {
             })
         })
         .map_err(io::Error::other)
+}
+
+struct CopyJob {
+    image: Arc<RgbaImage>,
+    launcher: usize,
+    ctx: eframe::egui::Context,
+}
+
+fn copy_errors() -> &'static Mutex<Vec<String>> {
+    static ERRORS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    ERRORS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub(crate) fn take_copy_errors() -> Vec<String> {
+    std::mem::take(&mut *copy_errors().lock().unwrap())
+}
+
+pub(crate) fn copy_image_async(
+    image: Arc<RgbaImage>,
+    launcher: HWND,
+    ctx: eframe::egui::Context,
+) {
+    static WORKER: OnceLock<Option<mpsc::Sender<CopyJob>>> = OnceLock::new();
+    let sender = WORKER.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<CopyJob>();
+        thread::Builder::new()
+            .name("clipboard-copy".into())
+            .spawn(move || {
+                for job in receiver {
+                    if let Err(error) = copy_image(&job.image) {
+                        copy_errors()
+                            .lock()
+                            .unwrap()
+                            .push(format!("无法复制截图：{error}"));
+                        wake_launcher(job.launcher as HWND, &job.ctx);
+                    }
+                }
+            })
+            .ok()
+            .map(|_| sender)
+    });
+
+    let job = CopyJob {
+        image,
+        launcher: launcher as usize,
+        ctx,
+    };
+    let failed_image = if let Some(sender) = sender {
+        match sender.send(job) {
+            Ok(()) => return,
+            Err(mpsc::SendError(job)) => job.image,
+        }
+    } else {
+        job.image
+    };
+
+    if let Err(error) = copy_image(&failed_image) {
+        copy_errors()
+            .lock()
+            .unwrap()
+            .push(format!("无法复制截图：{error}"));
+    }
 }
 
 pub(crate) fn save_image(window: HWND, image: &RgbaImage) -> io::Result<Option<PathBuf>> {

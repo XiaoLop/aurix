@@ -49,7 +49,7 @@ mod windows_entries;
 use app_drop::AppDropTarget;
 pub use app_drop::AppDrops;
 pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget, matching_apps};
-pub(super) use capture::{Capture, PinnedCapture, copy_image};
+pub(super) use capture::{Capture, PinnedCapture, copy_image_async, take_copy_errors};
 pub(crate) use foreground::{RunningWindow, WindowContext, WindowList, WindowTarget};
 pub(super) use layered_window::LayeredWindow;
 pub use monitor::WorkArea;
@@ -254,6 +254,10 @@ impl Hotkey {
 
     pub(crate) fn take_activation(&self) -> Option<PaletteInvocation> {
         self.events.activate.take()
+    }
+
+    pub(super) fn copy_capture_async(&self, ctx: &egui::Context, image: Arc<image::RgbaImage>) {
+        copy_image_async(image, self.window, ctx.clone());
     }
 
     pub(super) fn pin_capture(

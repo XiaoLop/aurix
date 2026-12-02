@@ -13,11 +13,15 @@ use eframe::egui::Context;
 use image::RgbaImage;
 use windows_sys::{
     Win32::{
-        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WPARAM},
-        Graphics::Gdi::{
-            BeginPaint, EndPaint, HALFTONE, InvalidateRect, PAINTSTRUCT, SRCCOPY, SetBrushOrgEx,
-            SetStretchBltMode, StretchBlt, UpdateWindow,
+        Foundation::{
+            HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, SetLastError, WPARAM,
         },
+        Graphics::Gdi::{
+            BeginPaint, EndPaint, GetMonitorInfoW, HALFTONE, InvalidateRect,
+            MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, SRCCOPY,
+            SetBrushOrgEx, SetStretchBltMode, StretchBlt, UpdateWindow,
+        },
+        System::SystemInformation::GetLocalTime,
         UI::{
             Controls::Dialogs::{
                 CommDlgExtendedError, GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR,
@@ -74,11 +78,14 @@ impl PinnedCapture {
                 bgra.copy_from_slice(&[rgba[2], rgba[1], rgba[0], 255]);
             }
         }
+        let initial_scale = initial_pin_scale(image.width(), image.height(), position);
+        let initial_w = (f64::from(image.width()) * initial_scale).round().max(1.0) as i32;
+        let initial_h = (f64::from(image.height()) * initial_scale).round().max(1.0) as i32;
         let view = Rc::new(PinView {
             bitmap,
             image,
             opacity: Cell::new(1.0),
-            scale: Cell::new(1.0),
+            scale: Cell::new(initial_scale),
             pass_through: Cell::new(false),
             result_request: Cell::new(None),
             closed: Cell::new(false),
@@ -94,8 +101,8 @@ impl PinnedCapture {
                 WS_POPUP,
                 position.x,
                 position.y,
-                view.image.width() as i32,
-                view.image.height() as i32,
+                initial_w,
+                initial_h,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,
@@ -141,6 +148,22 @@ impl Drop for PinnedCapture {
     fn drop(&mut self) {
         unsafe { DestroyWindow(self.window) };
     }
+}
+
+fn initial_pin_scale(width: u32, height: u32, position: POINT) -> f64 {
+    let monitor = unsafe { MonitorFromPoint(position, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return 1.0;
+    }
+    let max_w = f64::from((info.rcWork.right - info.rcWork.left).max(1)) * 0.85;
+    let max_h = f64::from((info.rcWork.bottom - info.rcWork.top).max(1)) * 0.85;
+    (max_w / f64::from(width.max(1)))
+        .min(max_h / f64::from(height.max(1)))
+        .clamp(0.1, 1.0)
 }
 
 struct PinView {
@@ -378,9 +401,23 @@ impl PinView {
     }
 }
 
+fn format_save_filename(time: &SYSTEMTIME) -> String {
+    format!(
+        "截图_{:04}{:02}{:02}_{:02}{:02}{:02}.png",
+        time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond
+    )
+}
+
+fn default_save_filename() -> String {
+    let mut time = SYSTEMTIME::default();
+    unsafe { GetLocalTime(&mut time) };
+    format_save_filename(&time)
+}
+
 pub(super) fn save_path(window: HWND) -> io::Result<Option<PathBuf>> {
     let mut path = vec![0u16; 32768];
-    for (dest, value) in path.iter_mut().zip("截图.png".encode_utf16()) {
+    let default_name = default_save_filename();
+    for (dest, value) in path.iter_mut().zip(default_name.encode_utf16()) {
         *dest = value;
     }
     let mut dialog = OPENFILENAMEW {
@@ -621,5 +658,23 @@ mod tests {
             assert_eq!(image.dimensions(), (160, 80));
             assert_eq!(image.get_pixel(0, 0).0, [19, 44, 99, 255]);
         }
+    }
+
+    #[test]
+    fn save_filename_uses_local_timestamp() {
+        let time = SYSTEMTIME {
+            wYear: 2026,
+            wMonth: 12,
+            wDay: 2,
+            wHour: 9,
+            wMinute: 5,
+            wSecond: 7,
+            ..Default::default()
+        };
+        assert_eq!(format_save_filename(&time), "截图_20261202_090507.png");
+        let current = default_save_filename();
+        assert!(current.starts_with("截图_"));
+        assert!(current.ends_with(".png"));
+        assert_eq!(current.len(), "截图_20261202_090507.png".len());
     }
 }

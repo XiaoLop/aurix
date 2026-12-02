@@ -39,7 +39,25 @@ enum Edge {
     Right,
 }
 
+fn install_panic_log() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(dir) = platform::data_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            let backtrace = std::backtrace::Backtrace::force_capture();
+            let entry = format!("{info}\n{backtrace}\n---\n");
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("panic.log"))
+                .and_then(|mut file| std::io::Write::write_all(&mut file, entry.as_bytes()));
+        }
+        default_hook(info);
+    }));
+}
+
 fn main() {
+    install_panic_log();
     let instance = match platform::SingleInstance::acquire() {
         Ok(Some(instance)) => instance,
         Ok(None) => return,
@@ -266,35 +284,28 @@ impl Launcher {
             }
         };
         if let Some(selection) = result {
+            let image = Arc::new(selection.image);
             if matches!(selection.mode, ui::CaptureMode::Ocr | ui::CaptureMode::Translate) {
                 self.capture_result = Some(ui::CaptureResult::new(
                     ctx,
-                    Arc::new(selection.image),
+                    image,
                     selection.mode,
                     self.hotkey.work_area(),
                 ));
                 return;
             }
-            let copied = platform::copy_image(&selection.image);
-            if let Err(error) = &copied {
-                platform::show_error(&format!("无法复制截图：{error}"));
-            }
+            self.hotkey.copy_capture_async(ctx, Arc::clone(&image));
             if selection.mode == ui::CaptureMode::Pin {
-                match self.hotkey.pin_capture(
-                    ctx,
-                    Arc::new(selection.image),
-                    Some(selection.position),
-                ) {
+                match self
+                    .hotkey
+                    .pin_capture(ctx, image, Some(selection.position))
+                {
                     Ok(pin) => self.pinned_captures.push(pin),
                     Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
                 }
             } else {
-                let attachment = copied
-                    .ok()
-                    .filter(|()| selection.mode != ui::CaptureMode::Scroll)
-                    .and_then(|()| platform::read_clipboard_image().ok().flatten())
-                    .unwrap_or_else(|| plugins::Attachment::Image(Arc::new(selection.image)));
-                self.palette.set_attachment(ctx, attachment);
+                self.palette
+                    .set_attachment(ctx, plugins::Attachment::Image(image));
                 self.change_visibility(true, now);
             }
         }
@@ -367,6 +378,9 @@ impl eframe::App for Launcher {
         }
         self.pinned_captures
             .retain(platform::PinnedCapture::is_open);
+        for error in platform::take_copy_errors() {
+            platform::show_error(&error);
+        }
         self.finish_capture(ctx, now);
         if let Some((image, mode)) = pin_request {
             self.change_visibility(false, now);

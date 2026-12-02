@@ -22,7 +22,7 @@ impl CaptureMode {
         match self {
             Self::Copy => "框选后复制到剪贴板，并在命令框显示图片命令",
             Self::Pin => "框选后复制到剪贴板，并打开置顶贴图",
-            Self::Scroll => "框选后向下滚动，拼接成长图并复制到剪贴板",
+            Self::Scroll => "框选后手动滚动拼接长图，支持实时预览、撤回与贴图",
             Self::Ocr => "框选后在独立面板查看截图和识别文字",
             Self::Translate => "框选后在独立面板查看截图和译文",
         }
