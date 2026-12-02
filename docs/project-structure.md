@@ -25,10 +25,15 @@ aurix/
 │       ├── palette/             插件执行状态和应用图标加载
 │       ├── dock.rs              左侧应用栏
 │       ├── shelf.rs             右侧资源架
+│       ├── settings.rs          设置中心、外观与快捷键
+│       ├── settings/            插件设置和诊断界面
+│       ├── capture.rs           截图交互
+│       ├── capture_result.rs    OCR 和截图翻译结果
 │       └── widgets.rs            共用图标、绘制和交互组件
 ├── plugins/
 │   ├── calculator/              计算器插件
-│   └── translation/             翻译插件
+│   ├── translation/             翻译插件
+│   └── utilities/               转换工具插件
 ├── python/                     Python 桥接运行包和消息协议
 ├── packaging/windows.iss       Windows 安装程序配置
 ├── scripts/package_windows.py   Windows 发布构建与随附 Python 的准备
@@ -42,8 +47,8 @@ aurix/
 | `AURIX_DATA_DIR` | 指定可写的数据目录，适用于开发和直接运行 |
 | `.aurix/` | `make dev` 默认使用的仓库内数据目录 |
 | `%LOCALAPPDATA%\AURIX\` | 直接运行程序时的默认数据目录 |
-| `aurix.db` | SQLite 数据库，保存固定应用、文件和文件夹及其顺序 |
-| `plugins.log` | 数据目录下的插件清单加载错误日志 |
+| `aurix.db` | SQLite 数据库，保存固定应用与资料、排序、设置和搜索使用记录 |
+| `plugins.log` | 数据目录下的插件诊断日志 |
 | `.venv\Scripts\python.exe` | uv 同步的开发环境中的默认插件解释器 |
 | `%LOCALAPPDATA%\Programs\AURIX\` | 安装版默认目录，包含程序、随附的 `python\` 和 `plugins\` |
 | `target/package/` | `make package` 生成的 Windows 安装包目录 |

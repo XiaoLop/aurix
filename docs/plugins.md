@@ -2,7 +2,7 @@
 
 命令面板根据搜索词和附件筛选插件命令。应用搜索和 Windows 系统入口由 Rust 实现。插件由本机 Python 子进程执行。
 
-命令面板术语和后续插件界面方案见[插件开发设想](plugin-development.md)。
+命令触发与功能面板的设计说明见[插件交互说明](plugin-development.md)。
 
 ## 使用内置插件
 
@@ -39,7 +39,7 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 
 在命令面板直接输入原文。匹配的应用排在「翻译」前面，可用方向键选中「翻译」并按回车打开面板。可以选择自动、简体中文、英语、日语或韩语。更改语种或服务后，面板用当前原文重新翻译。编辑原文仍按 0.5 秒防抖。译文就绪时，从原文输入框按回车或点「复制译文」可复制并清空输入。截图识别的译文页也提供同样选项。
 
-原文会发送至所选服务。火山引擎每条文本上限为 1024 Tokens。设置中心写入配置后可按 2.1.2 的接口刷新 `translation` Worker。
+原文会发送至所选服务。火山引擎每条文本上限为 1024 Tokens。设置中心保存密钥后会刷新翻译 Worker。
 
 ### 插件环境变量
 
@@ -59,7 +59,7 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 2. 如果插件需要第三方包，在根目录的 `pyproject.toml` 的 `[project.optional-dependencies]` 中声明依赖，用 `uv lock` 更新 `uv.lock`，再运行 `make sync-plugins`。这个命令会同步运行包和所有已声明的可选依赖。
 3. 在 AURIX 设置与工具中心或托盘菜单选择「重新加载插件」。设置中心显示已加载插件和最近诊断。清单错误及执行错误会写入数据目录的 `plugins.log`。
 
-## 设置中心联调（2.1.2）
+## 插件重载与 Worker 刷新
 
 | 场景 | 宿主接口与结果 |
 | --- | --- |
@@ -98,7 +98,7 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 | 匹配字段 | 含义 |
 | --- | --- |
 | `attachments.min`、`attachments.max` | 附件个数下限和上限，默认下限为零，上限不限 |
-| `attachments.kinds` | 允许的附件类型，包括 `file`、`image`、`text` 和 `window` |
+| `attachments.kinds` | 清单识别 `file`、`image`、`text` 和 `window`。当前界面可添加文件和图片，宿主可提供窗口上下文 |
 | `attachments.extensions` | 文件扩展名列表，包含前导点，匹配时忽略大小写 |
 | `attachments.appIds` | 唤起面板前的前台应用必须匹配其中一项。支持可执行文件名、完整路径和 Windows 应用用户模型 ID（AUMID），忽略大小写 |
 | `query.mode` | `any` 接受任意查询，`empty` 要求查询为空，`exact` 和 `prefix` 按 `values` 精确或前缀匹配 |
@@ -108,7 +108,7 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 
 `exact` 和 `prefix` 也接受中文命令标题及匹配值的全拼或拼音首字母。例如「问候」可用 `wenhou` 或 `wh` 匹配。
 
-声明 `window` 时，命令需要一个前台窗口上下文。宿主将它计入 `min` 和 `max`，并附在文件、文字等显式附件之后。只声明 `appIds` 可筛选前台应用，例如 `{"appIds":["notepad.exe"],"max":0}`。需要在 Python 中读取窗口标题的命令可声明 `{"kinds":["window"],"appIds":["notepad.exe"],"min":1,"max":1}`。
+声明 `window` 时，命令需要一个前台窗口上下文。宿主将它计入 `min` 和 `max`，并附在文件和图片附件之后。只声明 `appIds` 可筛选前台应用，例如 `{"appIds":["notepad.exe"],"max":0}`。需要在 Python 中读取窗口标题的命令可声明 `{"kinds":["window"],"appIds":["notepad.exe"],"min":1,"max":1}`。
 
 命令的 `trigger` 默认为 `invoke`，选中后才执行。设置为 `responsive` 后，命令匹配时会在输入短暂停顿后执行。返回文本会显示在命令列表中，空字符串隐藏此项，`PluginError` 显示为错误提示。响应式命令只应读取输入并计算结果，因为编辑查询时可能反复执行。当前宿主丢弃过期的预览，选中结果只会复制文本。
 
@@ -120,7 +120,7 @@ def run(command_id, attachments, query, progress):
 ```
 
 - `command_id` 是清单中选中的命令 ID，`query` 是选中时的输入。
-- `attachments` 是字典列表。文件和图片使用 `path` 保存绝对路径，剪贴板图片以临时 PNG 文件传入。文字附件使用 `text` 保存内容。
+- `attachments` 是字典列表。文件和图片使用 `path` 保存绝对路径，剪贴板图片以临时 PNG 文件传入。协议测试中的文字附件使用 `text` 保存内容。
 - 窗口附件使用 `kind: "window"`、`title` 和 `appId`。`appId` 优先使用 AUMID，其次使用可执行文件名。Windows 未提供标识时为 `null`。
 - 调用 `progress("正在处理")` 更新状态，返回字符串作为结果。可从 `xl_tools_runtime.protocol` 导入 `PluginError`，抛出后面板会显示错误消息。
 
@@ -128,7 +128,7 @@ Rust 与 Python 桥接包通过 UTF-8 JSON 行传递请求、进度、结果和�
 
 直接调用 `python -m xl_tools_runtime --entry ...` 时仍可通过 stdin 发送一条请求并关闭 stdin。宿主加 `--worker` 后可在同一连接上发送多条请求。
 
-## View 和 Action 协议（3.1.1）
+## View 和 Action 协议
 
 协议版本仍为 `1`。每条请求带有唯一的 `requestId` 以及 `commandId`、`query`、`attachments`。普通调用使用 `type: "invoke"`，省略 `type` 时也按普通调用处理。所有响应回显当前 `requestId`，进度和视图可在一条请求中发送多次，`result` 或 `error` 负责结束该请求。
 

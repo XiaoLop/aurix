@@ -1,6 +1,6 @@
 # <img src="assets/logo.png" width="48" height="48" align="center" alt=""> AURIX
 
-AURIX 是用 Rust 和 egui/eframe 编写的 Windows 桌面工具。顶部命令面板用于搜索并启动 Windows 应用、打开系统入口和执行本地插件。左侧应用栏用于固定和启动常用应用，右侧资源架用于固定和打开文件、文件夹。
+AURIX 是用 Rust 和 egui/eframe 编写的 Windows 桌面工具。顶部命令面板用于搜索并启动 Windows 应用、打开系统入口和执行本地插件。左侧应用栏用于固定和启动常用应用，右侧资源架用于固定和打开文件、文件夹。程序也提供区域截图、悬浮贴图和本地 OCR。
 
 ## 安装版
 
@@ -68,4 +68,4 @@ make package
 
 - [窗口与操作](docs/windows.md)
 - [目录结构与运行数据](docs/project-structure.md)
-- [本地命令插件](docs/plugins.md)
+- [内置工具与插件开发](docs/plugins.md)
