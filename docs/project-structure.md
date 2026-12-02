@@ -56,6 +56,6 @@ aurix/
 
 从 XL Tools 升级时，AURIX 会优先使用已有的 AURIX 数据库。尚无新库时，它会继续读取和写入原来的 `xl-tools.db`，包括开发目录 `.xl-tools/` 和默认目录 `%LOCALAPPDATA%\XL Tools\` 中的数据库。已有的 `XL_TOOLS_*` 环境变量仍然有效，同名设置以 `AURIX_*` 为先。插件可继续导入 `xl_tools_runtime.protocol`。
 
-首次使用 SQLite 时，左侧应用栏会包含默认应用和分隔线，右侧资源架为空。旧版 `apps.json` 和 `shelf.json` 保留在数据目录中，由旧版读取。
+创建 SQLite 数据库时，左侧应用栏包含默认应用和分隔线，右侧资源架为空。
 
 更多操作见[窗口与操作](windows.md)，插件清单及入口约定见[本地命令插件](plugins.md)。

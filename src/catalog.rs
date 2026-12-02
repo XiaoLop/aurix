@@ -493,10 +493,6 @@ mod tests {
     #[test]
     fn sqlite_keeps_collections_separate_and_rejects_stale_or_partial_writes() {
         let fixture = Fixture::new("shared-database");
-        let legacy_apps = fixture.0.join("apps.json");
-        let legacy_shelf = fixture.0.join("shelf.json");
-        fs::write(&legacy_apps, b"legacy apps").unwrap();
-        fs::write(&legacy_shelf, b"legacy shelf").unwrap();
         let mut catalog = fixture.catalog();
         let mut stale_catalog = fixture.catalog();
         let db_path = fixture.0.join(storage::DATABASE_FILE);
@@ -533,8 +529,6 @@ mod tests {
         let reopened_shelf = crate::shelf::Shelf::for_test(db_path);
         assert_eq!(reopened_shelf.items().len(), 1);
         assert_eq!(reopened_shelf.items()[0].path, editor);
-        assert_eq!(fs::read(legacy_apps).unwrap(), b"legacy apps");
-        assert_eq!(fs::read(legacy_shelf).unwrap(), b"legacy shelf");
     }
 
     #[test]
