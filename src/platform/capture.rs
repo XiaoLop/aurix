@@ -37,6 +37,7 @@ use crate::ui::CaptureMode;
 use super::{layered_window::Bitmap, wake_launcher};
 
 mod pin;
+mod scroll;
 pub(crate) use pin::PinnedCapture;
 
 pub(crate) fn copy_image(image: &RgbaImage) -> io::Result<()> {
@@ -68,8 +69,13 @@ pub(crate) struct Selection {
 }
 
 pub(crate) struct Capture {
-    window: HWND,
-    overlay: Box<Overlay>,
+    stage: Stage,
+}
+
+enum Stage {
+    Selecting(RegionCapture),
+    Scrolling(scroll::ScrollCapture),
+    Finished,
 }
 
 impl Capture {
@@ -78,6 +84,59 @@ impl Capture {
         ctx: eframe::egui::Context,
         mode: CaptureMode,
     ) -> io::Result<Self> {
+        Ok(Self {
+            stage: Stage::Selecting(RegionCapture::start(launcher, ctx, mode)?),
+        })
+    }
+
+    pub(crate) fn result(&mut self) -> Option<io::Result<Option<Selection>>> {
+        let Stage::Selecting(capture) = &self.stage else {
+            return match &mut self.stage {
+                Stage::Scrolling(capture) => capture.result(),
+                _ => None,
+            };
+        };
+        let Some((rect, mode)) = capture.overlay.outcome.get()? else {
+            return Some(Ok(None));
+        };
+        let origin = capture.overlay.origin;
+        let position = POINT {
+            x: origin.x + rect.left,
+            y: origin.y + rect.top,
+        };
+        if mode != CaptureMode::Scroll {
+            return Some(Ok(Some(Selection {
+                image: capture.overlay.crop(rect),
+                mode,
+                position,
+            })));
+        }
+
+        let screen_rect = RECT {
+            left: position.x,
+            top: position.y,
+            right: origin.x + rect.right,
+            bottom: origin.y + rect.bottom,
+        };
+        let (launcher, ctx) = (capture.overlay.launcher, capture.overlay.ctx.clone());
+        self.stage = Stage::Finished;
+        match scroll::ScrollCapture::start(launcher, ctx, screen_rect) {
+            Ok(capture) => {
+                self.stage = Stage::Scrolling(capture);
+                None
+            }
+            Err(error) => Some(Err(error)),
+        }
+    }
+}
+
+struct RegionCapture {
+    window: HWND,
+    overlay: Box<Overlay>,
+}
+
+impl RegionCapture {
+    fn start(launcher: HWND, ctx: eframe::egui::Context, mode: CaptureMode) -> io::Result<Self> {
         let instance = unsafe { GetWindowLongPtrW(launcher, GWLP_HINSTANCE) as HINSTANCE };
         register_overlay(instance)?;
         let (origin, width, height) = unsafe {
@@ -98,30 +157,15 @@ impl Capture {
         let frame = Bitmap::new(width as u32, height as u32)?;
         // Wait for the launcher windows to be removed from the desktop before taking the snapshot.
         unsafe { DwmFlush() };
-        unsafe {
-            let screen = GetDC(ptr::null_mut());
-            if screen.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let copied = BitBlt(
-                desktop.dc(),
-                0,
-                0,
-                width,
-                height,
-                screen,
-                origin.x,
-                origin.y,
-                SRCCOPY | CAPTUREBLT,
-            );
-            let error = io::Error::last_os_error();
-            ReleaseDC(ptr::null_mut(), screen);
-            if copied == 0 {
-                return Err(error);
-            }
-            // Complete the blit before reading the snapshot's pixels.
-            GdiFlush();
-        }
+        copy_screen(
+            &desktop,
+            RECT {
+                left: origin.x,
+                top: origin.y,
+                right: origin.x + width,
+                bottom: origin.y + height,
+            },
+        )?;
         dim_bitmap(desktop.pixels(), dimmed.pixels_mut());
         let mut cursor = POINT::default();
         let cursor = (unsafe { GetCursorPos(&mut cursor) } != 0).then(|| POINT {
@@ -175,25 +219,40 @@ impl Capture {
         }
         Ok(Self { window, overlay })
     }
-
-    pub(crate) fn result(&self) -> Option<Option<Selection>> {
-        self.overlay.outcome.get().map(|completion| {
-            completion.map(|(rect, mode)| Selection {
-                image: self.overlay.crop(rect),
-                mode,
-                position: POINT {
-                    x: self.overlay.origin.x + rect.left,
-                    y: self.overlay.origin.y + rect.top,
-                },
-            })
-        })
-    }
 }
 
-impl Drop for Capture {
+impl Drop for RegionCapture {
     fn drop(&mut self) {
         unsafe { DestroyWindow(self.window) };
     }
+}
+
+fn copy_screen(target: &Bitmap, area: RECT) -> io::Result<()> {
+    unsafe {
+        let screen = GetDC(ptr::null_mut());
+        if screen.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let copied = BitBlt(
+            target.dc(),
+            0,
+            0,
+            area.right - area.left,
+            area.bottom - area.top,
+            screen,
+            area.left,
+            area.top,
+            SRCCOPY | CAPTUREBLT,
+        );
+        let error = io::Error::last_os_error();
+        ReleaseDC(ptr::null_mut(), screen);
+        if copied == 0 {
+            return Err(error);
+        }
+        // Complete the blit before reading the snapshot's pixels.
+        GdiFlush();
+    }
+    Ok(())
 }
 
 struct Overlay {
@@ -524,7 +583,7 @@ mod tests {
             )
         };
         assert!(!window.is_null(), "{}", io::Error::last_os_error());
-        let capture = Capture { window, overlay };
+        let capture = RegionCapture { window, overlay };
         let overlay = &capture.overlay;
         unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
         overlay.paint(window);

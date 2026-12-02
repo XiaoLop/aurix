@@ -254,10 +254,17 @@ impl Launcher {
     }
 
     fn finish_capture(&mut self, ctx: &Context, now: Instant) {
-        let Some(result) = self.capture.as_ref().and_then(platform::Capture::result) else {
+        let Some(result) = self.capture.as_mut().and_then(platform::Capture::result) else {
             return;
         };
         self.capture = None;
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                platform::show_error(&format!("无法完成长截图：{error}"));
+                return;
+            }
+        };
         if let Some(selection) = result {
             if matches!(selection.mode, ui::CaptureMode::Ocr | ui::CaptureMode::Translate) {
                 self.capture_result = Some(ui::CaptureResult::new(
@@ -284,6 +291,7 @@ impl Launcher {
             } else {
                 let attachment = copied
                     .ok()
+                    .filter(|()| selection.mode != ui::CaptureMode::Scroll)
                     .and_then(|()| platform::read_clipboard_image().ok().flatten())
                     .unwrap_or_else(|| plugins::Attachment::Image(Arc::new(selection.image)));
                 self.palette.set_attachment(ctx, attachment);

@@ -1689,12 +1689,22 @@ mod tests {
     fn capture_commands_match_pinyin_and_dispatch_the_selected_mode() {
         let registry = registry();
         let mut palette = Palette::default();
-        for query in ["jt", "JIETU", "jie", "jie tu"] {
+        for query in ["截图", "jt", "JIETU", "jie", "jie tu", "screenshot"] {
             palette.query = query.into();
-            assert!(matches!(
-                palette.results(&registry, &[])[0].action(query),
-                Some(Action::Capture(CaptureMode::Copy)),
-            ), "{query}");
+            let results = palette.results(&registry, &[]);
+            assert!(
+                matches!(
+                    results[0].action(query),
+                    Some(Action::Capture(CaptureMode::Copy))
+                ),
+                "{query}"
+            );
+            assert!(
+                results.iter().all(|candidate| {
+                    !matches!(candidate, Candidate::Capture(CaptureMode::Scroll))
+                }),
+                "{query}"
+            );
         }
         for query in ["jtxf", "jietu xuanfu", "tietu"] {
             palette.query = query.into();
@@ -1702,6 +1712,31 @@ mod tests {
                 palette.results(&registry, &[])[0].action(query),
                 Some(Action::Capture(CaptureMode::Pin)),
             ), "{query}");
+        }
+        for query in [
+            "长截图",
+            "滚动截图",
+            "cjt",
+            "chang jietu",
+            "gundong jietu",
+            "long screenshot",
+            "scrolling screenshot",
+        ] {
+            palette.query = query.into();
+            let results = palette.results(&registry, &[]);
+            assert!(
+                matches!(
+                    results[0].action(query),
+                    Some(Action::Capture(CaptureMode::Scroll))
+                ),
+                "{query}"
+            );
+            assert!(
+                results.iter().all(|candidate| {
+                    !matches!(candidate, Candidate::Capture(CaptureMode::Copy))
+                }),
+                "{query}"
+            );
         }
         for query in ["截图文字识别", "文字识别", "jtwzsb", "ocr", "jietu wenzi shibie"] {
             palette.query = query.into();
