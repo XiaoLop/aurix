@@ -121,7 +121,27 @@ def tesseract_directory(configured):
     )
 
 
-def stage_ocr(stage, source):
+def ocr_strip_tool():
+    configured = os.environ.get("AURIX_OCR_STRIP")
+    if configured:
+        tool = shutil.which(configured)
+        if not tool:
+            raise RuntimeError(f"AURIX_OCR_STRIP was set but the tool was not found: {configured}")
+        return tool
+
+    for name in ("x86_64-w64-mingw32-strip.exe", "strip.exe"):
+        tool = shutil.which(name)
+        if tool and "GNU strip" in subprocess.run(
+            [tool, "--version"], capture_output=True, text=True, errors="replace",
+        ).stdout:
+            return tool
+    raise RuntimeError(
+        "Install MinGW-w64 Binutils, set AURIX_OCR_STRIP to its GNU strip tool, "
+        "or use --keep-ocr-debug to package the original OCR binaries."
+    )
+
+
+def stage_ocr(stage, source, strip_tool):
     runtime = stage / "payload" / "ocr"
     models = runtime / "tessdata"
     models.mkdir(parents=True)
@@ -129,6 +149,10 @@ def stage_ocr(stage, source):
     shutil.copyfile(source / executable.name, executable)
     for library in source.glob("*.dll"):
         shutil.copyfile(library, runtime / library.name)
+    if strip_tool:
+        print("Removing debug information from the staged OCR binaries...", flush=True)
+        for binary in (executable, *sorted(runtime.glob("*.dll"))):
+            subprocess.run([strip_tool, "--strip-debug", binary], check=True)
     for language in OCR_LANGUAGES:
         model = f"{language}.traineddata"
         shutil.copyfile(source / "tessdata" / model, models / model)
@@ -172,12 +196,17 @@ def main():
         "--tesseract-dir",
         default=os.environ.get("AURIX_TESSERACT_DIR", os.environ.get("XL_TOOLS_TESSERACT_DIR")),
     )
+    parser.add_argument(
+        "--keep-ocr-debug", action="store_true",
+        help="Package the original Tesseract binaries with their debug information.",
+    )
     args = parser.parse_args()
 
     if sys.platform != "win32":
         parser.error("Run the packaging command on Windows.")
     compiler = installer_compiler()
     tesseract = tesseract_directory(args.tesseract_dir)
+    strip_tool = None if args.keep_ocr_debug else ocr_strip_tool()
     with (ROOT / "Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["package"]["version"]
     output_dir = ROOT / "target" / "package"
@@ -188,7 +217,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="aurix-package-") as directory:
         stage = Path(directory)
         stage_runtime(stage)
-        stage_ocr(stage, tesseract)
+        stage_ocr(stage, tesseract, strip_tool)
         payload = stage / "payload"
         shutil.copyfile(executable, payload / "aurix.exe")
         env_file = ROOT / ".env"

@@ -59,4 +59,4 @@ sync-plugins:
 
 package:
 	@cmd /d /c if not exist "$(subst /,\,$(dev-temp))\." mkdir "$(subst /,\,$(dev-temp))"
-	"$(UV)" run --no-project --isolated --python 3.12 python scripts/package_windows.py --cargo $(dev-cargo)
+	"$(UV)" run --no-project --isolated --python 3.12 python scripts/package_windows.py --cargo $(dev-cargo) $(if $(filter 1,$(KEEP_OCR_DEBUG)),--keep-ocr-debug)

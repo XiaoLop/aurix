@@ -62,6 +62,8 @@ make package
 
 安装包输出到 `target/package/AURIX-<版本>-x64-Setup.exe`，版本号取自 `Cargo.toml`。打包默认使用 `PATH` 中的 uv，可用 `make package UV="C:/path/to/uv.exe"` 指定其位置。若 Inno Setup 装在自定义目录，可将环境变量 `ISCC` 设为 `ISCC.exe` 的完整路径。
 
+打包默认从随包分发的 Tesseract EXE 和 DLL 副本中移除调试信息。请将 MinGW-w64 Binutils 的 GNU `strip.exe` 加入打包环境的 `PATH`，或将环境变量 `AURIX_OCR_STRIP` 设为它的完整路径。需要保留 OCR 调试信息时，运行 `make package KEEP_OCR_DEBUG=1`。
+
 项目根目录有 `.env` 时，打包会将其原样放入安装包。包含真实密钥的安装包仅供自用。参阅[插件环境变量](docs/plugins.md#插件环境变量)。
 
 ## 项目文档
