@@ -8,6 +8,8 @@ UsePreviousGroup=no
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\aurix.exe
 PrivilegesRequired=lowest
+CloseApplications=force
+CloseApplicationsFilter=aurix.exe,xl-tools.exe,python.exe,pythonw.exe,tesseract.exe
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -26,6 +28,9 @@ Source: "{#PayloadDir}\ocr\*"; DestDir: "{app}\ocr"; Flags: ignoreversion recurs
 
 [Icons]
 Name: "{group}\AURIX"; Filename: "{app}\aurix.exe"; WorkingDir: "{app}"
+
+[Run]
+Filename: "{app}\aurix.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,AURIX}"; Flags: nowait postinstall skipifsilent
 
 [InstallDelete]
 Type: files; Name: "{app}\xl-tools.exe"
