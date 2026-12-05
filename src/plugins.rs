@@ -1,6 +1,8 @@
 mod config;
-pub mod panel;
-mod python;
+pub use aurix_plugin_sdk::{panel, valid_id};
+pub(crate) mod python;
+mod ui_registry;
+pub use ui_registry::UiRegistry;
 #[cfg(test)]
 mod tests;
 
@@ -15,11 +17,10 @@ use serde::Deserialize;
 
 use crate::{platform::WindowContext, search::pinyin_forms};
 
-pub use config::{PluginConfig, TranslationService, diagnostics_tail};
+use aurix_plugin_sdk::RpcTask;
+pub use aurix_plugin_sdk::{PanelTask as Task, TaskEvent};
+pub use config::{PluginConfig, diagnostics_tail};
 use panel::PanelAction;
-#[cfg(test)]
-pub(crate) use python::TaskFiles as TestPluginFiles;
-pub use python::{Task, TaskEvent};
 
 pub fn resource_root() -> io::Result<PathBuf> {
     if cfg!(feature = "packaged") {
@@ -72,14 +73,6 @@ impl CommandId {
     pub fn usage_key(&self) -> String {
         format!("command:{}/{}", self.plugin, self.command)
     }
-
-    pub(crate) fn is_translation(&self) -> bool {
-        self.plugin == "translation"
-    }
-
-    pub(crate) fn is_color_preview(&self) -> bool {
-        self.plugin == "utilities" && self.command == "color"
-    }
 }
 
 pub struct Command<'a> {
@@ -89,6 +82,7 @@ pub struct Command<'a> {
     pub trigger: Trigger,
     pub is_fallback: bool,
     pub uses_keyword: bool,
+    pub preview: Option<PreviewKind>,
 }
 
 pub struct SlashCommand<'a> {
@@ -113,7 +107,8 @@ pub struct Registry {
     revision: u64,
     worker_revisions: HashMap<String, u64>,
     all_workers_revision: u64,
-    translation_services: Vec<TranslationService>,
+    ui: UiRegistry,
+    environment: Vec<(PathBuf, Option<FileStamp>)>,
 }
 
 pub struct ReloadReport {
@@ -125,23 +120,70 @@ pub struct ReloadReport {
 #[derive(PartialEq, Eq)]
 struct Plugin {
     manifest: Manifest,
-    entry: PathBuf,
+    entry: Option<PathBuf>,
+    entry_stamp: Option<FileStamp>,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(PartialEq, Eq)]
 struct Manifest {
+    id: String,
+    frontend: Frontend,
+    backend: Backend,
+    commands: Vec<Declaration>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestFile {
     schema_version: u32,
     id: String,
-    runtime: Runtime,
-    entry: PathBuf,
+    runtime: Option<LegacyRuntime>,
+    entry: Option<PathBuf>,
+    frontend: Option<Frontend>,
+    backend: Option<Backend>,
     commands: Vec<Declaration>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-enum Runtime {
+enum LegacyRuntime {
     Python,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FrontendMode {
+    Embedded,
+    Detached,
+    #[default]
+    EmbeddedOrDetached,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Frontend {
+    NativeRust {
+        #[serde(rename = "uiId")]
+        ui_id: String,
+        #[serde(default)]
+        mode: FrontendMode,
+    },
+    Declarative,
+    None,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(tag = "runtime", rename_all = "snake_case")]
+enum Backend {
+    Python { entry: PathBuf },
+    Rust,
+    None,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewKind {
+    Color,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -160,6 +202,7 @@ struct Declaration {
     description: String,
     #[serde(default)]
     trigger: Trigger,
+    preview: Option<PreviewKind>,
     #[serde(rename = "match")]
     rules: Rules,
 }
@@ -226,20 +269,51 @@ impl QueryLanguage {
 }
 
 impl Registry {
-    pub fn translation_services(&self) -> &[TranslationService] {
-        &self.translation_services
+    pub fn command_id(&self, plugin: &str, command: &str) -> CommandId {
+        CommandId {
+            plugin: plugin.into(),
+            command: command.into(),
+        }
+    }
+
+    pub fn frontend(&self, id: &CommandId) -> Option<(ui_registry::UiFactory, FrontendMode)> {
+        let (plugin, _) = self.command(id).ok()?;
+        match &plugin.manifest.frontend {
+            Frontend::NativeRust { ui_id, mode } => Some((self.ui.factory(ui_id)?, *mode)),
+            _ => None,
+        }
     }
 
     #[cfg(test)]
-    pub(crate) fn set_translation_services(&mut self, services: Vec<TranslationService>) {
-        self.translation_services = services;
+    pub fn preview_kind(&self, id: &CommandId) -> Option<PreviewKind> {
+        self.command(id).ok()?.1.preview
     }
 
-    pub fn save_translation_key(&mut self, config: &PluginConfig, key: &str) -> io::Result<()> {
-        config.save_api_key(key)?;
-        self.translation_services = config.configured_translation_services();
-        self.refresh_workers(Some(&["translation"]));
-        Ok(())
+    pub fn allows_panel(&self, id: &CommandId) -> bool {
+        self.command(id)
+            .is_ok_and(|(plugin, _)| matches!(plugin.manifest.frontend, Frontend::Declarative))
+    }
+
+    pub fn call(
+        &self,
+        id: &CommandId,
+        method: &str,
+        params: serde_json::Value,
+        ctx: eframe::egui::Context,
+    ) -> Result<RpcTask, String> {
+        let (plugin, _) = self.command(id)?;
+        match plugin.manifest.backend {
+            Backend::Python { .. } => self.workers.rpc(
+                plugin,
+                &self.root,
+                id.command.clone(),
+                method.to_owned(),
+                params,
+                ctx,
+            ),
+            Backend::Rust => self.ui.call(&id.plugin, method, params, ctx),
+            Backend::None => Err("此插件没有后端。".into()),
+        }
     }
 
     pub fn loaded_plugins(&self) -> impl Iterator<Item = (&str, usize)> {
@@ -249,23 +323,27 @@ impl Registry {
     }
 
     pub fn load(root: &Path) -> (Self, Vec<String>) {
-        let (plugins, errors) = match Self::scan(root) {
+        Self::load_with_ui(root, UiRegistry::built_in())
+    }
+
+    pub fn load_with_ui(root: &Path, ui: UiRegistry) -> (Self, Vec<String>) {
+        let (plugins, errors) = match Self::scan(root, &ui) {
             Ok(result) => result,
             Err(error) => (Vec::new(), vec![error]),
         };
-        let translation_services = load_translation_services(root);
         (
             Self {
                 root: root.to_owned(),
                 plugins,
-                translation_services,
+                ui,
+                environment: environment_stamps(root),
                 ..Self::default()
             },
             errors,
         )
     }
 
-    fn scan(root: &Path) -> Result<(Vec<Plugin>, Vec<String>), String> {
+    fn scan(root: &Path, ui: &UiRegistry) -> Result<(Vec<Plugin>, Vec<String>), String> {
         let mut errors = Vec::new();
         let entries = fs::read_dir(root).map_err(|error| format!("{}: {error}", root.display()))?;
         let mut directories = Vec::new();
@@ -280,7 +358,7 @@ impl Registry {
         let mut plugins = Vec::new();
         let mut ids = HashSet::new();
         for directory in directories {
-            match Plugin::load(&directory) {
+            match Plugin::load(&directory, ui) {
                 Ok(plugin) if ids.insert(plugin.manifest.id.clone()) => plugins.push(plugin),
                 Ok(plugin) => errors.push(format!(
                     "{}: 插件 ID 重复 ({})",
@@ -294,7 +372,7 @@ impl Registry {
     }
 
     pub fn reload(&mut self) -> ReloadReport {
-        let report = match Self::scan(&self.root) {
+        let report = match Self::scan(&self.root, &self.ui) {
             Ok((plugins, diagnostics)) => {
                 let changed: BTreeSet<_> = self
                     .plugins
@@ -305,13 +383,18 @@ impl Registry {
                     .collect();
                 self.plugins = plugins;
                 let changed: Vec<_> = changed.into_iter().collect();
-                let translation_services = load_translation_services(&self.root);
-                let services_changed = translation_services != self.translation_services;
-                self.translation_services = translation_services;
-                let mut workers: Vec<_> = changed.iter().map(String::as_str).collect();
-                if services_changed && !workers.contains(&"translation") {
-                    workers.push("translation");
+                let mut workers: BTreeSet<_> = changed.iter().cloned().collect();
+                let environment = environment_stamps(&self.root);
+                if self.environment != environment {
+                    self.environment = environment;
+                    workers.extend(
+                        self.plugins
+                            .iter()
+                            .filter(|plugin| plugin.entry.is_some())
+                            .map(|plugin| plugin.manifest.id.clone()),
+                    );
                 }
+                let workers: Vec<_> = workers.iter().map(String::as_str).collect();
                 self.refresh_workers(Some(&workers));
                 ReloadReport {
                     applied: true,
@@ -411,6 +494,7 @@ impl Registry {
                             description: &command.description,
                             trigger: command.trigger,
                             is_fallback: matches!(command.rules.query, QueryRule::Language { .. }),
+                            preview: command.preview,
                             uses_keyword: matches!(command.rules.query, QueryRule::Keyword { .. }),
                         })
                 })
@@ -461,6 +545,44 @@ impl Registry {
         action: Option<PanelAction>,
         ctx: eframe::egui::Context,
     ) -> Result<Task, String> {
+        let (plugin, command) = self.command(&id)?;
+        let inputs: Vec<_> = attachments.iter().collect();
+        if !command.rules.matches(
+            &command.title,
+            &query.trim().to_lowercase(),
+            &inputs,
+            window,
+        ) {
+            return Err("当前附件或输入已不符合命令条件。".into());
+        }
+        if command.rules.attachments.kinds.contains(&Kind::Window)
+            && let Some(window) = window
+        {
+            attachments.push(Attachment::Window(window.clone()));
+        }
+        match plugin.manifest.backend {
+            Backend::Python { .. } => {
+                let id_for_log = id.plugin.clone();
+                self.workers
+                    .start(
+                        plugin,
+                        &self.root,
+                        python::Invocation {
+                            command_id: id.command,
+                            query,
+                            attachments,
+                            kind: action.map_or(python::RequestKind::Invoke, |action| {
+                                python::RequestKind::Action { action }
+                            }),
+                        },
+                        ctx,
+                    )
+                    .inspect_err(|error| log_diagnostics(&[format!("[{id_for_log}] {error}")]))
+            }
+            _ => Err("此命令不支持 Python 调用。".into()),
+        }
+    }
+    fn command(&self, id: &CommandId) -> Result<(&Plugin, &Declaration), String> {
         let plugin = self
             .plugins
             .iter()
@@ -472,55 +594,75 @@ impl Registry {
             .iter()
             .find(|command| command.id == id.command)
             .ok_or("找不到所选命令。")?;
-        let inputs: Vec<_> = attachments.iter().collect();
-        if !command
-            .rules
-            .matches(&command.title, &query.trim().to_lowercase(), &inputs, window)
-        {
-            return Err("当前附件或输入已不符合命令条件。".into());
-        }
-        if command.rules.attachments.kinds.contains(&Kind::Window)
-            && let Some(window) = window
-        {
-            attachments.push(Attachment::Window(window.clone()));
-        }
-        match plugin.manifest.runtime {
-            Runtime::Python => {
-                let id_for_log = id.plugin.clone();
-                self.workers
-                    .start(
-                        plugin,
-                        &self.root,
-                        python::Invocation {
-                            command_id: id.command,
-                            query,
-                            attachments,
-                            action,
-                        },
-                        ctx,
-                    )
-                    .inspect_err(|error| log_diagnostics(&[format!("[{id_for_log}] {error}")]))
-            }
-        }
+        Ok((plugin, command))
     }
 }
 
-fn load_translation_services(root: &Path) -> Vec<TranslationService> {
-    if root.as_os_str().is_empty() {
-        return Vec::new();
-    }
+type FileStamp = (std::time::SystemTime, u64);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
+}
+
+fn environment_stamps(root: &Path) -> Vec<(PathBuf, Option<FileStamp>)> {
     let data_dir = crate::platform::data_dir();
-    let resource_root = root.parent().unwrap_or(root);
-    PluginConfig::new(data_dir.as_deref(), resource_root).configured_translation_services()
+    let config = PluginConfig::new(data_dir.as_deref(), root.parent().unwrap_or(root));
+    config
+        .environment_files()
+        .into_iter()
+        .map(|path| {
+            let stamp = file_stamp(&path);
+            (path, stamp)
+        })
+        .collect()
 }
 
 impl Plugin {
-    fn load(directory: &Path) -> Result<Self, String> {
-        let manifest: Manifest = serde_json::from_slice(
+    fn load(directory: &Path, ui: &UiRegistry) -> Result<Self, String> {
+        let file: ManifestFile = serde_json::from_slice(
             &fs::read(directory.join("plugin.json")).map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
-        if manifest.schema_version != 1 || !valid_id(&manifest.id) || manifest.commands.is_empty() {
+        let (frontend, backend) = match file.schema_version {
+            1 => {
+                let (Some(LegacyRuntime::Python), Some(entry)) = (file.runtime, file.entry) else {
+                    return Err("旧版清单需要 Python runtime 和 entry。".into());
+                };
+                (Frontend::Declarative, Backend::Python { entry })
+            }
+            2 => (
+                file.frontend.unwrap_or(Frontend::None),
+                file.backend.unwrap_or(Backend::None),
+            ),
+            _ => return Err("插件清单版本不受支持。".into()),
+        };
+        if let Frontend::NativeRust { ui_id, .. } = &frontend
+            && ui.factory(ui_id).is_none()
+        {
+            return Err(format!("未注册的原生插件 UI：{ui_id}。"));
+        }
+        if matches!(backend, Backend::Rust) {
+            if !ui.has_backend(&file.id) {
+                return Err(format!("未注册的 Rust 插件后端：{}。", file.id));
+            }
+            if !matches!(frontend, Frontend::NativeRust { .. }) {
+                return Err("Rust 后端需要原生插件 UI。".into());
+            }
+        }
+        if matches!(frontend, Frontend::None) && matches!(backend, Backend::None) {
+            return Err("插件至少需要注册原生 UI 或提供 Python 后端。".into());
+        }
+        if matches!(frontend, Frontend::Declarative) && !matches!(backend, Backend::Python { .. }) {
+            return Err("声明式面板需要 Python 后端。".into());
+        }
+        let manifest = Manifest {
+            id: file.id,
+            frontend,
+            backend,
+            commands: file.commands,
+        };
+        if !valid_id(&manifest.id) || manifest.commands.is_empty() {
             return Err("插件版本、ID 或命令列表无效。".into());
         }
         let mut ids = HashSet::new();
@@ -529,12 +671,21 @@ impl Plugin {
                 || !ids.insert(&command.id)
                 || command.title.trim().is_empty()
                 || !command.rules.valid()
+                || (command.trigger == Trigger::Responsive
+                    && (!matches!(manifest.backend, Backend::Python { .. })
+                        || matches!(manifest.frontend, Frontend::NativeRust { .. })))
             {
                 return Err(format!("命令声明无效 ({})。", command.id));
             }
         }
-        if !manifest
-            .entry
+        let Backend::Python { entry: path } = &manifest.backend else {
+            return Ok(Self {
+                manifest,
+                entry: None,
+                entry_stamp: None,
+            });
+        };
+        if !path
             .components()
             .all(|part| matches!(part, std::path::Component::Normal(_)))
         {
@@ -544,7 +695,7 @@ impl Plugin {
             .canonicalize()
             .map_err(|error| error.to_string())?;
         let entry = directory
-            .join(&manifest.entry)
+            .join(path)
             .canonicalize()
             .map_err(|error| error.to_string())?;
         if !entry.starts_with(&directory)
@@ -555,15 +706,13 @@ impl Plugin {
         {
             return Err("入口必须是插件目录内的 Python 文件。".into());
         }
-        Ok(Self { manifest, entry })
+        let entry_stamp = file_stamp(&entry);
+        Ok(Self {
+            manifest,
+            entry: Some(entry),
+            entry_stamp,
+        })
     }
-}
-
-fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 impl Rules {

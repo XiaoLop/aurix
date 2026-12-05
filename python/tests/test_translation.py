@@ -27,6 +27,30 @@ def volcengine(text, detected=None):
 
 
 class TranslationTests(TestCase):
+    def test_rpc_returns_languages_and_lists_only_configured_services(self):
+        reporter = mock.Mock()
+        settings = {"XL_TOOLS_VOLCENGINE_API_KEY": "fixture", "AURIX_AZURE_TRANSLATOR_KEY": ""}
+        with mock.patch.dict(translation.os.environ, settings, clear=True), \
+                mock.patch.object(translation, "urlopen", return_value=volcengine("hello", "zh")):
+            self.assertEqual(
+                translation.METHODS["configured_services"](None, reporter),
+                [{"value": "volcengine", "label": "火山引擎"}],
+            )
+            self.assertEqual(
+                translation.METHODS["translate"](
+                    {"source": "你好", "target": "en", "service": "volcengine"}, reporter,
+                ),
+                {"translation": "hello", "sourceLanguage": "zh", "targetLanguage": "en"},
+            )
+
+        settings["AURIX_VOLCENGINE_API_KEY"] = ""
+        settings["AURIX_AZURE_TRANSLATOR_KEY"] = "fixture"
+        with mock.patch.dict(translation.os.environ, settings, clear=True):
+            self.assertEqual(
+                [choice["value"] for choice in translation.configured_services(None, reporter)],
+                ["azure"],
+            )
+
     def action(self, service, target, reporter=None):
         return translation.on_action(
             "translate", [], "Synthetic text", {

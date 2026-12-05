@@ -3,7 +3,6 @@ mod commands;
 mod plugin_panel;
 mod responsive;
 mod search_templates;
-pub(super) mod translation;
 
 use super::widgets::{Icon, icon, kind_badge, label, load_logo, pill_button};
 use super::{
@@ -32,7 +31,8 @@ use app_icons::AppIcons;
 use commands::Commands;
 use responsive::ResponsiveCommands;
 use search_templates::{SearchMatch, SearchTemplates};
-use translation::Translation;
+use aurix_plugin_sdk::UiDirective;
+use commands::FrameInput;
 
 const PILL_WIDTH: f32 = 228.0;
 const PILL_HEIGHT: f32 = 44.0;
@@ -235,7 +235,6 @@ pub struct Palette {
     viewport_height: f32,
     commands: Commands,
     responsive: ResponsiveCommands,
-    translation: Translation,
     app_icons: AppIcons,
     usage: SearchUsage,
     search_templates: SearchTemplates,
@@ -293,7 +292,7 @@ impl Palette {
     }
 
     pub fn window_search_open(&self) -> bool {
-        !self.translation.is_open() && window_query(&self.query).is_some()
+        !self.commands.has_panel() && window_query(&self.query).is_some()
     }
 
     pub fn set_running_windows(&mut self, windows: Vec<RunningWindow>) {
@@ -313,8 +312,13 @@ impl Palette {
         self.viewport_height
     }
 
-    pub fn show_plugin_windows(&mut self, ctx: &Context, registry: &Registry) {
-        self.commands.show_windows(ctx, registry);
+    pub fn show_plugin_windows(&mut self, ctx: &Context, registry: &Registry) -> (bool, bool) {
+        let (reattached, close_palette) = self.commands.show_windows(ctx, registry);
+        if reattached && let Some(text) = self.commands.editor_text() {
+            self.query = text.to_owned();
+            ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
+        }
+        (reattached, close_palette)
     }
 
     pub fn is_focused(&self, ctx: &Context) -> bool {
@@ -329,7 +333,6 @@ impl Palette {
         if !self.query.is_empty()
             || self.commands.has_panel()
             || !self.commands.attachments().is_empty()
-            || self.translation.is_open()
         {
             return;
         }
@@ -362,14 +365,14 @@ impl Palette {
             changed |= self.commands.attach(ctx, attachment);
         }
         if changed {
-            self.translation.close();
+            self.commands.dismiss_editor();
         }
         changed
     }
 
     pub(crate) fn set_attachment(&mut self, ctx: &Context, attachment: Attachment) {
         self.commands.attach(ctx, Ok(attachment));
-        self.translation.close();
+        self.commands.dismiss_editor();
         self.selected_key = None;
     }
 
@@ -394,18 +397,16 @@ impl Palette {
         query: String,
         ctx: &Context,
     ) {
-        if id.is_translation() {
-            self.query = query.clone();
-            self.translation.open(query);
-            self.translation.sync_services(registry);
-            ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
-            ctx.request_repaint();
-            self.record_command_use(&id);
-        } else {
-            let key = id.usage_key();
-            if self.commands.start(registry, id, query, ctx) {
-                self.record_usage(key);
+        let key = id.usage_key();
+        if self.commands.start(registry, id, query, ctx) {
+            if let Some(text) = self.commands.editor_text() {
+                self.query = text.to_owned();
+                ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
             }
+            if self.commands.query_editor().is_none() {
+                self.query.clear();
+            }
+            self.record_usage(key);
         }
     }
 
@@ -555,21 +556,19 @@ impl Palette {
         if !enabled {
             self.help_open = false;
         }
-        self.commands.poll();
+        self.commands.poll(registry, ctx);
         self.commands.update_previews(ctx, enabled);
         self.app_icons.poll(ctx);
         let ime_blocks_navigation = self.ime_blocks_navigation(ctx, enabled);
-        let translating = self.translation.is_open();
+        let query_editor = self.commands.query_editor();
         let showing_panel = self.commands.has_panel();
         let window_query = window_query(&self.query).map(str::to_lowercase);
-        let slash_guide = !translating
-            && !showing_panel
+        let slash_guide = !showing_panel
             && self.commands.attachments().is_empty()
             && slash_guide_query(&self.query).is_some();
         self.responsive.update(
             (enabled
                 && !self.composing
-                && !translating
                 && !showing_panel
                 && window_query.is_none()
                 && !slash_guide)
@@ -585,7 +584,7 @@ impl Palette {
                 ui.set_opacity(opacity);
                 let bounds = ui.max_rect();
 
-                let results = if translating || showing_panel {
+                let results = if showing_panel {
                     Vec::new()
                 } else if let Some(query) = &window_query {
                     let matches: Vec<_> = self
@@ -612,11 +611,7 @@ impl Palette {
                     self.selected_key = None;
                 }
                 let attachment_height = self.commands.attachment_height();
-                let task_height = if translating {
-                    translation::HEIGHT
-                } else {
-                    self.commands.task_height()
-                };
+                let task_height = self.commands.task_height();
                 let help_height = if self.help_open { HELP_HEIGHT } else { 0.0 };
                 let base_height = Self::target_height(results.len()) + help_height;
 
@@ -658,7 +653,7 @@ impl Palette {
 
                 let input_id = Id::new(SEARCH_INPUT_ID);
                 let copy_enter = enabled
-                    && self.translation.is_ready()
+                    && self.commands.can_submit()
                     && !ime_blocks_navigation
                     && ctx.memory(|memory| memory.has_focus(input_id))
                     && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
@@ -832,12 +827,12 @@ impl Palette {
                                     if rm {
                                         chip_rm = Some(chip.index);
                                     }
-                                } else if translating {
+                                } else if let Some(editor) = query_editor {
                                     label(
                                         &bp,
                                         search.left_center() + vec2(12.0, 0.0),
                                         Align2::LEFT_CENTER,
-                                        "原文",
+                                        editor.label,
                                         12.0,
                                         MUTED,
                                     );
@@ -878,14 +873,14 @@ impl Palette {
 
                             let input_min_x = if inline_chip.is_some() {
                                 (search.left() + 8.0 + chips_w + 6.0).min(search.right() - input_right_inset - 30.0)
-                            } else if translating {
+                            } else if query_editor.is_some() {
                                 search.left() + 48.0
                             } else {
                                 search.left() + 40.0
                             };
 
-                            let hint_text = if translating {
-                                egui::RichText::new("输入原文…").color(DIM)
+                            let hint_text = if let Some(editor) = query_editor {
+                                egui::RichText::new(editor.hint).color(DIM)
                             } else if window_query.is_some() {
                                 egui::RichText::new("搜索运行窗口…").color(DIM)
                             } else if has_attachments {
@@ -966,23 +961,11 @@ impl Palette {
                                 }
                             }
 
-                            if translating
-                                && enabled
-                                && !self.composing
-                                && self.query.trim().is_empty()
-                            {
-                                self.translation.close();
-                                self.query.clear();
-                                ctx.request_repaint();
+                            let committed = enabled && !ime_blocks_navigation;
+                            if showing_panel && committed {
+                                self.commands.input_changed(registry, ctx, &self.query);
                             }
-                            // The editor must process this frame's input before a pending request can start.
-                            let committed = enabled && translating && !ime_blocks_navigation;
-                            self.translation.update(
-                                committed.then_some(self.query.as_str()),
-                                registry,
-                                ctx,
-                            );
-                            if translating && ime_blocks_navigation && !self.composing {
+                            if query_editor.is_some() && ime_blocks_navigation && !self.composing {
                                 ctx.request_repaint();
                             }
 
@@ -1133,7 +1116,7 @@ impl Palette {
                                                     }
                                                     let mut name_left = row.left() + 50.0;
                                                     if let Candidate::Responsive(command, Ok(text)) = result
-                                                        && let Some(color) = responsive::preview_color(&command.id, text)
+                                                        && let Some(color) = responsive::preview_color(command.preview, text)
                                                     {
                                                         rp.rect(
                                                             Rect::from_center_size(
@@ -1249,28 +1232,24 @@ impl Palette {
                                     ),
                                     vec2((island.width() - 32.0).max(80.0), task_height),
                                 );
-                                let copy = body_ui
+                                let directive = body_ui
                                     .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
                                         ui.set_clip_rect(rect.intersect(body_rect));
-                                        if translating {
-                                            self.translation.draw(
-                                                ui,
-                                                &self.query,
-                                                committed && !inputs_changed,
-                                                copy_enter,
-                                            )
-                                        } else {
-                                            self.commands.draw_task(ui, registry, enabled && body_alpha > 0.6);
-                                            None
-                                        }
-                                    })
-                                    .inner;
-                                if let Some(text) = copy {
-                                    self.translation.close();
+                                        self.commands.draw_task(ui, registry, FrameInput {
+                                            enabled: enabled && body_alpha > 0.6,
+                                            committed,
+                                            enter: copy_enter && !inputs_changed,
+                                        })
+                                    }).inner;
+                                if directive != UiDirective::None && query_editor.is_some() {
                                     self.query.clear();
                                     ctx.memory_mut(|memory| memory.request_focus(input_id));
                                     ctx.request_repaint();
-                                    action = Some(Action::CopyCommandResult(text));
+                                }
+                                match directive {
+                                    UiDirective::CopyAndClose(text) => action = Some(Action::CopyCommandResult(text)),
+                                    UiDirective::ClosePalette => action = Some(Action::Hide),
+                                    _ => {}
                                 }
                             }
                             hide_now
@@ -1292,7 +1271,7 @@ impl Palette {
                     | Action::OpenSearchUrl(_)
             )
         ) {
-            if !matches!(&action, Some(Action::RunCommand(id, _)) if id.is_translation()) {
+            if !matches!(&action, Some(Action::RunCommand(id, _)) if registry.frontend(id).is_some()) {
                 self.query.clear();
             }
             self.selected = 0;
@@ -2029,10 +2008,47 @@ mod tests {
             assert_eq!(original, query);
             assert_eq!(palette.query, query);
             palette.run_command(&registry, id, original, &ctx);
-            assert!(palette.translation.is_open());
-            palette.translation.close();
+            assert!(palette.commands.query_editor().is_some());
+            palette.commands.dismiss_editor();
             palette.query.clear();
         }
+    }
+
+    #[test]
+    #[ignore = "requires the Python runtime described in README"]
+    fn active_translation_copies_only_after_the_current_input_is_translated() {
+        use crate::plugins::python::TaskFiles;
+        use std::{thread, time::{Duration, Instant}};
+
+        let fixture = TaskFiles::with_translation_echo();
+        let (registry, diagnostics) = Registry::load(fixture.path());
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        let id = registry.command_id("translation", "translate");
+        palette.run_command(&registry, id, "Original".into(), &ctx);
+        let wait_for_translation = |palette: &mut Palette| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !palette.commands.can_submit() {
+                let _ = frame(&ctx, palette, &registry, egui::RawInput::default());
+                assert!(Instant::now() < deadline, "translation did not complete");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_for_translation(&mut palette);
+        let input = |events| egui::RawInput { events, ..Default::default() };
+        assert!(frame(&ctx, &mut palette, &registry, input(vec![
+            egui::Event::Text("!".into()), key(Key::Enter),
+        ])).is_none());
+        assert!(!palette.commands.can_submit());
+        let expected = format!("echo:{}", palette.query);
+        wait_for_translation(&mut palette);
+        assert!(matches!(
+            frame(&ctx, &mut palette, &registry, input(vec![key(Key::Enter)])),
+            Some(Action::CopyCommandResult(text)) if text == expected
+        ));
+        assert!(!palette.commands.has_panel());
+        assert!(palette.query.is_empty());
     }
 
     #[test]
@@ -2171,7 +2187,7 @@ mod tests {
                     );
                     if query.starts_with("/color ") {
                         assert_eq!(
-                            responsive::preview_color(&id, expected),
+                            responsive::preview_color(registry.preview_kind(&id), expected),
                             Some(Color32::from_rgb(170, 187, 204))
                         );
                     }
@@ -2470,7 +2486,7 @@ mod tests {
                     ..Default::default()
                 }
             ),
-            Some(Action::RunCommand(id, query)) if id.is_translation() && query == committed_query
+            Some(Action::RunCommand(id, query)) if registry.frontend(&id).is_some() && query == committed_query
         ));
     }
 

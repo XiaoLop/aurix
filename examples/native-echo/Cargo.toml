@@ -1,0 +1,10 @@
+[package]
+name = "aurix-native-echo"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+aurix-plugin-sdk = { path = "../../crates/aurix-plugin-sdk" }

@@ -1,3 +1,5 @@
+use aurix_plugin_sdk::PluginBackend;
+use aurix_plugin_translation::TranslationUi;
 use std::{
     sync::{Arc, Mutex, RwLock},
     time::Duration,
@@ -16,7 +18,7 @@ use crate::{
 
 use super::{
     CORAL, CaptureMode, ISLAND_ACTIVE, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED,
-    RIM_SOFT, TEXT, palette::translation::Translation, preview::Preview,
+    RIM_SOFT, TEXT, preview::Preview,
 };
 
 const HEADER_HEIGHT: f32 = 46.0;
@@ -44,7 +46,7 @@ struct Content {
     cleanup: bool,
     source: Source,
     showing_translation: bool,
-    translation: Translation,
+    translation: TranslationUi,
     copied_until: f64,
     themed: bool,
     placement: Option<(WorkArea, Vec<u16>, Pos2)>,
@@ -118,7 +120,7 @@ impl CaptureResult {
                 cleanup: false,
                 source,
                 showing_translation: mode == CaptureMode::Translate,
-                translation: Translation::default(),
+                translation: TranslationUi::default(),
                 copied_until: 0.0,
                 themed: false,
                 placement: Some((work_area, native_title, area.center() - size / 2.0)),
@@ -182,10 +184,9 @@ impl Content {
         if self.showing_translation
             && let Source::Recognized(text) = &self.source
         {
-            if !self.translation.is_open() {
-                self.translation.open(text.current.clone());
-            }
-            self.translation.update(Some(&text.current), registry, ctx);
+            let id = registry.command_id("translation", "translate");
+            let call = |method: &str, params, ctx| registry.call(&id, method, params, ctx);
+            self.translation.update(&text.current, &PluginBackend::new(&call), registry.worker_revision(&id), ctx);
         }
         if matches!(self.source, Source::Reading(_))
             || self.showing_translation && self.translation.is_pending()
@@ -254,7 +255,7 @@ impl Content {
                 self.draw_tabs(ui, tabs.shrink2(vec2(INSET, 0.0)));
                 let options = options.shrink2(vec2(INSET, 0.0));
                 if self.showing_translation {
-                    if self.translation.is_open() {
+                    if matches!(self.source, Source::Recognized(_)) {
                         let changed = ui.scope_builder(
                             UiBuilder::new().max_rect(options).layout(Layout::left_to_right(Align::Center)),
                             |ui| self.translation.draw_options(ui),
@@ -419,7 +420,7 @@ impl Content {
             },
         );
         if changed_language {
-            self.translation.close();
+            self.translation.reset();
             self.source = recognize(ui.ctx(), self.image.clone(), Some(self.language.clone()));
             self.copied_until = 0.0;
             ui.ctx().request_repaint();
@@ -567,13 +568,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an OCR fixture, Tesseract, Python and an echo plugin in AURIX_CAPTURE_TEST_PLUGINS"]
+    #[ignore = "requires an OCR fixture, Tesseract and Python"]
     fn screenshot_translation_sends_the_current_edited_text_to_the_plugin() {
+        use crate::plugins::python::TaskFiles;
         use std::{env, path::PathBuf, thread, time::Instant};
 
         let images = PathBuf::from(env::var_os("AURIX_OCR_TEST_IMAGES").unwrap());
-        let plugins = PathBuf::from(env::var_os("AURIX_CAPTURE_TEST_PLUGINS").unwrap());
-        let (registry, errors) = Registry::load(&plugins);
+        let fixture = TaskFiles::with_translation_echo();
+        let (registry, errors) = Registry::load(fixture.path());
         assert!(errors.is_empty(), "{errors:?}");
         let image = image::open(images.join("eng.png")).unwrap().into_rgba8();
         let ctx = Context::default();

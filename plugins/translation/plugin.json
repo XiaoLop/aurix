@@ -1,17 +1,29 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "translation",
-  "runtime": "python",
-  "entry": "main.py",
   "commands": [
     {
       "id": "translate",
       "title": "翻译",
       "description": "自动识别原文语种，中文译成英文，其他语言译成中文",
       "match": {
-        "attachments": { "max": 0 },
-        "query": { "mode": "language", "language": "any" }
+        "attachments": {
+          "max": 0
+        },
+        "query": {
+          "mode": "language",
+          "language": "any"
+        }
       }
     }
-  ]
+  ],
+  "frontend": {
+    "kind": "native_rust",
+    "uiId": "aurix.translation",
+    "mode": "embedded_or_detached"
+  },
+  "backend": {
+    "runtime": "python",
+    "entry": "main.py"
+  }
 }

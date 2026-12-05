@@ -4,6 +4,67 @@ use super::*;
 use crate::plugins::python::TaskFiles;
 
 #[test]
+fn native_frontends_validate_registration_and_can_call_a_registered_rust_backend() {
+    use aurix_plugin_sdk::{RpcEvent, egui::Context};
+    use serde_json::json;
+
+    let root = TaskFiles::for_test();
+    let commands = json!([{"id":"echo", "title":"Echo", "match":{"query":{"mode":"any"}}}]);
+    fixture(
+        root.path(),
+        "legacy",
+        manifest("legacy", "main.py", commands.clone()),
+    );
+    fixture(
+        root.path(),
+        "native",
+        json!({
+            "schemaVersion":2, "id":"native", "commands":commands,
+            "frontend":{"kind":"native_rust", "uiId":"test.native"},
+            "backend":{"runtime":"rust"}
+        }),
+    );
+    fixture(
+        root.path(),
+        "unknown",
+        json!({
+            "schemaVersion":2, "id":"unknown", "commands":commands,
+            "frontend":{"kind":"native_rust", "uiId":"test.missing"}
+        }),
+    );
+    fixture(
+        root.path(),
+        "absent",
+        json!({
+            "schemaVersion":2, "id":"absent", "commands":commands,
+            "frontend":{"kind":"native_rust"}
+        }),
+    );
+    let mut ui = UiRegistry::default();
+    ui.register("test.native", aurix_plugin_translation::create);
+    ui.register_backend("native", |method, params, _| Ok(json!([method, params])));
+    let (registry, diagnostics) = Registry::load_with_ui(root.path(), ui);
+    assert_eq!(diagnostics.len(), 2);
+    assert!(diagnostics.iter().any(|line| line.contains("test.missing")));
+    assert!(diagnostics.iter().any(|line| line.contains("uiId")));
+    assert!(registry.allows_panel(&registry.command_id("legacy", "echo")));
+    let id = registry.command_id("native", "echo");
+    assert!(matches!(
+        registry.frontend(&id),
+        Some((_, FrontendMode::EmbeddedOrDetached))
+    ));
+    let task = registry
+        .call(&id, "echo", json!({"value": 2}), Context::default())
+        .unwrap();
+    assert_eq!(
+        task.events
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap(),
+        RpcEvent::Success(json!(["echo", {"value": 2}]))
+    );
+}
+
+#[test]
 fn reload_applies_valid_manifest_changes_and_keeps_unrelated_commands() {
     let root = TaskFiles::for_test();
     let commands = |title| {

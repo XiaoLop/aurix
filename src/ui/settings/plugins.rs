@@ -83,8 +83,9 @@ impl PluginSettings {
 
     pub fn save_credentials(&mut self, registry: &mut Registry) {
         self.notice = Some(
-            match registry.save_translation_key(&self.config, &self.api_key) {
+            match self.config.save_api_key(&self.api_key) {
                 Ok(()) => {
+                    registry.refresh_workers(Some(&["translation"]));
                     self.saved_key = self.api_key.trim().into();
                     self.api_key.clone_from(&self.saved_key);
                     Ok("已保存翻译密钥，下次翻译将使用新设置。".into())

@@ -1,3 +1,4 @@
+use aurix_plugin_sdk::theme::{ISLAND_BG, ISLAND_SURFACE, RIM_SOFT, TEXT, MUTED, MINT, AMBER, CORAL};
 use eframe::egui::{self, Color32, Context, FontData, FontFamily, Key, Modifiers, Stroke};
 
 mod capture;
@@ -19,21 +20,13 @@ pub use settings::{
 };
 pub use shelf::Shelf;
 
-const ISLAND_BG: Color32 = Color32::from_rgb(12, 13, 17);
-const ISLAND_SURFACE: Color32 = Color32::from_rgb(20, 22, 29);
 const ISLAND_HOVER: Color32 = Color32::from_rgb(29, 32, 42);
 const ISLAND_ACTIVE: Color32 = Color32::from_rgb(31, 41, 56);
 const ISLAND_FIELD: Color32 = Color32::from_rgb(16, 18, 24);
 const RIM: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 46);
-const RIM_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 18);
-const TEXT: Color32 = Color32::from_rgb(245, 247, 252);
-const MUTED: Color32 = Color32::from_rgb(150, 158, 176);
 const DIM: Color32 = Color32::from_rgb(98, 106, 124);
-const MINT: Color32 = Color32::from_rgb(110, 231, 183);
 const CYAN: Color32 = Color32::from_rgb(96, 195, 255);
 const VIOLET: Color32 = Color32::from_rgb(176, 148, 255);
-const AMBER: Color32 = Color32::from_rgb(251, 191, 108);
-const CORAL: Color32 = Color32::from_rgb(251, 113, 133);
 
 pub fn configure(ctx: &Context) {
     ctx.set_theme(egui::Theme::Dark);

@@ -7,7 +7,7 @@ use std::{
 use eframe::egui::{Color32, Context};
 
 use super::commands::Commands;
-use crate::plugins::{CommandId, Registry, Task, TaskEvent, Trigger};
+use crate::plugins::{CommandId, PreviewKind, Registry, Task, TaskEvent, Trigger};
 
 const INPUT_DELAY: Duration = Duration::from_millis(120);
 
@@ -33,8 +33,8 @@ pub(super) fn excerpt(text: &str, max_chars: usize) -> Cow<'_, str> {
     }
 }
 
-pub(super) fn preview_color(id: &CommandId, text: &str) -> Option<Color32> {
-    if !id.is_color_preview() {
+pub(super) fn preview_color(preview: Option<PreviewKind>, text: &str) -> Option<Color32> {
+    if preview != Some(PreviewKind::Color) {
         return None;
     }
     let hex = text.split_whitespace().next()?.strip_prefix('#')?;

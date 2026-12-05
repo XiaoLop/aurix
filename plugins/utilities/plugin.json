@@ -51,6 +51,7 @@
       "title": "颜色转换",
       "description": "/color <#HEX|rgb|hsl>",
       "trigger": "responsive",
+      "preview": "color",
       "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["/color"] } }
     }
   ]

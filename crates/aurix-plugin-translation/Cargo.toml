@@ -1,0 +1,7 @@
+[package]
+name = "aurix-plugin-translation"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+aurix-plugin-sdk = { path = "../aurix-plugin-sdk" }

@@ -94,6 +94,8 @@ name = "aurix"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "aurix-plugin-sdk",
+ "aurix-plugin-translation",
  "eframe",
  "image",
  "pinyin",
@@ -107,6 +109,23 @@ dependencies = [
  "windows-sys 0.61.2",
  "winit",
  "winresource",
+]
+
+[[package]]
+name = "aurix-plugin-sdk"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "image",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aurix-plugin-translation"
+version = "0.1.0"
+dependencies = [
+ "aurix-plugin-sdk",
 ]
 
 [[package]]

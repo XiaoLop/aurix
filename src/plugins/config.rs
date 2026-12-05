@@ -7,30 +7,6 @@ use std::{
 
 pub(super) const API_KEY: &str = "AURIX_VOLCENGINE_API_KEY";
 const LEGACY_API_KEY: &str = "XL_TOOLS_VOLCENGINE_API_KEY";
-const AZURE_API_KEY: &str = "AURIX_AZURE_TRANSLATOR_KEY";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TranslationService {
-    Volcengine,
-    Azure,
-}
-
-impl TranslationService {
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Volcengine => "volcengine",
-            Self::Azure => "azure",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Volcengine => "火山引擎",
-            Self::Azure => "Azure Translator",
-        }
-    }
-}
-
 pub struct PluginConfig {
     pub(super) user_file: Option<PathBuf>,
     pub(super) bundled_file: PathBuf,
@@ -96,52 +72,6 @@ impl PluginConfig {
             fs::create_dir_all(directory)?;
         }
         atomic_write(path, updated.as_bytes())
-    }
-
-    pub fn configured_translation_services(&self) -> Vec<TranslationService> {
-        self.configured_translation_services_with_env(|key| std::env::var(key).ok())
-    }
-
-    fn configured_translation_services_with_env(
-        &self,
-        mut env_var: impl FnMut(&str) -> Option<String>,
-    ) -> Vec<TranslationService> {
-        let user = read_optional(self.write_path()).unwrap_or_default();
-        let bundled = if self.write_path() == self.bundled_file {
-            String::new()
-        } else {
-            read_optional(&self.bundled_file).unwrap_or_default()
-        };
-        let has_key = |value: Option<&str>| value.is_some_and(|text| !text.trim().is_empty());
-
-        let volcengine = if let Some(value) = value(&user, API_KEY) {
-            !value.trim().is_empty()
-        } else if let Some(value) = env_var(API_KEY) {
-            !value.trim().is_empty()
-        } else if let Some(value) = value(&bundled, API_KEY) {
-            !value.trim().is_empty()
-        } else if let Some(value) = env_var(LEGACY_API_KEY) {
-            !value.trim().is_empty()
-        } else {
-            has_key(value(&user, LEGACY_API_KEY).or_else(|| value(&bundled, LEGACY_API_KEY)))
-        };
-
-        let azure = if let Some(value) = env_var(AZURE_API_KEY) {
-            !value.trim().is_empty()
-        } else if let Some(value) = value(&user, AZURE_API_KEY) {
-            !value.trim().is_empty()
-        } else {
-            has_key(value(&bundled, AZURE_API_KEY))
-        };
-
-        let mut services = Vec::new();
-        if volcengine {
-            services.push(TranslationService::Volcengine);
-        }
-        if azure {
-            services.push(TranslationService::Azure);
-        }
-        services
     }
 }
 
@@ -306,47 +236,6 @@ mod tests {
             "[translation] synthetic authentication failure"
         );
         fs::remove_file(log).unwrap();
-        fs::remove_file(config.write_path()).unwrap();
-        fs::remove_dir(data).unwrap();
-        fs::remove_dir(root).unwrap();
-    }
-
-    #[test]
-    fn configured_translation_services_reflect_available_keys_and_precedence() {
-        let root = std::env::temp_dir().join(format!(
-            "aurix-translation-services-{}",
-            std::process::id()
-        ));
-        let data = root.join("data");
-        let config = PluginConfig::new(Some(&data), &root);
-        fs::create_dir_all(&data).unwrap();
-
-        assert!(config
-            .configured_translation_services_with_env(|_| None)
-            .is_empty());
-
-        fs::write(&config.bundled_file, format!("{AZURE_API_KEY}=bundled-az\n")).unwrap();
-        assert_eq!(
-            config.configured_translation_services_with_env(|_| None),
-            vec![TranslationService::Azure]
-        );
-
-        config.save_api_key("volc-key").unwrap();
-        assert_eq!(
-            config.configured_translation_services_with_env(|_| None),
-            vec![TranslationService::Volcengine, TranslationService::Azure]
-        );
-
-        // User .env clearing Volcengine overrides inherited env var, matching Python worker launch.
-        config.save_api_key("").unwrap();
-        assert_eq!(
-            config.configured_translation_services_with_env(|key| {
-                (key == API_KEY).then(|| "inherited-volc".into())
-            }),
-            vec![TranslationService::Azure]
-        );
-
-        fs::remove_file(&config.bundled_file).unwrap();
         fs::remove_file(config.write_path()).unwrap();
         fs::remove_dir(data).unwrap();
         fs::remove_dir(root).unwrap();
