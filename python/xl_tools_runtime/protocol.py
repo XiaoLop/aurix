@@ -7,10 +7,15 @@ VERSION = 1
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
 PANEL_ID = re.compile(r"[A-Za-z0-9_-]+")
+RPC_METHOD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 class PluginError(Exception):
     """An error message suitable for the command palette."""
+
+
+def reject_non_json_constant(value):
+    raise ValueError(f"无效的 JSON 常量：{value}")
 
 
 def read_request(stdin):
@@ -19,7 +24,7 @@ def read_request(stdin):
         return None
     if len(line) > MAX_REQUEST_BYTES or not line.endswith(b"\n"):
         raise ValueError("请求超过大小限制或缺少换行")
-    request = json.loads(line.decode("utf-8"))
+    request = json.loads(line.decode("utf-8"), parse_constant=reject_non_json_constant)
     if not isinstance(request, dict) or type(request.get("version")) is not int:
         raise ValueError("请求格式无效")
     if request["version"] != VERSION:
@@ -42,6 +47,12 @@ def read_request(stdin):
             PANEL_ID.fullmatch(key) and isinstance(value, str) for key, value in fields.items()
         ):
             raise ValueError("无效的面板字段")
+    elif kind == "rpc":
+        method = request.get("method")
+        if not isinstance(method, str) or not RPC_METHOD.fullmatch(method):
+            raise ValueError("无效的 RPC 方法名")
+        if "params" not in request:
+            raise ValueError("RPC 请求缺少 params")
     elif kind != "invoke":
         raise ValueError("不支持的请求类型")
     attachments = request.get("attachments")
@@ -80,6 +91,12 @@ class Reporter:
 
     def result(self, text):
         self._send_text("result", "text", text)
+
+    def stream(self, chunk):
+        self._send("stream", "chunk", chunk)
+
+    def rpc_result(self, data):
+        self._send("rpcResult", "data", data)
 
     def error(self, message):
         self._send_text("error", "message", message)

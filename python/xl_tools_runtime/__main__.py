@@ -49,6 +49,12 @@ def load_environment_files(paths):
 
 
 def dispatch(plugin, request, reporter):
+    if request.get("type") == "rpc":
+        methods = plugin.get("METHODS", {})
+        handler = methods.get(request["method"]) if isinstance(methods, dict) else None
+        if not callable(handler):
+            raise PluginError(f"插件未导出 RPC 方法：{request['method']}")
+        return handler(request["params"], reporter)
     command = (request["commandId"], request["attachments"], request["query"])
     if request.get("type") == "action":
         handler = plugin.get("on_action")
@@ -92,8 +98,11 @@ def main():
                 if plugin is None:
                     load_environment_files(args.env_file)
                     plugin = runpy.run_path(str(args.entry))
-                text = dispatch(plugin, request, reporter)
-            reporter.result(text)
+                result = dispatch(plugin, request, reporter)
+            if request.get("type") == "rpc":
+                reporter.rpc_result(result)
+            else:
+                reporter.result(result)
         except PluginError as error:
             reporter.error(str(error))
         except Exception:

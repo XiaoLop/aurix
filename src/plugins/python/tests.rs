@@ -1,5 +1,81 @@
 use super::*;
 
+#[test]
+#[ignore = "requires the Python runtime described in README"]
+fn rpc_streams_structured_values_and_recovers_after_cancellation() {
+    let fixture = TaskFiles::for_test();
+    let root = fixture.path();
+    let directory = root.join("rpc-fixture");
+    fs::create_dir(&directory).unwrap();
+    fs::write(
+        directory.join("plugin.json"),
+        r#"{"schemaVersion":1,"id":"rpc-fixture","runtime":"python","entry":"main.py",
+            "commands":[{"id":"echo","title":"Echo","match":{"query":{"mode":"any"}}}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        directory.join("main.py"),
+        r#"
+import time
+from xl_tools_runtime.protocol import PluginError
+
+def echo(value, reporter):
+    reporter.progress("working")
+    reporter.stream(value["message"])
+    reporter.stream({"index": 2})
+    return {"echo": value}
+
+def fail(value, reporter):
+    raise PluginError("expected failure")
+
+def wait(value, reporter):
+    reporter.progress("started")
+    time.sleep(30)
+
+METHODS = {"echo": echo, "fail": fail, "wait": wait}
+"#,
+    )
+    .unwrap();
+    let (registry, diagnostics) = super::super::Registry::load(root);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let id = registry.command_id("rpc-fixture", "echo");
+    let call = |method, value| {
+        registry
+            .call(&id, method, value, Context::default())
+            .unwrap()
+    };
+    let receive = |task: &RpcTask| task.events.recv_timeout(Duration::from_secs(6)).unwrap();
+
+    let params = serde_json::json!({"message": "中文", "array": [1, null]});
+    let echo = call("echo", params.clone());
+    assert_eq!(receive(&echo), RpcEvent::Progress("working".into()));
+    assert_eq!(receive(&echo), RpcEvent::Stream(serde_json::json!("中文")));
+    assert_eq!(
+        receive(&echo),
+        RpcEvent::Stream(serde_json::json!({"index": 2}))
+    );
+    assert_eq!(
+        receive(&echo),
+        RpcEvent::Success(serde_json::json!({"echo": params}))
+    );
+    assert_eq!(
+        receive(&call("fail", Value::Null)),
+        RpcEvent::Error("expected failure".into())
+    );
+
+    let running = call("wait", Value::Null);
+    assert_eq!(receive(&running), RpcEvent::Progress("started".into()));
+    let queued = call("wait", Value::Null);
+    queued.cancel();
+    running.cancel();
+    assert_eq!(receive(&running), RpcEvent::Cancelled);
+    assert_eq!(receive(&queued), RpcEvent::Cancelled);
+    assert_eq!(
+        receive(&call("fail", Value::Null)),
+        RpcEvent::Error("expected failure".into())
+    );
+}
+
 fn execution(entry: PathBuf, command_id: &str, attachments: Vec<Attachment>) -> Execution {
     let runtime_root = crate::plugins::resource_root().unwrap();
     Execution {
@@ -15,9 +91,23 @@ fn execution(entry: PathBuf, command_id: &str, attachments: Vec<Attachment>) -> 
             command_id: command_id.into(),
             query: "  中文要求  ".into(),
             attachments,
-            action: None,
+            kind: RequestKind::Invoke,
         },
     }
+}
+
+fn execute(
+    execution: Execution,
+    number: u64,
+    process: &mut Option<WorkerProcess>,
+    cancelled: &impl Fn() -> bool,
+    deadline: Instant,
+    notify: &impl Fn(TaskEvent),
+) -> Result<TaskEvent, String> {
+    super::execute(execution, number, process, cancelled, deadline, &|event| {
+        notify(event.legacy());
+    })
+    .map(WorkerEvent::legacy)
 }
 
 fn run(
@@ -74,6 +164,7 @@ def run(command_id, attachments, query, progress):
                 Context::default(),
                 Duration::from_secs(10),
                 Duration::from_secs(30),
+                WorkerEvent::legacy,
             )
             .unwrap();
         task.events.recv_timeout(Duration::from_secs(12)).unwrap()
@@ -87,19 +178,16 @@ def run(command_id, attachments, query, progress):
         pid.parse::<u32>().unwrap()
     };
 
-    registry
-        .save_translation_key(&config, "synthetic-initial")
-        .unwrap();
+    config.save_api_key("synthetic-initial").unwrap();
+    registry.refresh_workers(Some(&["translation"]));
     let first = result(&registry, "synthetic-initial");
     assert_eq!(result(&registry, "synthetic-initial"), first);
-    registry
-        .save_translation_key(&config, "synthetic-updated")
-        .unwrap();
+    config.save_api_key("synthetic-updated").unwrap();
+    registry.refresh_workers(Some(&["translation"]));
     assert_ne!(result(&registry, "synthetic-updated"), first);
 
-    registry
-        .save_translation_key(&config, "synthetic-rejected")
-        .unwrap();
+    config.save_api_key("synthetic-rejected").unwrap();
+    registry.refresh_workers(Some(&["translation"]));
     assert!(
         matches!(invoke(&registry), TaskEvent::Error(message) if message.contains("合成鉴权失败"))
     );
@@ -107,7 +195,8 @@ def run(command_id, attachments, query, progress):
     assert!(log.contains("[translation] 合成鉴权失败"));
     assert!(!log.contains("synthetic-rejected"));
 
-    registry.save_translation_key(&config, "").unwrap();
+    config.save_api_key("").unwrap();
+    registry.refresh_workers(Some(&["translation"]));
     result(&registry, "");
 }
 
@@ -327,6 +416,7 @@ def run(command_id, attachments, query, progress):
                 Context::default(),
                 Duration::from_secs(10),
                 Duration::from_secs(1),
+                WorkerEvent::legacy,
             )
             .unwrap();
         let TaskEvent::Result(text) = task.events.recv_timeout(Duration::from_secs(10)).unwrap()
@@ -395,6 +485,7 @@ def run(command_id, attachments, query, progress):
                 Context::default(),
                 TIMEOUT,
                 IDLE_TIMEOUT,
+                WorkerEvent::legacy,
             )
             .unwrap()
     };

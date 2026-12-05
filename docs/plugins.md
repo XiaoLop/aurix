@@ -65,11 +65,11 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 
 | 场景 | 宿主接口与结果 |
 | --- | --- |
-| 用户点击重新扫描清单 | 在宿主更新线程调用 `Registry::reload(&mut self) -> ReloadReport`。`applied` 表示新扫描是否已应用，`changed` 返回新增、修改及移除的插件 ID，`diagnostics` 包含本次扫描的错误并追加到数据目录的 `plugins.log`。清单无效的插件从可用命令中移除。整个目录无法读取时继续使用上次成功扫描的清单。 |
-| 设置中心保存翻译密钥 | `Registry::save_translation_key` 先提交 `.env` 更新，再调用 `Registry::refresh_workers(Some(&["translation"]))`。新 Worker 读取已提交的值，宿主的进程环境保持原值。 |
+| 用户点击重新加载插件 | 调用 `Registry::reload(&mut self) -> ReloadReport`。`applied` 表示新扫描是否已应用，`changed` 返回新增、修改及移除的插件 ID，`diagnostics` 包含本次扫描的错误并追加到数据目录的 `plugins.log`。清单无效的插件从可用命令中移除。整个目录无法读取时继续使用上次成功扫描的清单。 |
+| 设置中心保存翻译密钥 | 先提交 `.env` 更新，再调用 `Registry::refresh_workers(Some(&["translation"]))`。新 Worker 读取已提交的值，宿主的进程环境保持原值。 |
 | 保存全局插件配置 | 写入成功后调用 `Registry::refresh_workers(None)` 并请求宿主重绘。空 ID 列表不会触发刷新。 |
 
-`Launcher` 持有 `Arc<RwLock<Registry>>`，从设置中心提交更新时可获取 `write()` 守卫并调用上述方法。重载仅刷新发生清单变更的插件 Worker。刷新会取消这些 Worker 尚未完成的请求，后续请求创建新进程并重读环境文件，无关 Worker 继续运行。仅变更密钥或 Python 源码时可直接刷新对应 Worker。设置保存使用支持同目录替换的文件写入方式时，先完成文件替换，再发出刷新。
+`Launcher` 持有 `Arc<RwLock<Registry>>`，从设置中心提交更新时可获取 `write()` 守卫并调用上述方法。重载刷新清单或 Python 入口发生变化的 Worker。刷新会取消这些 Worker 尚未完成的请求，后续请求创建新进程并重读环境文件。重载检测到共享环境文件变更时会刷新 Python Worker。只编辑入口引入的模块时，可定向刷新对应 Worker。设置保存使用同目录替换时，先完成文件替换，再发出刷新。
 
 开发版从构建时的仓库路径读取 `plugins/`，默认使用仓库中的 `.venv\Scripts\python.exe`。安装版从程序目录读取 `plugins\`，默认使用随附的 `python\python.exe`。两种版本都可用 `AURIX_PYTHON` 指定其他解释器的绝对路径。指定的解释器需包含运行包和所需依赖。本地插件代码以当前用户权限执行。
 
@@ -113,6 +113,20 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 声明 `window` 时，命令需要一个前台窗口上下文。宿主将它计入 `min` 和 `max`，并附在文件和图片附件之后。只声明 `appIds` 可筛选前台应用，例如 `{"appIds":["notepad.exe"],"max":0}`。需要在 Python 中读取窗口标题的命令可声明 `{"kinds":["window"],"appIds":["notepad.exe"],"min":1,"max":1}`。
 
 命令的 `trigger` 默认为 `invoke`，选中后才执行。设置为 `responsive` 后，命令匹配时会在输入短暂停顿后执行。返回文本会显示在命令列表中，空字符串隐藏此项，`PluginError` 显示为错误提示。响应式命令只应读取输入并计算结果，因为编辑查询时可能反复执行。当前宿主丢弃过期的预览，选中结果只会复制文本。
+
+颜色类命令可以声明 `"preview": "color"`。当预览文本以 `#RRGGBB` 开头时，命令列表显示对应色块。
+
+### 清单版本 2
+
+版本 1 继续使用顶层 `runtime` 和 `entry`，宿主按 Python 后端和声明式前端处理。版本 2 将这两项拆成 `frontend` 和 `backend`，省略时各自采用 `none`。
+
+| 字段 | 取值和行为 |
+| --- | --- |
+| `frontend.kind` | `declarative` 接收 Python `view`。 `native_rust` 需要已静态注册的 `uiId`。 `none` 用于直接返回文本的 Python 命令。 |
+| `frontend.mode` | 原生 UI 可使用 `embedded`、`detached` 或默认的 `embedded_or_detached`。 |
+| `backend.runtime` | `python` 需要插件目录内的 `entry`。原生 UI 可使用已注册的 `rust` 后端，或用 `none` 仅在本地绘制。 |
+
+完整清单见 [翻译插件](../plugins/translation/plugin.json)和[实时筛选示例](../examples/live-form/plugin.json)。
 
 ## Python 入口
 

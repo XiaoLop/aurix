@@ -1,7 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    ffi::c_void,
-    io, ptr, slice,
+    io, ptr,
     sync::OnceLock,
 };
 
@@ -9,20 +8,17 @@ use eframe::egui::Context;
 use windows_sys::{
     Wdk::System::SystemServices::RtlGetVersion,
     Win32::{
-        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
+        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::DwmFlush,
             Gdi::{
-                AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO,
-                BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection,
-                CreateFontW, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT,
-                DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, GdiFlush,
-                GetMonitorInfoW, HBITMAP, HDC, HFONT, HGDIOBJ, MONITOR_DEFAULTTONEAREST,
-                MONITORINFO, MonitorFromRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+                DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
+                GdiFlush, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+                SRCCOPY,
             },
         },
         System::SystemInformation::OSVERSIONINFOW,
-            UI::{
+        UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{
                 GetCapture, MOD_CONTROL, MOD_NOREPEAT, ReleaseCapture, RegisterHotKey, SetCapture,
@@ -35,8 +31,7 @@ use windows_sys::{
                 IDC_ARROW, KillTimer, LoadCursorW, RegisterClassW, SM_CXVIRTUALSCREEN,
                 SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE,
                 SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetTimer,
-                SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA,
-                ULW_EX_NORESIZE, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect,
+                SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
                 WDA_EXCLUDEFROMCAPTURE, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE, WM_HOTKEY,
                 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
                 WM_NCDESTROY, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -47,7 +42,11 @@ use windows_sys::{
     core::w,
 };
 
-use super::{Bitmap, CaptureMode, Selection, copy_screen, wake_launcher};
+use super::{
+    Bitmap, CaptureMode, Selection, copy_region, copy_screen,
+    surface::{self, TopDownSurface, UiFonts, clamp_i32, point_in_rect, rects_intersect},
+    wake_launcher,
+};
 
 mod stitch;
 use stitch::{PreviewMetrics, Progress, Stitcher};
@@ -204,7 +203,13 @@ pub(super) struct ScrollCapture {
 }
 
 impl ScrollCapture {
-    pub(super) fn start(launcher: HWND, ctx: Context, area: RECT) -> io::Result<Self> {
+    pub(super) fn start(
+        launcher: HWND,
+        ctx: Context,
+        area: RECT,
+        desktop: &Bitmap,
+        selection: RECT,
+    ) -> io::Result<Self> {
         let (width, height) = (
             (area.right - area.left) as u32,
             (area.bottom - area.top) as u32,
@@ -218,9 +223,8 @@ impl ScrollCapture {
 
         let placement = PanelPlacement::choose(area)?;
         let bitmap = Bitmap::new(width, height)?;
-        // The selection overlay has just closed. Capture the initial viewport below it.
-        unsafe { DwmFlush() };
-        copy_screen(&bitmap, area)?;
+        // Use the same viewport the user saw while selecting, before any overlays were visible.
+        copy_region(&bitmap, desktop.dc(), selection, SRCCOPY)?;
         let stitcher = Stitcher::new(width as usize, height as usize, bitmap.pixels());
 
         let (frame_rect, frame_inner) = compute_frame_geometry(area, placement.scale(FRAME_PAD));
@@ -230,7 +234,7 @@ impl ScrollCapture {
         let panel_surface =
             TopDownSurface::new(placement.width as u32, placement.height as u32)?;
 
-        let fonts = PanelFonts::new(&placement);
+        let fonts = UiFonts::new(placement.dpi);
 
         let state = Box::new(Session {
             area,
@@ -308,16 +312,16 @@ impl ScrollCapture {
         let excluded = exclude_from_capture(panel_window) && exclude_from_capture(frame_window);
         state.exclude_from_capture.set(excluded);
 
-        state.paint_frame(frame_window);
-        state.paint_panel(panel_window);
+        let capture = Self {
+            panel_window,
+            frame_window,
+            state,
+        };
+        capture.state.paint_frame(frame_window)?;
+        capture.state.paint_panel(panel_window)?;
 
         if unsafe { SetTimer(panel_window, TIMER_SAMPLE, SAMPLE_INTERVAL_MS, None) } == 0 {
-            let error = io::Error::last_os_error();
-            unsafe {
-                DestroyWindow(panel_window);
-                DestroyWindow(frame_window);
-            }
-            return Err(error);
+            return Err(io::Error::last_os_error());
         }
 
         unsafe {
@@ -333,11 +337,7 @@ impl ScrollCapture {
             ShowWindow(panel_window, SW_SHOWNOACTIVATE);
         }
 
-        Ok(Self {
-            panel_window,
-            frame_window,
-            state,
-        })
+        Ok(capture)
     }
 
     pub(super) fn result(&mut self) -> Option<io::Result<Option<Selection>>> {
@@ -367,52 +367,6 @@ impl Drop for ScrollCapture {
     }
 }
 
-struct PanelFonts {
-    title: HFONT,
-    body: HFONT,
-    small: HFONT,
-}
-
-impl PanelFonts {
-    fn new(placement: &PanelPlacement) -> Self {
-        let make = |size: i32, weight: i32| unsafe {
-            CreateFontW(
-                -placement.scale(size),
-                0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                ANTIALIASED_QUALITY as u32,
-                0,
-                w!("Microsoft YaHei"),
-            )
-        };
-        Self {
-            title: make(13, 600),
-            body: make(12, 400),
-            small: make(11, 400),
-        }
-    }
-}
-
-impl Drop for PanelFonts {
-    fn drop(&mut self) {
-        unsafe {
-            for font in [self.title, self.body, self.small] {
-                if !font.is_null() {
-                    DeleteObject(font);
-                }
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct DragState {
     cursor_start: POINT,
@@ -435,7 +389,7 @@ struct Session {
     frame_inner: RECT,
     frame_surface: RefCell<TopDownSurface>,
     panel_surface: RefCell<TopDownSurface>,
-    fonts: PanelFonts,
+    fonts: UiFonts,
     buttons: RefCell<Vec<ButtonHit>>,
     hovered_button: Cell<Option<ButtonId>>,
     pressed_button: Cell<Option<ButtonId>>,
@@ -447,6 +401,14 @@ struct Session {
 }
 
 impl Session {
+    fn frame_accent(progress: Progress) -> [u8; 3] {
+        match progress {
+            Progress::Ready(_) => surface::MINT,
+            Progress::ScrolledBack(_) | Progress::Limit => surface::CYAN,
+            Progress::NoOverlap => surface::AMBER,
+        }
+    }
+
     fn should_hide_during_capture(&self) -> bool {
         !self.exclude_from_capture.get() && self.panel_overlaps_area()
     }
@@ -523,12 +485,12 @@ impl Session {
             // Follow newly stitched content at the bottom automatically.
             self.preview_scroll_from_bottom.set(0);
         }
-        let progress_changed = self.progress.replace(progress) != progress;
-        if repaint_ui && (progress_changed || height_grew) {
-            if progress_changed {
-                self.paint_frame(self.frame_window.get());
+        let previous_progress = self.progress.replace(progress);
+        if repaint_ui && (previous_progress != progress || height_grew) {
+            if Self::frame_accent(previous_progress) != Self::frame_accent(progress) {
+                self.paint_frame(self.frame_window.get())?;
             }
-            self.paint_panel(window);
+            self.paint_panel(window)?;
         }
         Ok(())
     }
@@ -541,10 +503,12 @@ impl Session {
             guard.as_mut().and_then(Stitcher::undo)
         };
         if let Some(progress) = undone {
-            self.progress.set(progress);
+            let previous_progress = self.progress.replace(progress);
             self.preview_scroll_from_bottom.set(0);
-            self.paint_frame(self.frame_window.get());
-            self.paint_panel(window);
+            if Self::frame_accent(previous_progress) != Self::frame_accent(progress) {
+                let _ = self.paint_frame(self.frame_window.get());
+            }
+            let _ = self.paint_panel(window);
         }
     }
 
@@ -600,59 +564,55 @@ impl Session {
         })
     }
 
-    fn paint_frame(&self, frame_window: HWND) {
+    fn paint_frame(&self, frame_window: HWND) -> io::Result<()> {
         if frame_window.is_null() {
-            return;
+            return Ok(());
         }
         let Ok(mut surface) = self.frame_surface.try_borrow_mut() else {
-            return;
+            return Ok(());
         };
-        let accent = match self.progress.get() {
-            Progress::Ready(_) => [110_u8, 231, 183],
-            Progress::ScrolledBack(_) | Progress::Limit => [96, 195, 255],
-            Progress::NoOverlap => [251, 191, 108],
-        };
+        let accent = Self::frame_accent(self.progress.get());
         let scale = self.placement.get().scale(1).max(1);
         draw_selection_frame(&mut surface, self.frame_inner, accent, scale);
         let pos = POINT {
             x: self.frame_rect.left,
             y: self.frame_rect.top,
         };
-        let _ = surface.present(frame_window, pos);
+        surface.present(frame_window, pos)
     }
 
-    fn paint_panel(&self, panel_window: HWND) {
+    fn paint_panel(&self, panel_window: HWND) -> io::Result<()> {
         if panel_window.is_null() {
-            return;
+            return Ok(());
         }
         let placement = self.placement.get();
         let Ok(stitcher_ref) = self.stitcher.try_borrow() else {
-            return;
+            return Ok(());
         };
         let Some(stitcher) = stitcher_ref.as_ref() else {
-            return;
+            return Ok(());
         };
         let Ok(mut surface) = self.panel_surface.try_borrow_mut() else {
-            return;
+            return Ok(());
         };
         let w = surface.width as i32;
         let h = surface.height as i32;
         let s = |v: i32| placement.scale(v);
 
-        let bg = [16_u8, 18, 24];
-        let surface_col = [23_u8, 26, 35];
-        let border_col = [56_u8, 62, 78];
-        let mint = [110_u8, 231, 183];
-        let cyan = [96_u8, 195, 255];
-        let amber = [251, 191, 108];
-        let coral = [251, 113, 133];
+        let bg = surface::SURFACE;
+        let surface_col = [28_u8, 32, 42];
+        let border_col = surface::BORDER;
+        let mint = surface::MINT;
+        let cyan = surface::CYAN;
+        let amber = surface::AMBER;
+        let coral = surface::CORAL;
 
         // Clear to dark card background (RGB); alpha mask & premultiplication are applied at end.
         surface.fill_solid(bg);
 
         let (dot_color, status_text, status_color) = match self.progress.get() {
             Progress::Ready(total_h) if total_h == (self.area.bottom - self.area.top) as usize => {
-                (mint, "在框选区内滚动鼠标", [165, 174, 192])
+                (mint, "在框选区内滚动鼠标", surface::MUTED)
             }
             Progress::Ready(_) => (mint, "正在拼接 · 可随时完成", [150, 228, 198]),
             Progress::ScrolledBack(_) => (cyan, "已向上回滚 · 向下继续", cyan),
@@ -687,7 +647,7 @@ impl Session {
                     bottom: preview_top + preview_h,
                 };
                 self.preview_rect.set(preview_rect);
-                surface.fill_rect_outline(preview_rect, [12, 13, 18], border_col);
+                surface.fill_rect_outline(preview_rect, surface::BG, border_col);
 
                 let inset = s(2);
                 let box_w = (inner_w - inset * 2).max(1) as usize;
@@ -706,34 +666,34 @@ impl Session {
                     .set(metrics.scroll_from_bottom_px);
                 let preview_metrics = Some((preview_rect, metrics));
 
-                // Status bar rect (drawn via text later)
+                // Primary action full-width on row 1; secondary actions grouped cleanly on row 2.
                 let status_y = preview_rect.bottom + s(8);
                 let btn_top = status_y + s(24);
                 let btn_h = s(28);
                 let gap = s(6);
-                let half_w = (inner_w - gap) / 2;
+                let third_w = (inner_w - gap * 2) / 3;
 
                 let r_finish = RECT {
                     left: pad,
-                    top: btn_top,
-                    right: pad + half_w,
-                    bottom: btn_top + btn_h,
-                };
-                let r_pin = RECT {
-                    left: pad + half_w + gap,
                     top: btn_top,
                     right: pad + inner_w,
                     bottom: btn_top + btn_h,
                 };
                 let row2_top = btn_top + btn_h + gap;
-                let r_undo = RECT {
+                let r_pin = RECT {
                     left: pad,
                     top: row2_top,
-                    right: pad + half_w,
+                    right: pad + third_w,
+                    bottom: row2_top + btn_h,
+                };
+                let r_undo = RECT {
+                    left: pad + third_w + gap,
+                    top: row2_top,
+                    right: pad + third_w * 2 + gap,
                     bottom: row2_top + btn_h,
                 };
                 let r_cancel = RECT {
-                    left: pad + half_w + gap,
+                    left: pad + (third_w + gap) * 2,
                     top: row2_top,
                     right: pad + inner_w,
                     bottom: row2_top + btn_h,
@@ -809,14 +769,14 @@ impl Session {
                     self.fonts.title,
                     "长截图",
                     header_title_rect,
-                    [245, 247, 252],
+                    surface::TEXT,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE,
                 );
                 surface.draw_text(
                     self.fonts.small,
                     &dim_text,
                     dim_rect,
-                    [150, 158, 176],
+                    surface::MUTED,
                     DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
                 );
                 surface.draw_text(
@@ -831,7 +791,7 @@ impl Session {
                     self.fonts.small,
                     "Enter 完成 · Ctrl+Z 撤回 · Esc 取消",
                     hint_rect,
-                    [108, 116, 134],
+                    surface::DIM,
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
             }
@@ -845,7 +805,7 @@ impl Session {
                     bottom: pad + thumb_size,
                 };
                 self.preview_rect.set(preview_rect);
-                surface.fill_rect_outline(preview_rect, [12, 13, 18], border_col);
+                surface.fill_rect_outline(preview_rect, surface::BG, border_col);
 
                 let inset = s(2);
                 let box_w = (thumb_size - inset * 2).max(1) as usize;
@@ -929,14 +889,14 @@ impl Session {
                     self.fonts.title,
                     "长截图",
                     title_rect,
-                    [245, 247, 252],
+                    surface::TEXT,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE,
                 );
                 surface.draw_text(
                     self.fonts.small,
                     &dim_text,
                     dim_rect,
-                    [150, 158, 176],
+                    surface::MUTED,
                     DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
                 );
                 surface.draw_text(
@@ -961,7 +921,7 @@ impl Session {
             x: placement.x,
             y: placement.y,
         };
-        let _ = surface.present(panel_window, pos);
+        surface.present(panel_window, pos)
     }
 }
 
@@ -990,16 +950,16 @@ fn draw_button_bg(
 
 fn draw_button_labels(
     surface: &TopDownSurface,
-    fonts: &PanelFonts,
+    fonts: &UiFonts,
     hits: &[ButtonHit],
     coral: [u8; 3],
 ) {
     for hit in hits {
         let (label, color) = match (hit.id, hit.enabled) {
             (ButtonId::Finish, _) => ("完成", [14, 22, 20]),
-            (ButtonId::Pin, _) => ("贴图", [235, 240, 248]),
-            (ButtonId::Undo, true) => ("撤回", [235, 240, 248]),
-            (ButtonId::Undo, false) => ("撤回", [92, 99, 116]),
+            (ButtonId::Pin, _) => ("贴图", surface::TEXT),
+            (ButtonId::Undo, true) => ("撤回", surface::TEXT),
+            (ButtonId::Undo, false) => ("撤回", surface::DIM),
             (ButtonId::Cancel, _) => ("取消", coral),
         };
         surface.draw_text(
@@ -1090,12 +1050,13 @@ fn draw_selection_frame(surface: &mut TopDownSurface, inner: RECT, accent: [u8; 
         bottom: (outer.bottom + 1).min(h),
     };
     for y in halo.top..halo.bottom {
-        for x in halo.left..halo.right {
+        let (left_end, right_start) = if cut.left < cut.right && (cut.top..cut.bottom).contains(&y) {
+            (cut.left, cut.right)
+        } else {
+            (halo.right, halo.right)
+        };
+        for x in (halo.left..left_end).chain(right_start..halo.right) {
             let in_outer = x >= outer.left && x < outer.right && y >= outer.top && y < outer.bottom;
-            let in_cut = x >= cut.left && x < cut.right && y >= cut.top && y < cut.bottom;
-            if in_cut {
-                continue;
-            }
             if in_outer {
                 let near_corner = ((x - outer.left < corner_len || outer.right - 1 - x < corner_len)
                     && (y - outer.top < corner_stroke || outer.bottom - 1 - y < corner_stroke))
@@ -1109,295 +1070,6 @@ fn draw_selection_frame(surface: &mut TopDownSurface, inner: RECT, accent: [u8; 
             }
         }
     }
-}
-
-struct TopDownSurface {
-    dc: HDC,
-    bitmap: HBITMAP,
-    previous: HGDIOBJ,
-    pixels: *mut u8,
-    width: usize,
-    height: usize,
-    byte_len: usize,
-}
-
-impl TopDownSurface {
-    fn new(width: u32, height: u32) -> io::Result<Self> {
-        let width = width.max(1);
-        let height = height.max(1);
-        let byte_len = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|px| px.checked_mul(4))
-            .filter(|&len| len <= isize::MAX as usize)
-            .ok_or_else(|| io::Error::other("浮窗尺寸过大"))?;
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width as i32,
-                // Negative height creates a top-down DIB so y=0 is the top edge.
-                biHeight: -(height as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        unsafe {
-            let dc = CreateCompatibleDC(ptr::null_mut());
-            if dc.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let mut pixels: *mut c_void = ptr::null_mut();
-            let bitmap =
-                CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, ptr::null_mut(), 0);
-            if bitmap.is_null() {
-                let error = io::Error::last_os_error();
-                DeleteDC(dc);
-                return Err(error);
-            }
-            ptr::write_bytes(pixels.cast::<u8>(), 0, byte_len);
-            let previous = SelectObject(dc, bitmap);
-            if previous.is_null() {
-                let error = io::Error::last_os_error();
-                DeleteObject(bitmap);
-                DeleteDC(dc);
-                return Err(error);
-            }
-            Ok(Self {
-                dc,
-                bitmap,
-                previous,
-                pixels: pixels.cast(),
-                width: width as usize,
-                height: height as usize,
-                byte_len,
-            })
-        }
-    }
-
-    fn pixels_mut(&mut self) -> &mut [u8] {
-        unsafe { slice::from_raw_parts_mut(self.pixels, self.byte_len) }
-    }
-
-    fn set_pixel_premul(&mut self, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
-        if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
-            return;
-        }
-        let idx = (y as usize * self.width + x as usize) * 4;
-        let a16 = u16::from(a);
-        let pixels = self.pixels_mut();
-        pixels[idx] = ((u16::from(b) * a16 + 127) / 255) as u8;
-        pixels[idx + 1] = ((u16::from(g) * a16 + 127) / 255) as u8;
-        pixels[idx + 2] = ((u16::from(r) * a16 + 127) / 255) as u8;
-        pixels[idx + 3] = a;
-    }
-
-    fn fill_solid(&mut self, rgb: [u8; 3]) {
-        for px in self.pixels_mut().chunks_exact_mut(4) {
-            px[0] = rgb[2];
-            px[1] = rgb[1];
-            px[2] = rgb[0];
-            px[3] = 255;
-        }
-    }
-
-    fn fill_rect_solid(&mut self, rect: RECT, rgb: [u8; 3]) {
-        let x0 = rect.left.max(0) as usize;
-        let y0 = rect.top.max(0) as usize;
-        let x1 = rect.right.clamp(0, self.width as i32) as usize;
-        let y1 = rect.bottom.clamp(0, self.height as i32) as usize;
-        let w = self.width;
-        let pixels = self.pixels_mut();
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let idx = (y * w + x) * 4;
-                pixels[idx] = rgb[2];
-                pixels[idx + 1] = rgb[1];
-                pixels[idx + 2] = rgb[0];
-                pixels[idx + 3] = 255;
-            }
-        }
-    }
-
-    fn fill_rect_outline(&mut self, rect: RECT, fill: [u8; 3], border: [u8; 3]) {
-        self.fill_rect_solid(rect, border);
-        let inner = RECT {
-            left: rect.left + 1,
-            top: rect.top + 1,
-            right: rect.right - 1,
-            bottom: rect.bottom - 1,
-        };
-        self.fill_rect_solid(inner, fill);
-    }
-
-    fn fill_circle(&mut self, cx: i32, cy: i32, radius: i32, rgb: [u8; 3]) {
-        let r2 = (radius * radius) as f32;
-        for y in (cy - radius - 1).max(0)..=(cy + radius + 1).min(self.height as i32 - 1) {
-            for x in (cx - radius - 1).max(0)..=(cx + radius + 1).min(self.width as i32 - 1) {
-                let dx = (x - cx) as f32;
-                let dy = (y - cy) as f32;
-                let dist = (dx * dx + dy * dy).sqrt();
-                let cov = (r2.sqrt() + 0.5 - dist).clamp(0.0, 1.0);
-                if cov > 0.0 {
-                    let idx = (y as usize * self.width + x as usize) * 4;
-                    let pixels = self.pixels_mut();
-                    pixels[idx] = blend_u8(pixels[idx], rgb[2], cov);
-                    pixels[idx + 1] = blend_u8(pixels[idx + 1], rgb[1], cov);
-                    pixels[idx + 2] = blend_u8(pixels[idx + 2], rgb[0], cov);
-                }
-            }
-        }
-    }
-
-    fn fill_rounded_rect(&mut self, rect: RECT, radius: i32, fill: [u8; 3], stroke: [u8; 3]) {
-        let x0 = rect.left.max(0);
-        let y0 = rect.top.max(0);
-        let x1 = rect.right.min(self.width as i32);
-        let y1 = rect.bottom.min(self.height as i32);
-        if x1 <= x0 || y1 <= y0 {
-            return;
-        }
-        let w = (x1 - x0) as f32;
-        let h = (y1 - y0) as f32;
-        let r = (radius as f32).min(w * 0.5).min(h * 0.5);
-        let stride = self.width;
-        let pixels = self.pixels_mut();
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let sd = rounded_box_sdf(x - x0, y - y0, w, h, r);
-                if sd <= 0.6 {
-                    let idx = (y as usize * stride + x as usize) * 4;
-                    let is_border = sd >= -1.1;
-                    let target = if is_border { stroke } else { fill };
-                    let cov = (0.6 - sd).clamp(0.0, 1.0);
-                    pixels[idx] = blend_u8(pixels[idx], target[2], cov);
-                    pixels[idx + 1] = blend_u8(pixels[idx + 1], target[1], cov);
-                    pixels[idx + 2] = blend_u8(pixels[idx + 2], target[0], cov);
-                }
-            }
-        }
-    }
-
-    fn draw_text(&self, font: HFONT, text: &str, mut rect: RECT, rgb: [u8; 3], flags: u32) {
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        if wide.is_empty() {
-            return;
-        }
-        let colorref = u32::from(rgb[0]) | (u32::from(rgb[1]) << 8) | (u32::from(rgb[2]) << 16);
-        unsafe {
-            let old_font = SelectObject(self.dc, font);
-            SetBkMode(self.dc, TRANSPARENT as i32);
-            SetTextColor(self.dc, colorref);
-            DrawTextW(self.dc, wide.as_ptr(), wide.len() as i32, &mut rect, flags);
-            SelectObject(self.dc, old_font);
-        }
-    }
-
-    fn apply_rounded_card_mask(&mut self, radius: i32, card_alpha: u8, rim_rgba: [u8; 4]) {
-        let w = self.width as f32;
-        let h = self.height as f32;
-        let r = (radius as f32).min(w * 0.5).min(h * 0.5);
-        let stride = self.width;
-        let height = self.height;
-        let rim_a = f32::from(rim_rgba[3]) / 255.0;
-        let pixels = self.pixels_mut();
-        for y in 0..height {
-            for x in 0..stride {
-                let sd = rounded_box_sdf(x as i32, y as i32, w, h, r);
-                let idx = (y * stride + x) * 4;
-                if sd >= 0.7 {
-                    pixels[idx] = 0;
-                    pixels[idx + 1] = 0;
-                    pixels[idx + 2] = 0;
-                    pixels[idx + 3] = 0;
-                    continue;
-                }
-                let cov = (0.7 - sd).clamp(0.0, 1.0);
-                if sd >= -1.2 {
-                    pixels[idx] = blend_u8(pixels[idx], rim_rgba[2], rim_a);
-                    pixels[idx + 1] = blend_u8(pixels[idx + 1], rim_rgba[1], rim_a);
-                    pixels[idx + 2] = blend_u8(pixels[idx + 2], rim_rgba[0], rim_a);
-                }
-                let alpha = (f32::from(card_alpha) * cov).round() as u8;
-                let a16 = u16::from(alpha);
-                pixels[idx] = ((u16::from(pixels[idx]) * a16 + 127) / 255) as u8;
-                pixels[idx + 1] = ((u16::from(pixels[idx + 1]) * a16 + 127) / 255) as u8;
-                pixels[idx + 2] = ((u16::from(pixels[idx + 2]) * a16 + 127) / 255) as u8;
-                pixels[idx + 3] = alpha;
-            }
-        }
-    }
-
-    fn present(&self, window: HWND, position: POINT) -> io::Result<()> {
-        let size = SIZE {
-            cx: self.width as i32,
-            cy: self.height as i32,
-        };
-        let src = POINT::default();
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-            ..Default::default()
-        };
-        let update = UPDATELAYEREDWINDOWINFO {
-            cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
-            pptDst: &position,
-            psize: &size,
-            hdcSrc: self.dc,
-            pptSrc: &src,
-            pblend: &blend,
-            dwFlags: ULW_ALPHA | ULW_EX_NORESIZE,
-            ..Default::default()
-        };
-        if unsafe { UpdateLayeredWindowIndirect(window, &update) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-}
-
-impl Drop for TopDownSurface {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.previous);
-            DeleteObject(self.bitmap);
-            DeleteDC(self.dc);
-        }
-    }
-}
-
-fn rounded_box_sdf(x: i32, y: i32, w: f32, h: f32, r: f32) -> f32 {
-    let half_w = w * 0.5;
-    let half_h = h * 0.5;
-    let px = (x as f32 + 0.5 - half_w).abs() - (half_w - r);
-    let py = (y as f32 + 0.5 - half_h).abs() - (half_h - r);
-    let out_dist = (px.max(0.0).powi(2) + py.max(0.0).powi(2)).sqrt();
-    let in_dist = px.max(py).min(0.0);
-    out_dist + in_dist - r
-}
-
-fn blend_u8(bg: u8, fg: u8, t: f32) -> u8 {
-    ((f32::from(bg) * (1.0 - t) + f32::from(fg) * t)
-        .round()
-        .clamp(0.0, 255.0)) as u8
-}
-
-fn clamp_i32(value: i32, min: i32, max: i32) -> i32 {
-    if min >= max {
-        min
-    } else {
-        value.clamp(min, max)
-    }
-}
-
-fn point_in_rect(pt: POINT, rect: RECT) -> bool {
-    pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom
-}
-
-fn rects_intersect(a: RECT, b: RECT) -> bool {
-    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
 }
 
 fn exclude_from_capture(window: HWND) -> bool {
@@ -1536,7 +1208,7 @@ unsafe extern "system" fn panel_proc(
                 }
                 let hovered = state.button_at(pt);
                 if state.hovered_button.replace(hovered) != hovered {
-                    state.paint_panel(window);
+                    let _ = state.paint_panel(window);
                 }
                 return 0;
             }
@@ -1545,7 +1217,7 @@ unsafe extern "system" fn panel_proc(
                 let changed = state.hovered_button.replace(None).is_some()
                     || state.pressed_button.replace(None).is_some();
                 if changed {
-                    state.paint_panel(window);
+                    let _ = state.paint_panel(window);
                 }
                 return 0;
             }
@@ -1557,7 +1229,7 @@ unsafe extern "system" fn panel_proc(
                 if let Some(id) = state.button_at(pt) {
                     state.pressed_button.set(Some(id));
                     unsafe { SetCapture(window) };
-                    state.paint_panel(window);
+                    let _ = state.paint_panel(window);
                 } else if !point_in_rect(pt, state.preview_rect.get()) {
                     let mut cursor = POINT::default();
                     let mut win_rect = RECT::default();
@@ -1590,7 +1262,7 @@ unsafe extern "system" fn panel_proc(
                     y: i32::from((lparam >> 16) as i16),
                 };
                 if let Some(id) = pressed {
-                    state.paint_panel(window);
+                    let _ = state.paint_panel(window);
                     if state.button_at(pt) == Some(id) {
                         state.trigger_button(window, id);
                     }
@@ -1600,7 +1272,7 @@ unsafe extern "system" fn panel_proc(
             WM_CAPTURECHANGED if running => {
                 state.drag_state.set(None);
                 if state.pressed_button.take().is_some() {
-                    state.paint_panel(window);
+                    let _ = state.paint_panel(window);
                 }
                 return 0;
             }
@@ -1614,7 +1286,7 @@ unsafe extern "system" fn panel_proc(
                     let next = (current + steps).clamp(0, max_scroll as isize) as usize;
                     if next != current as usize {
                         state.preview_scroll_from_bottom.set(next);
-                        state.paint_panel(window);
+                        let _ = state.paint_panel(window);
                     }
                 }
                 return 0;
@@ -1638,10 +1310,13 @@ unsafe extern "system" fn panel_proc(
 mod tests {
     use super::*;
     use windows_sys::Win32::{
-        Graphics::Gdi::{BitBlt, GdiFlush, GetDC, ReleaseDC, SRCCOPY},
+        Graphics::Gdi::{BeginPaint, BitBlt, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, UpdateWindow},
         UI::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
-            WindowsAndMessaging::{SendMessageW, WDA_NONE},
+            WindowsAndMessaging::{
+                DispatchMessageW, GWLP_WNDPROC, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW,
+                SendMessageW, WDA_NONE, WM_PAINT,
+            },
         },
     };
 
@@ -1651,6 +1326,36 @@ mod tests {
         fn drop(&mut self) {
             unsafe { DestroyWindow(self.0) };
         }
+    }
+
+    unsafe extern "system" fn paint_test_viewport(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if message != WM_PAINT {
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        let mut paint = PAINTSTRUCT::default();
+        unsafe {
+            let source = GetWindowLongPtrW(window, GWLP_USERDATA) as HDC;
+            let dest = BeginPaint(window, &mut paint);
+            let dirty = paint.rcPaint;
+            BitBlt(
+                dest,
+                dirty.left,
+                dirty.top,
+                dirty.right - dirty.left,
+                dirty.bottom - dirty.top,
+                source,
+                dirty.left,
+                dirty.top,
+                SRCCOPY,
+            );
+            EndPaint(window, &paint);
+        }
+        0
     }
 
     #[test]
@@ -1743,7 +1448,7 @@ mod tests {
 
         let panel_surface =
             TopDownSurface::new(placement.width as u32, placement.height as u32).unwrap();
-        let fonts = PanelFonts::new(&placement);
+        let fonts = UiFonts::new(placement.dpi);
 
         let session = Box::new(Session {
             area,
@@ -1790,7 +1495,7 @@ mod tests {
         });
         assert!(!panel_window.0.is_null());
 
-        session.paint_panel(panel_window.0);
+        session.paint_panel(panel_window.0).unwrap();
         let buttons = session.buttons.borrow().clone();
         assert_eq!(buttons.len(), 4);
         assert!(buttons.iter().all(|b| b.enabled));
@@ -1822,7 +1527,9 @@ mod tests {
 
     #[test]
     #[ignore = "shows a synthetic viewport on the Windows desktop to test live capture"]
-    fn captures_scrolling_content_when_toolbar_overlaps_the_selection() {
+    fn mouse_release_opens_live_preview_and_finish_returns_the_stitched_image() {
+        use super::super::{Capture, Stage, WM_START_SCROLL_CAPTURE};
+
         let previous_dpi =
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         assert!(!previous_dpi.is_null());
@@ -1832,7 +1539,13 @@ mod tests {
             ..Default::default()
         };
         assert_ne!(unsafe { GetMonitorInfoW(monitor, &mut info) }, 0);
-        let area = info.rcWork;
+        let work = info.rcWork;
+        let area = RECT {
+            left: work.left + 12,
+            top: work.top + 12,
+            right: work.right - 12,
+            bottom: work.bottom - 12,
+        };
         let (width, height) = (area.right - area.left, area.bottom - area.top);
         let fixture = Fixture(unsafe {
             CreateWindowExW(
@@ -1851,10 +1564,11 @@ mod tests {
             )
         });
         assert!(!fixture.0.is_null());
-        unsafe {
-            ShowWindow(fixture.0, SW_SHOWNOACTIVATE);
-        }
         let mut frame = Bitmap::new(width as u32, height as u32).unwrap();
+        unsafe {
+            SetWindowLongPtrW(fixture.0, GWLP_USERDATA, frame.dc() as isize);
+            SetWindowLongPtrW(fixture.0, GWLP_WNDPROC, paint_test_viewport as *const () as isize);
+        }
         let mut draw = |offset: usize| {
             for (row_index, row) in frame
                 .pixels_mut()
@@ -1868,17 +1582,66 @@ mod tests {
                 }
             }
             unsafe {
-                let dc = GetDC(fixture.0);
-                assert!(!dc.is_null());
-                let painted = BitBlt(dc, 0, 0, width, height, frame.dc(), 0, 0, SRCCOPY);
-                GdiFlush();
-                ReleaseDC(fixture.0, dc);
-                assert_ne!(painted, 0);
+                ShowWindow(fixture.0, SW_SHOWNOACTIVATE);
+                InvalidateRect(fixture.0, ptr::null(), 0);
+                UpdateWindow(fixture.0);
                 DwmFlush();
             }
         };
         draw(0);
-        let mut capture = ScrollCapture::start(fixture.0, Context::default(), area).unwrap();
+        let mut flow = Capture::start(fixture.0, Context::default(), CaptureMode::Scroll).unwrap();
+        let Stage::Selecting(region) = &flow.stage else {
+            panic!("expected selection overlay");
+        };
+        let window = region.window;
+        let local_point = |x: i32, y: i32| {
+            let origin = region.overlay.origin;
+            (x - origin.x) as u16 as LPARAM | (((y - origin.y) as u16 as LPARAM) << 16)
+        };
+        unsafe {
+            SendMessageW(window, WM_LBUTTONDOWN, 0, local_point(area.left, area.top));
+            SendMessageW(window, WM_LBUTTONUP, 0, local_point(area.right, area.bottom));
+        }
+        // Process only the overlay message. No launcher repaint or application poll occurs.
+        let mut message = MSG::default();
+        unsafe {
+            assert_ne!(
+                PeekMessageW(
+                    &mut message,
+                    window,
+                    WM_START_SCROLL_CAPTURE,
+                    WM_START_SCROLL_CAPTURE,
+                    PM_REMOVE,
+                ),
+                0
+            );
+            DispatchMessageW(&message);
+        }
+        assert_eq!(unsafe { IsWindowVisible(window) }, 0);
+        let initial_pixel = {
+            let setup = region.overlay.scroll_start.borrow();
+            let capture = setup.as_ref().unwrap().as_ref().unwrap();
+            assert_ne!(unsafe { IsWindowVisible(capture.frame_window) }, 0);
+            assert_ne!(unsafe { IsWindowVisible(capture.panel_window) }, 0);
+            let panel = capture.state.panel_surface.borrow();
+            let preview = capture.state.preview_rect.get();
+            let inset = capture.state.placement.get().scale(2);
+            let pixel = ((preview.top + inset) as usize * panel.width
+                + (preview.left + inset) as usize) * 4;
+            let top = (height as usize - 1) * width as usize * 4;
+            let pixel_data = &capture.state.bitmap.pixels()[top..top + 4];
+            let (blue, green, red) = (pixel_data[0], pixel_data[1], pixel_data[2]);
+            let premultiply = |channel| ((u16::from(channel) * 248 + 127) / 255) as u8;
+            assert_eq!(
+                &panel.pixels()[pixel..pixel + 4],
+                &[premultiply(blue), premultiply(green), premultiply(red), 248],
+            );
+            [red, green, blue, 255]
+        };
+        assert!(flow.result().is_none());
+        let Stage::Scrolling(capture) = &mut flow.stage else {
+            panic!("expected live scrolling capture");
+        };
         assert!(PanelPlacement::choose(area).unwrap().overlaps);
         draw(120);
         unsafe { SendMessageW(capture.panel_window, WM_TIMER, TIMER_SAMPLE, 0) };
@@ -1886,6 +1649,7 @@ mod tests {
             capture.state.progress.get(),
             Progress::Ready(height as usize + 120)
         );
+        assert!(capture.result().is_none());
 
         // Exercise the fallback for Windows builds without toolbar/frame exclusion.
         if capture.state.exclude_from_capture.replace(false) {
@@ -1902,20 +1666,22 @@ mod tests {
         capture
             .state
             .trigger_button(capture.panel_window, ButtonId::Finish);
-        let selection = capture.result().unwrap().unwrap().unwrap();
+        let selection = flow.result().unwrap().unwrap().unwrap();
         assert_eq!(
             selection.image.dimensions(),
             (width as u32, height as u32 + 240)
         );
-        for (y, row) in selection.image.rows().enumerate() {
+        assert_eq!(selection.image.get_pixel(0, 0).0, initial_pixel);
+        // The center column avoids desktop overlays at the edges of the synthetic window.
+        for y in height as usize..selection.image.height() as usize {
             let [red, green, ..] = y.to_le_bytes();
-            assert!(
-                row.into_iter()
-                    .all(|pixel| pixel.0 == [red, green, 31, 255]),
+            assert_eq!(
+                selection.image.get_pixel(width as u32 / 2, y as u32).0,
+                [red, green, 31, 255],
                 "row {y}"
             );
         }
-        drop(capture);
+        drop(flow);
         drop(fixture);
         unsafe { SetThreadDpiAwarenessContext(previous_dpi) };
     }

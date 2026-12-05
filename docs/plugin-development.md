@@ -37,7 +37,30 @@
 | **嵌入式功能面板** | 复用命令面板内的结果区域，由宿主管理面板高度、滚动和焦点。 | 短结果、小表单、基本预览和少量操作。 |
 | **外嵌功能面板** | 使用 eframe 创建独立窗口，复用同一套控件和动作接口。插件可提供标题和建议尺寸，窗口可以在命令面板收起后继续使用。 | 长文本、大图预览和需要持续操作的多步流程。 |
 
-若外嵌功能面板需要自定义画布、复杂表格或多栏编辑器，可再引入 WebView2。插件使用 HTML、CSS 和 JavaScript 编写界面，AURIX 创建窗口并提供消息桥接。页面通过声明的动作接口向 Python 提交参数，并接收进度和结果。嵌入式功能面板继续使用宿主控件，便于统一处理搜索、快捷键和焦点。
+自定义交互可以通过 Rust 实现 `PluginUi`。独立窗口使用「返回命令面板」时，宿主将同一面板实例移回空闲的嵌入位置。
+
+### Rust UI 与 Python 后端
+
+1. 在 Rust crate 中依赖 `aurix-plugin-sdk`，实现 `PluginUi` 并导出返回 `Box<dyn PluginUi>` 的工厂函数。
+2. 在 Python 的 `main.py` 中通过 `METHODS` 声明服务方法。方法接收 `(params, reporter)` 并返回 JSON 值。用 `reporter.progress(text)` 报告进度，`reporter.stream(chunk)` 发送中间 JSON 块，`PluginError` 返回可展示的错误。
+3. 在版本 2 清单中用 `frontend.uiId` 绑定工厂，并用 `backend.entry` 指向 Python 文件。
+4. 给宿主添加 crate 路径依赖，在 `UiRegistry::built_in()` 中注册工厂，并将插件清单和 Python 入口放入 `plugins/<id>/`。
+
+通过 `host.backend.call(method, params, host.ctx.clone())` 取得 `RpcTask`。用 `try_recv` 或 `try_iter` 读取事件。宿主收到事件后会请求当前视口重绘。持有活跃任务的 UI 应在 `PluginUi::set_viewport` 中调用 `task.set_viewport(viewport)`。任务离开作用域时自动取消，插件用 `UiDirective` 请求窗口切换、复制或关闭。
+
+运行[原生回显示例](../examples/native-echo/)时，在根应用添加 `aurix-native-echo = { path = "examples/native-echo" }`，注册 `registry.register("example.echo", aurix_native_echo::create)`，并将示例的 `plugin.json` 和 `main.py` 放到 `plugins/native-echo/`。链接新 crate 后用 `cargo check` 更新锁文件，再运行 `make dev`，输入「原生回显」打开面板。
+
+### 声明式布局与实时更新
+
+将[实时筛选示例](../examples/live-form/)复制到 `plugins/live-form/`，重新加载插件后输入「实时筛选示例」。新版容器可直接放在原有的 `controls` 数组中。
+
+| 属性 | 行为 |
+| --- | --- |
+| `row`、`column`、`card`、`scrollArea` | 通过 `children` 嵌套节点。 `gap` 控制子节点间距，`padding` 控制内边距。 `row` 下的直接子容器可用 `weight` 分配宽度，默认权重为 1。 |
+| `tone`、`size`、`monospace` | 可从容器继承。 `tone` 提供 `default`、`accent`、`muted`、`success`、`warning` 和 `danger`。 `size` 提供 `small`、`normal` 和 `large`。 |
+| `onChange` | 用于 `input` 和 `select`。使用 `{"actionId":"filter","debounceMs":250}`，省略延迟时采用 250 ms，支持 0–5000 ms。 |
+
+字段变化后，宿主按字段防抖，并用既有的 `on_action` 向 Python 发送当前表单。按钮动作优先处理。界面在等待自动响应时仍可编辑，宿主会保留这些新编辑。每个视图最多 64 个节点，所有节点 ID 在当前视图内唯一。
 
 ## 本地验证
 

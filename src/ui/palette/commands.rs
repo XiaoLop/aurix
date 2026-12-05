@@ -1,12 +1,18 @@
-use eframe::egui::{self, Context, TextureHandle, Ui};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use aurix_plugin_sdk::{
+    self as sdk, HostContext, LaunchContext, PanelMode, PluginBackend, PluginUi, QueryEditor,
+    UiDirective,
+};
+use eframe::egui::{self, Context, TextureHandle, Ui, ViewportBuilder, ViewportClass, ViewportId};
 
 use crate::{
     platform::WindowContext,
-    plugins::{Attachment, CommandId, Registry, Task, TaskEvent},
+    plugins::{Attachment, CommandId, FrontendMode, Registry, Task, TaskEvent},
 };
 
 use super::super::preview::Preview as PendingPreview;
-use super::plugin_panel::{self, CommandTarget, PanelEvent, PluginPanel};
+use super::plugin_panel::{CommandTarget, DeclarativePanelUi};
 
 pub const TASK_HEIGHT: f32 = 146.0;
 
@@ -25,9 +31,201 @@ pub struct Commands {
     notice: Option<String>,
     task: Option<Running>,
     status: Option<Status>,
-    embedded: Option<PluginPanel>,
-    detached: Vec<PluginPanel>,
+    embedded: Option<Session>,
+    detached: Vec<Session>,
+    closing: Vec<Session>,
 }
+
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+
+struct Session {
+    id: String,
+    target: CommandTarget,
+    display: FrontendMode,
+    ui: Box<dyn PluginUi>,
+    opened: bool,
+    input_query: String,
+    attachment_revision: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct FrameInput {
+    pub enabled: bool,
+    pub committed: bool,
+    pub enter: bool,
+}
+
+impl Session {
+    fn new(
+        target: CommandTarget,
+        display: FrontendMode,
+        ui: Box<dyn PluginUi>,
+        attachment_revision: u64,
+    ) -> Self {
+        let input_query = if ui.query_editor().is_some() {
+            target.query.clone()
+        } else {
+            String::new()
+        };
+        Self {
+            id: format!("plugin-{}", NEXT_SESSION.fetch_add(1, Ordering::Relaxed)),
+            target,
+            display,
+            ui,
+            opened: false,
+            input_query,
+            attachment_revision,
+        }
+    }
+
+    fn with_host<T>(
+        &mut self,
+        registry: &Registry,
+        ctx: &Context,
+        input: FrameInput,
+        can_detach: bool,
+        can_reattach: bool,
+        run: impl FnOnce(&mut dyn PluginUi, &mut HostContext<'_>) -> T,
+    ) -> T {
+        let target = &self.target;
+        let call = |method: &str, params, ctx| registry.call(&target.id, method, params, ctx);
+        let act = |action, ctx| {
+            registry.act(
+                target.id.clone(),
+                target.query.clone(),
+                target.attachments.clone(),
+                target.window.as_ref(),
+                action,
+                ctx,
+            )
+        };
+        let window = target.window.as_ref().map(plugin_window);
+        run(
+            self.ui.as_mut(),
+            &mut HostContext {
+                backend: PluginBackend::new(&call),
+                panel_action: &act,
+                ctx,
+                panel_id: &self.id,
+                window: window.as_ref(),
+                worker_revision: registry.worker_revision(&target.id),
+                enabled: input.enabled,
+                committed_input: input.committed,
+                submit_pressed: input.enter,
+                can_detach,
+                can_reattach,
+                read_clipboard: || {
+                    arboard::Clipboard::new()
+                        .and_then(|mut clipboard| clipboard.get_text())
+                        .map_err(|error| error.to_string())
+                },
+            },
+        )
+    }
+
+    fn open(&mut self, registry: &Registry, ctx: &Context) {
+        self.opened = true;
+        let launch = LaunchContext {
+            query: self.target.query.clone(),
+            attachments: self
+                .target
+                .attachments
+                .iter()
+                .map(plugin_attachment)
+                .collect(),
+            window: self.target.window.as_ref().map(plugin_window),
+        };
+        self.with_host(
+            registry,
+            ctx,
+            FrameInput::ACTIVE,
+            false,
+            false,
+            |ui, host| ui.on_open(launch, host),
+        );
+    }
+
+    fn close(mut self, registry: &Registry, ctx: &Context) {
+        if self.opened {
+            self.with_host(
+                registry,
+                ctx,
+                FrameInput::ACTIVE,
+                false,
+                false,
+                |ui, host| ui.on_close(host),
+            );
+        }
+    }
+
+    fn viewport(&self) -> ViewportId {
+        ViewportId::from_hash_of(&self.id)
+    }
+
+    fn draw(
+        &mut self,
+        ui: &mut Ui,
+        registry: &Registry,
+        mode: PanelMode,
+        input: FrameInput,
+        can_reattach: bool,
+    ) -> UiDirective {
+        let ctx = ui.ctx().clone();
+        if !self.opened {
+            self.open(registry, &ctx);
+        }
+        let viewport = if mode == PanelMode::Detached {
+            self.viewport()
+        } else {
+            ViewportId::ROOT
+        };
+        self.ui.set_viewport(viewport);
+        let can_detach =
+            mode == PanelMode::Embedded && self.display == FrontendMode::EmbeddedOrDetached;
+        self.with_host(
+            registry,
+            &ctx,
+            input,
+            can_detach,
+            can_reattach,
+            |panel, host| {
+                ui.push_id(host.panel_id, |ui| {
+                    ui.add_enabled_ui(input.enabled, |ui| panel.draw(ui, mode, host))
+                        .inner
+                })
+                .inner
+            },
+        )
+    }
+}
+
+impl FrameInput {
+    const ACTIVE: Self = Self {
+        enabled: true,
+        committed: true,
+        enter: false,
+    };
+}
+
+fn plugin_window(window: &WindowContext) -> sdk::WindowContext {
+    sdk::WindowContext {
+        title: window.title.clone(),
+        app_id: window.app_id().map(str::to_owned),
+    }
+}
+
+fn plugin_attachment(attachment: &Attachment) -> sdk::Attachment {
+    match attachment {
+        Attachment::File(path) => sdk::Attachment::File(path.clone()),
+        Attachment::Image(image) => sdk::Attachment::Image(image.clone()),
+        Attachment::Window(window) => sdk::Attachment::Window(plugin_window(window)),
+        #[cfg(test)]
+        Attachment::Text(text) => sdk::Attachment::Text(text.clone()),
+    }
+}
+
+#[cfg(test)]
+mod session_tests;
 
 struct Running {
     task: Task,
@@ -108,8 +306,8 @@ impl Commands {
     }
 
     pub fn task_height(&self) -> f32 {
-        if self.embedded.is_some() {
-            return plugin_panel::HEIGHT;
+        if let Some(session) = &self.embedded {
+            return session.ui.desired_height();
         }
         match &self.status {
             None => 0.0,
@@ -126,6 +324,56 @@ impl Commands {
 
     pub fn has_panel(&self) -> bool {
         self.embedded.is_some()
+    }
+
+    pub(super) fn query_editor(&self) -> Option<QueryEditor> {
+        self.embedded.as_ref()?.ui.query_editor()
+    }
+
+    pub(super) fn editor_text(&self) -> Option<&str> {
+        self.embedded.as_ref()?.ui.editor_text()
+    }
+
+    pub(super) fn can_submit(&self) -> bool {
+        self.embedded
+            .as_ref()
+            .is_some_and(|session| session.ui.can_submit())
+    }
+
+    pub(super) fn dismiss_editor(&mut self) {
+        if self
+            .query_editor()
+            .is_some_and(|editor| editor.dismiss_on_attachment)
+            && let Some(session) = self.embedded.take()
+        {
+            self.closing.push(session);
+        }
+    }
+
+    pub(super) fn input_changed(&mut self, registry: &Registry, ctx: &Context, query: &str) {
+        let Some(session) = &mut self.embedded else {
+            return;
+        };
+        if session.input_query == query && session.attachment_revision == self.attachment_revision {
+            return;
+        }
+        session.input_query = query.into();
+        session.attachment_revision = self.attachment_revision;
+        let attachments: Vec<_> = self
+            .attachments
+            .iter()
+            .map(|item| plugin_attachment(&item.attachment))
+            .collect();
+        session.with_host(
+            registry,
+            ctx,
+            FrameInput::ACTIVE,
+            false,
+            false,
+            |ui, host| {
+                ui.on_input_changed(query, &attachments, host);
+            },
+        );
     }
 
     pub fn attach(&mut self, ctx: &Context, attachment: Result<Attachment, String>) -> bool {
@@ -162,14 +410,12 @@ impl Commands {
                 continue;
             };
             if item.pending.is_none() {
-                item.pending = PendingPreview::start(ctx, ctx.viewport_id(), image.clone(), [46, 28]);
+                item.pending =
+                    PendingPreview::start(ctx, ctx.viewport_id(), image.clone(), [46, 28]);
             }
             if let Some(color) = item.pending.as_mut().and_then(PendingPreview::take_ready) {
-                item.thumbnail = Some(ctx.load_texture(
-                    "附件缩略图",
-                    color,
-                    egui::TextureOptions::LINEAR,
-                ));
+                item.thumbnail =
+                    Some(ctx.load_texture("附件缩略图", color, egui::TextureOptions::LINEAR));
                 item.pending = None;
             }
         }
@@ -209,17 +455,35 @@ impl Commands {
             .map(|item| item.attachment.clone())
             .collect();
         let window = self.window_context().cloned();
-        match registry.start(id.clone(), query.clone(), attachments.clone(), window.as_ref(), ctx.clone()) {
+        let target = CommandTarget {
+            id,
+            query,
+            attachments,
+            window,
+        };
+        if let Some((factory, display)) = registry.frontend(&target.id) {
+            let mut session = Session::new(target, display, factory(), self.attachment_revision);
+            self.status = None;
+            if display == FrontendMode::Detached {
+                session.ui.set_viewport(session.viewport());
+                self.detached.push(session);
+            } else {
+                session.open(registry, ctx);
+                self.embedded = Some(session);
+            }
+            ctx.request_repaint();
+            return true;
+        }
+
+        match registry.start(
+            target.id.clone(),
+            target.query.clone(),
+            target.attachments.clone(),
+            target.window.as_ref(),
+            ctx.clone(),
+        ) {
             Ok(task) => {
-                self.task = Some(Running {
-                    task,
-                    target: CommandTarget {
-                        id,
-                        query,
-                        attachments,
-                        window,
-                    },
-                });
+                self.task = Some(Running { task, target });
                 self.status = Some(Status::Running("正在启动命令…".into()));
             }
             Err(error) => self.status = Some(Status::Error(error)),
@@ -228,9 +492,9 @@ impl Commands {
         self.task.is_some()
     }
 
-    pub fn poll(&mut self) {
-        if let Some(panel) = &mut self.embedded {
-            panel.poll();
+    pub fn poll(&mut self, registry: &Registry, ctx: &Context) {
+        for session in self.closing.drain(..) {
+            session.close(registry, ctx);
         }
         let Some(running) = self.task.as_ref() else {
             return;
@@ -241,14 +505,21 @@ impl Commands {
                     self.status = Some(Status::Running(message));
                     continue;
                 }
+                Ok(TaskEvent::View(_)) if !registry.allows_panel(&running.target.id) => continue,
                 Ok(TaskEvent::View(view)) => {
                     let running = self.task.take().unwrap();
                     let Some(Status::Running(progress)) = self.status.take() else {
                         unreachable!()
                     };
-                    let mut panel = PluginPanel::new(running.target, view, running.task, progress);
-                    panel.poll();
-                    self.embedded = Some(panel);
+                    let panel = DeclarativePanelUi::new(view, running.task, progress);
+                    let mut session = Session::new(
+                        running.target,
+                        FrontendMode::EmbeddedOrDetached,
+                        Box::new(panel),
+                        self.attachment_revision,
+                    );
+                    session.open(registry, ctx);
+                    self.embedded = Some(session);
                     return;
                 }
                 Ok(TaskEvent::Result(text)) => Status::Result(text),
@@ -265,15 +536,34 @@ impl Commands {
         }
     }
 
-    pub fn draw_task(&mut self, ui: &mut Ui, registry: &Registry, enabled: bool) {
-        if let Some(panel) = &mut self.embedded {
-            let event = panel.draw_embedded(ui, registry, enabled);
-            self.apply_panel_event(event, ui.ctx());
-            return;
+    pub fn draw_task(
+        &mut self,
+        ui: &mut Ui,
+        registry: &Registry,
+        input: FrameInput,
+    ) -> UiDirective {
+        if let Some(session) = &mut self.embedded {
+            let event = session.draw(ui, registry, PanelMode::Embedded, input, false);
+            match event {
+                UiDirective::Detach => {
+                    let mut session = self.embedded.take().unwrap();
+                    session.ui.set_viewport(session.viewport());
+                    self.detached.push(session);
+                    ui.ctx().request_repaint();
+                }
+                UiDirective::ClosePanel
+                | UiDirective::ClosePalette
+                | UiDirective::CopyAndClose(_) => {
+                    self.embedded.take().unwrap().close(registry, ui.ctx());
+                    ui.ctx().request_repaint();
+                }
+                _ => {}
+            }
+            return event;
         }
         let height = self.task_height();
         let Some(status) = &self.status else {
-            return;
+            return UiDirective::None;
         };
         let mut dismiss = false;
         ui.horizontal(|ui| {
@@ -319,26 +609,88 @@ impl Commands {
         if dismiss {
             self.status = None;
         }
+        UiDirective::None
     }
 
-    fn apply_panel_event(&mut self, event: PanelEvent, ctx: &Context) {
-        match event {
-            PanelEvent::Detach => {
-                if let Some(panel) = self.embedded.take() {
-                    self.detached.push(panel);
+    pub fn show_windows(&mut self, ctx: &Context, registry: &Registry) -> (bool, bool) {
+        let mut reattached = false;
+        let mut close_palette = false;
+        for mut session in std::mem::take(&mut self.detached) {
+            let id = session.viewport();
+            let title = session.ui.title().to_owned();
+            let size = session.ui.window_size();
+            let can_reattach = self.embedded.is_none()
+                && self.task.is_none()
+                && session.display == FrontendMode::EmbeddedOrDetached;
+            let window = ViewportBuilder::default()
+                .with_title(&title)
+                .with_inner_size(size)
+                .with_min_inner_size(egui::vec2(340.0, 260.0))
+                .with_drag_and_drop(false);
+            let mut copied = false;
+            let directive = ctx.show_viewport_immediate(id, window, |ctx, class| {
+                if ctx.input(|input| input.viewport().close_requested())
+                    && class != ViewportClass::Embedded
+                {
+                    return UiDirective::ClosePanel;
                 }
+                let mut draw = |ui: &mut Ui| {
+                    let directive = session.draw(
+                        ui,
+                        registry,
+                        PanelMode::Detached,
+                        FrameInput::ACTIVE,
+                        can_reattach,
+                    );
+                    if let UiDirective::CopyAndClose(text) = &directive {
+                        ui.ctx().copy_text(text.clone());
+                        copied = true;
+                    }
+                    directive
+                };
+                if class == ViewportClass::Embedded {
+                    let mut open = true;
+                    let output = egui::Window::new(&title)
+                        .id(egui::Id::from(id))
+                        .open(&mut open)
+                        .default_size(size)
+                        .show(ctx, &mut draw)
+                        .and_then(|response| response.inner);
+                    return if open {
+                        output.unwrap_or_default()
+                    } else {
+                        UiDirective::ClosePanel
+                    };
+                }
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(crate::ui::ISLAND_BG)
+                            .inner_margin(16),
+                    )
+                    .show(ctx, draw)
+                    .inner
+            });
+            match directive {
+                UiDirective::Reattach if can_reattach => {
+                    session.ui.set_viewport(ViewportId::ROOT);
+                    self.status = None;
+                    self.embedded = Some(session);
+                    reattached = true;
+                }
+                UiDirective::ClosePanel
+                | UiDirective::ClosePalette
+                | UiDirective::CopyAndClose(_) => {
+                    close_palette |= directive == UiDirective::ClosePalette;
+                    session.close(registry, ctx);
+                }
+                _ => self.detached.push(session),
             }
-            PanelEvent::Close => self.embedded = None,
-            PanelEvent::None => return,
+            if reattached || close_palette || copied {
+                ctx.request_repaint();
+            }
         }
-        ctx.request_repaint();
-    }
-
-    pub fn show_windows(&mut self, ctx: &Context, registry: &Registry) {
-        self.detached.retain_mut(|panel| {
-            panel.poll();
-            panel.show_window(ctx, registry)
-        });
+        (reattached, close_palette)
     }
 }
 

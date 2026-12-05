@@ -734,7 +734,10 @@ impl eframe::App for Launcher {
                 &self.pinned_captures,
             );
         }
-        self.palette.show_plugin_windows(ctx, &self.plugins.read().unwrap());
+        let (reattached, close_palette) = self.palette.show_plugin_windows(ctx, &self.plugins.read().unwrap());
+        if reattached || close_palette {
+            self.change_visibility(reattached && !close_palette, now);
+        }
         if let Some(panel) = &self.capture_result
             && !panel.show(ctx, &self.plugins, &self.hotkey)
         {

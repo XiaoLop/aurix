@@ -20,8 +20,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::{Context, ViewportId};
+use aurix_plugin_sdk::{PanelTask as Task, RpcEvent, RpcTask, TaskEvent};
+use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
     System::{
@@ -51,33 +53,29 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MAX_LINE: u64 = 8 * 1024 * 1024;
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 
-pub enum TaskEvent {
-    Progress(String),
-    View(View),
-    Result(String),
-    Error(String),
-    Cancelled,
+enum WorkerEvent {
+    Legacy(TaskEvent),
+    Stream(Value),
+    RpcResult(Value),
 }
 
-pub struct Task {
-    cancel: Arc<AtomicBool>,
-    request_id: String,
-    pub events: Receiver<TaskEvent>,
-}
-
-impl Task {
-    pub fn request_id(&self) -> &str {
-        &self.request_id
+impl WorkerEvent {
+    fn legacy(self) -> TaskEvent {
+        match self {
+            Self::Legacy(event) => event,
+            _ => TaskEvent::Error("Python 返回了意外的 RPC 响应。".into()),
+        }
     }
 
-    pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
-    }
-}
-
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.cancel();
+    fn rpc(self) -> RpcEvent {
+        match self {
+            Self::Legacy(TaskEvent::Progress(message)) => RpcEvent::Progress(message),
+            Self::Legacy(TaskEvent::Error(message)) => RpcEvent::Error(message),
+            Self::Legacy(TaskEvent::Cancelled) => RpcEvent::Cancelled,
+            Self::Legacy(_) => RpcEvent::Error("Python 返回了意外的面板响应。".into()),
+            Self::Stream(chunk) => RpcEvent::Stream(chunk),
+            Self::RpcResult(data) => RpcEvent::Success(data),
+        }
     }
 }
 
@@ -94,19 +92,26 @@ struct Request {
 }
 
 #[derive(Serialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-enum RequestKind {
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(super) enum RequestKind {
     Invoke,
     Action { action: PanelAction },
+    Rpc { method: String, params: Value },
 }
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Input {
     #[cfg(test)]
-    Text { text: String },
-    File { path: PathBuf },
-    Image { path: PathBuf },
+    Text {
+        text: String,
+    },
+    File {
+        path: PathBuf,
+    },
+    Image {
+        path: PathBuf,
+    },
     Window {
         title: String,
         #[serde(rename = "appId")]
@@ -123,12 +128,14 @@ struct Response {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
+#[serde(tag = "type", rename_all = "camelCase")]
 enum Message {
     Progress { message: String },
     View { view: View },
     Result { text: String },
     Error { message: String },
+    Stream { chunk: Value },
+    RpcResult { data: Value },
 }
 
 #[derive(Default)]
@@ -155,6 +162,40 @@ impl WorkerPool {
         invocation: Invocation,
         ctx: Context,
     ) -> Result<Task, String> {
+        self.start_request(plugin, plugin_root, invocation, ctx, WorkerEvent::legacy)
+    }
+
+    pub(super) fn rpc(
+        &self,
+        plugin: &Plugin,
+        plugin_root: &Path,
+        command_id: String,
+        method: String,
+        params: Value,
+        ctx: Context,
+    ) -> Result<RpcTask, String> {
+        self.start_request(
+            plugin,
+            plugin_root,
+            Invocation {
+                command_id,
+                query: String::new(),
+                attachments: Vec::new(),
+                kind: RequestKind::Rpc { method, params },
+            },
+            ctx,
+            WorkerEvent::rpc,
+        )
+    }
+
+    fn start_request<E: Send + 'static>(
+        &self,
+        plugin: &Plugin,
+        plugin_root: &Path,
+        invocation: Invocation,
+        ctx: Context,
+        map: fn(WorkerEvent) -> E,
+    ) -> Result<aurix_plugin_sdk::Task<E>, String> {
         let working_dir =
             super::resource_root().map_err(|error| format!("找不到应用目录：{error}"))?;
         let interpreter = interpreter(&working_dir);
@@ -180,7 +221,7 @@ impl WorkerPool {
                 launch: Launch {
                     interpreter,
                     working_dir,
-                    entry: plugin.entry.clone(),
+                    entry: plugin.entry.clone().ok_or("缺少 Python 插件入口。")?,
                     environment: config.environment_files(),
                     managed_environment: Some(config.write_path().to_owned()),
                     log_path: data_dir.map(|directory| directory.join("plugins.log")),
@@ -190,6 +231,7 @@ impl WorkerPool {
             ctx,
             TIMEOUT,
             IDLE_TIMEOUT,
+            map,
         )
     }
 
@@ -201,29 +243,23 @@ impl WorkerPool {
         }
     }
 
-    fn submit(
+    fn submit<E: Send + 'static>(
         &self,
         plugin_id: String,
         execution: Execution,
         ctx: Context,
         timeout: Duration,
         idle_timeout: Duration,
-    ) -> Result<Task, String> {
-        let (sender, events) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
+        map: fn(WorkerEvent) -> E,
+    ) -> Result<aurix_plugin_sdk::Task<E>, String> {
+        let number = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+        let (task, sender) = aurix_plugin_sdk::Task::channel(number.to_string(), ctx);
         let mut pending = Pending {
             execution,
-            number: NEXT_REQUEST.fetch_add(1, Ordering::Relaxed),
-            cancel: Arc::clone(&cancel),
+            number,
+            cancel: sender.cancellation(),
             deadline: Instant::now() + timeout,
-            sender,
-            viewport: ctx.viewport_id(),
-            ctx,
-        };
-        let task = Task {
-            cancel,
-            events,
-            request_id: pending.number.to_string(),
+            notify: Box::new(move |event| sender.send(map(event))),
         };
         let mut queues = self.queues.lock().unwrap();
         if let Some(queue) = queues.get(&plugin_id) {
@@ -282,7 +318,7 @@ pub(super) struct Invocation {
     pub command_id: String,
     pub query: String,
     pub attachments: Vec<Attachment>,
-    pub action: Option<PanelAction>,
+    pub kind: RequestKind,
 }
 
 struct Pending {
@@ -290,9 +326,7 @@ struct Pending {
     number: u64,
     cancel: Arc<AtomicBool>,
     deadline: Instant,
-    sender: Sender<TaskEvent>,
-    ctx: Context,
-    viewport: ViewportId,
+    notify: Box<dyn Fn(WorkerEvent) + Send>,
 }
 
 fn run_worker(
@@ -314,13 +348,7 @@ fn run_worker(
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        let notify = |event| {
-            let _ = request.sender.send(event);
-            request.ctx.request_repaint_of(request.viewport);
-            if request.viewport != ViewportId::ROOT {
-                request.ctx.request_repaint_of(ViewportId::ROOT);
-            }
-        };
+        let notify = |event| (request.notify)(event);
         let log_path = request.execution.launch.log_path.clone();
         let event = match execute(
             request.execution,
@@ -331,9 +359,9 @@ fn run_worker(
             &notify,
         ) {
             Ok(event) => event,
-            Err(error) => TaskEvent::Error(error),
+            Err(error) => WorkerEvent::Legacy(TaskEvent::Error(error)),
         };
-        if let TaskEvent::Error(message) = &event {
+        if let WorkerEvent::Legacy(TaskEvent::Error(message)) = &event {
             let managed = process
                 .as_ref()
                 .and_then(|worker| worker.managed_key.as_deref());
@@ -355,14 +383,17 @@ fn execute(
     process: &mut Option<WorkerProcess>,
     cancelled: &impl Fn() -> bool,
     deadline: Instant,
-    notify: &impl Fn(TaskEvent),
-) -> Result<TaskEvent, String> {
+    notify: &impl Fn(WorkerEvent),
+) -> Result<WorkerEvent, String> {
+    if let Some(event) = stop_requested(cancelled, deadline) {
+        return Ok(WorkerEvent::Legacy(event));
+    }
     let mut files = None;
     let invocation = execution.invocation;
     let mut inputs = Vec::with_capacity(invocation.attachments.len());
     for (index, attachment) in invocation.attachments.into_iter().enumerate() {
         if let Some(event) = stop_requested(cancelled, deadline) {
-            return Ok(event);
+            return Ok(WorkerEvent::Legacy(event));
         }
         inputs.push(match attachment {
             #[cfg(test)]
@@ -389,15 +420,14 @@ fn execute(
     }
 
     let request_id = number.to_string();
+    let rpc = matches!(invocation.kind, RequestKind::Rpc { .. });
     let request = Request {
         version: VERSION,
         request_id: request_id.clone(),
         command_id: invocation.command_id,
         attachments: inputs,
         query: invocation.query,
-        kind: invocation
-            .action
-            .map_or(RequestKind::Invoke, |action| RequestKind::Action { action }),
+        kind: invocation.kind,
     };
 
     let mut line = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
@@ -406,7 +436,7 @@ fn execute(
         return Err("插件输入过大。请缩小输入后重试。".into());
     }
     if let Some(event) = stop_requested(cancelled, deadline) {
-        return Ok(event);
+        return Ok(WorkerEvent::Legacy(event));
     }
     if process.as_mut().is_some_and(|worker| {
         worker.launch != execution.launch || !matches!(worker.child.try_wait(), Ok(None))
@@ -426,6 +456,7 @@ fn execute(
                 cancelled,
                 deadline,
                 notify,
+                rpc,
             )
         },
     );
@@ -433,7 +464,7 @@ fn execute(
         Ok(Supervised::Complete(event)) => Ok(event),
         Ok(Supervised::Interrupted(event)) => {
             *process = None;
-            Ok(event)
+            Ok(WorkerEvent::Legacy(event))
         }
         Err(error) => {
             if let Some(mut worker) = process.take() {
@@ -582,7 +613,7 @@ fn stop_requested(cancelled: &impl Fn() -> bool, deadline: Instant) -> Option<Ta
 }
 
 enum Supervised {
-    Complete(TaskEvent),
+    Complete(WorkerEvent),
     Interrupted(TaskEvent),
 }
 
@@ -591,7 +622,8 @@ fn supervise(
     request_id: &str,
     cancelled: &impl Fn() -> bool,
     deadline: Instant,
-    notify: &impl Fn(TaskEvent),
+    notify: &impl Fn(WorkerEvent),
+    rpc: bool,
 ) -> Result<Supervised, String> {
     loop {
         if let Some(event) = stop_requested(cancelled, deadline) {
@@ -604,15 +636,27 @@ fn supervise(
                     return Err("Python 响应的请求 ID 无效。".into());
                 }
                 match response.message {
-                    Message::Progress { message } => notify(TaskEvent::Progress(message)),
-                    Message::View { view } if view.valid() => notify(TaskEvent::View(view)),
-                    Message::View { .. } => return Err("Python 返回的面板视图无效。".into()),
-                    Message::Result { text } => {
-                        return Ok(Supervised::Complete(TaskEvent::Result(text)));
+                    Message::Progress { message } => {
+                        notify(WorkerEvent::Legacy(TaskEvent::Progress(message)))
+                    }
+                    Message::View { view } if !rpc && view.valid() => {
+                        notify(WorkerEvent::Legacy(TaskEvent::View(view)))
+                    }
+                    Message::Result { text } if !rpc => {
+                        return Ok(Supervised::Complete(WorkerEvent::Legacy(
+                            TaskEvent::Result(text),
+                        )));
+                    }
+                    Message::Stream { chunk } if rpc => notify(WorkerEvent::Stream(chunk)),
+                    Message::RpcResult { data } if rpc => {
+                        return Ok(Supervised::Complete(WorkerEvent::RpcResult(data)));
                     }
                     Message::Error { message } => {
-                        return Ok(Supervised::Complete(TaskEvent::Error(message)));
+                        return Ok(Supervised::Complete(WorkerEvent::Legacy(TaskEvent::Error(
+                            message,
+                        ))));
                     }
+                    _ => return Err("Python 返回的插件响应无效。".into()),
                 }
             }
             Err(RecvTimeoutError::Disconnected) => {
@@ -682,6 +726,32 @@ impl TaskFiles {
     #[cfg(test)]
     pub(crate) fn path(&self) -> &Path {
         &self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_translation_echo() -> Self {
+        let fixture = Self::for_test();
+        let plugin = fixture.path().join("translation");
+        fs::create_dir(&plugin).unwrap();
+        fs::write(
+            plugin.join("plugin.json"),
+            include_str!("../../plugins/translation/plugin.json"),
+        )
+        .unwrap();
+        fs::write(
+            plugin.join("main.py"),
+            r#"
+def services(params, reporter):
+    return [{"value": "echo", "label": "Echo"}]
+
+def translate(params, reporter):
+    return {"translation": "echo:" + params["source"]}
+
+METHODS = {"configured_services": services, "translate": translate}
+"#,
+        )
+        .unwrap();
+        fixture
     }
 
     fn create(request: u64) -> io::Result<Self> {

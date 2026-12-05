@@ -31,6 +31,32 @@ def on_action(command_id, attachments, query, action, reporter):
 def translate(command_id, attachments, query, service, target, progress):
     if command_id != "translate" or attachments or not query.strip():
         raise PluginError("请输入要翻译的文字。")
+    return translate_text(query, service, target, progress)["translation"]
+
+
+def translate_rpc(params, reporter):
+    if not isinstance(params, dict) or not all(
+        isinstance(params.get(field), str) for field in ("source", "target", "service")
+    ):
+        raise PluginError("翻译参数无效。")
+    return translate_text(params["source"], params["service"], params["target"], reporter.progress)
+
+
+def configured_services(_params, _reporter):
+    services = []
+    if os.environ.get(API_KEY_ENV, os.environ.get("XL_TOOLS_VOLCENGINE_API_KEY", "")).strip():
+        services.append({"value": "volcengine", "label": "火山引擎"})
+    if os.environ.get("AURIX_AZURE_TRANSLATOR_KEY", "").strip():
+        services.append({"value": "azure", "label": "Azure Translator"})
+    return services
+
+
+METHODS = {"translate": translate_rpc, "configured_services": configured_services}
+
+
+def translate_text(query, service, target, progress):
+    if not query.strip():
+        raise PluginError("请输入要翻译的文字。")
     if target not in TARGETS:
         raise PluginError("请选择受支持的目标语种。")
 
@@ -56,8 +82,12 @@ def translate(command_id, attachments, query, service, target, progress):
         raise PluginError("请选择受支持的翻译服务。")
 
     if target != "auto":
-        translation, _ = request(target)
-        return checked_translation(translation)
+        translation, detected = request(target)
+        return {
+            "translation": checked_translation(translation),
+            "sourceLanguage": detected if isinstance(detected, str) and detected.strip() else None,
+            "targetLanguage": target,
+        }
 
     # Choose a likely target for the first request, then use the detected source language.
     has_han = any(
@@ -72,7 +102,11 @@ def translate(command_id, attachments, query, service, target, progress):
     target_for_source = "en" if detected.lower().split("-", 1)[0] == "zh" else "zh"
     if target != target_for_source:
         translation, _ = request(target_for_source, detected)
-    return checked_translation(translation)
+    return {
+        "translation": checked_translation(translation),
+        "sourceLanguage": detected,
+        "targetLanguage": target_for_source,
+    }
 
 
 def checked_translation(translation):
