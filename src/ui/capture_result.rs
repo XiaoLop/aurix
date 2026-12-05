@@ -6,9 +6,11 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Align, Color32, Context, Layout, Pos2, Rect, RichText, Stroke, StrokeKind, TextureHandle,
-    Ui, UiBuilder, ViewportBuilder, ViewportId, pos2, vec2,
+    self, Align, Color32, Context, CornerRadius, CursorIcon, Layout, PointerButton, Pos2, Rect,
+    RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, UiBuilder, ViewportBuilder,
+    ViewportCommand, ViewportId, pos2, vec2,
 };
+use eframe::egui::viewport::ResizeDirection;
 use image::RgbaImage;
 
 use crate::{
@@ -17,8 +19,8 @@ use crate::{
 };
 
 use super::{
-    CORAL, CaptureMode, ISLAND_ACTIVE, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, MINT, MUTED,
-    RIM_SOFT, TEXT, preview::Preview,
+    CORAL, CaptureMode, ISLAND_ACTIVE, ISLAND_BG, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT,
+    MUTED, RIM, RIM_SOFT, TEXT, preview::Preview,
 };
 
 const HEADER_HEIGHT: f32 = 46.0;
@@ -106,6 +108,8 @@ impl CaptureResult {
             .with_title(title)
             .with_inner_size(size)
             .with_min_inner_size(vec2(520.0, 290.0).min(size))
+            .with_decorations(false)
+            .with_transparent(true)
             .with_always_on_top()
             .with_drag_and_drop(false);
         Self {
@@ -141,17 +145,18 @@ impl CaptureResult {
             self.viewport.clone(),
             move |ctx, _| {
                 let mut content = content.lock().unwrap();
-                if ctx.input_mut(|input| {
+                let mut close = ctx.input_mut(|input| {
                     input.viewport().close_requested()
                         || input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
-                }) {
+                });
+                if !close && let Some(content) = content.as_mut() {
+                    content.update(ctx, &registry.read().unwrap());
+                    close = content.draw(ctx);
+                }
+                if close {
                     *content = None;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                     wake_launcher();
-                }
-                if let Some(content) = content.as_mut() {
-                    content.update(ctx, &registry.read().unwrap());
-                    content.draw(ctx);
                 }
             },
         );
@@ -195,7 +200,7 @@ impl Content {
         }
     }
 
-    fn draw(&mut self, ctx: &Context) {
+    fn draw(&mut self, ctx: &Context) -> bool {
         if let Some((area, ref title, position)) = self.placement
             && area.place_named(title, position)
         {
@@ -206,10 +211,12 @@ impl Content {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.themed = true;
         }
+        let mut close_requested = false;
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(ISLAND_BG))
+            .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
             .show(ctx, |ui| {
-                let bounds = ui.max_rect();
+                let bounds = ui.max_rect().shrink(1.5);
+                let resizing = handle_window_resize(ctx, bounds);
                 let split = (bounds.left() + bounds.width() * 0.47).round();
                 let header_bottom = bounds.top() + HEADER_HEIGHT;
                 let footer_top = bounds.bottom() - FOOTER_HEIGHT;
@@ -219,7 +226,11 @@ impl Content {
                     pos2(split, bounds.bottom()),
                 );
                 let result = Rect::from_min_max(pos2(split, bounds.top()), bounds.right_bottom());
-                let tabs = Rect::from_min_max(result.min, pos2(result.right(), header_bottom));
+                let tabs = Rect::from_min_max(result.min, pos2(result.right() - 44.0, header_bottom));
+                let close_rect = Rect::from_center_size(
+                    pos2(result.right() - 23.0, bounds.top() + HEADER_HEIGHT * 0.5),
+                    vec2(26.0, 26.0),
+                );
                 let options_bottom = header_bottom + OPTIONS_HEIGHT;
                 let options = Rect::from_min_max(
                     pos2(split, header_bottom),
@@ -232,7 +243,17 @@ impl Content {
                 let footer = Rect::from_min_max(pos2(split, footer_top), result.right_bottom());
 
                 let painter = ui.painter();
-                painter.rect_filled(result, 0, ISLAND_SURFACE);
+                painter.rect_filled(bounds, CornerRadius::same(16), ISLAND_BG);
+                painter.rect_filled(
+                    result,
+                    CornerRadius {
+                        nw: 0,
+                        sw: 0,
+                        ne: 16,
+                        se: 16,
+                    },
+                    ISLAND_SURFACE,
+                );
                 let border = Stroke::new(1.0_f32, RIM_SOFT);
                 painter.vline(split, bounds.y_range(), border);
                 painter.hline(bounds.x_range(), header_bottom, border);
@@ -251,8 +272,37 @@ impl Content {
                         });
                     },
                 );
+                if !resizing && ui
+                    .interact(
+                        preview_header,
+                        egui::Id::new("capture-result-drag-left"),
+                        Sense::drag(),
+                    )
+                    .drag_started_by(PointerButton::Primary)
+                {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+
                 self.draw_preview(ui, preview.shrink(INSET));
                 self.draw_tabs(ui, tabs.shrink2(vec2(INSET, 0.0)));
+                let tabs_drag = Rect::from_min_max(
+                    pos2((tabs.left() + 150.0).min(tabs.right()), tabs.top()),
+                    tabs.right_bottom(),
+                );
+                if !resizing
+                    && tabs_drag.is_positive()
+                    && ui
+                        .interact(
+                            tabs_drag,
+                            egui::Id::new("capture-result-drag-right"),
+                            Sense::drag(),
+                        )
+                        .drag_started_by(PointerButton::Primary)
+                {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                close_requested = draw_close_button(ui, close_rect);
+
                 let options = options.shrink2(vec2(INSET, 0.0));
                 if self.showing_translation {
                     if matches!(self.source, Source::Recognized(_)) {
@@ -278,7 +328,27 @@ impl Content {
                     self.copied_until = ui.input(|input| input.time) + 1.6;
                     ui.ctx().request_repaint();
                 }
+
+                ui.painter().rect_stroke(
+                    bounds,
+                    CornerRadius::same(16),
+                    Stroke::new(1.1_f32, ISLAND_BG.blend(RIM)),
+                    StrokeKind::Inside,
+                );
+                if bounds.width() > 32.0 {
+                    ui.painter().line_segment(
+                        [
+                            pos2(bounds.left() + 16.0, bounds.top() + 0.5),
+                            pos2(bounds.right() - 16.0, bounds.top() + 0.5),
+                        ],
+                        Stroke::new(
+                            1.0_f32,
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 30),
+                        ),
+                    );
+                }
             });
+        close_requested
     }
 
     fn draw_preview(&self, ui: &Ui, area: Rect) {
@@ -546,6 +616,67 @@ impl Content {
     }
 }
 
+fn draw_close_button(ui: &mut Ui, rect: Rect) -> bool {
+    let id = ui.id().with("capture-result-close");
+    let response = ui.interact(rect, id, Sense::click());
+    let hover_t = ui
+        .ctx()
+        .animate_bool_responsive(id.with("hover"), response.hovered());
+    if hover_t > 0.01 {
+        ui.painter().rect_filled(
+            rect,
+            8,
+            CORAL.gamma_multiply(0.20 * hover_t).blend(ISLAND_HOVER.gamma_multiply(0.4)),
+        );
+        ui.painter().rect_stroke(
+            rect,
+            8,
+            Stroke::new(1.0_f32, CORAL.gamma_multiply(0.65 * hover_t)),
+            StrokeKind::Inside,
+        );
+    }
+    let color = MUTED.lerp_to_gamma(CORAL, hover_t);
+    let center = rect.center();
+    let stroke = Stroke::new(1.4_f32, color);
+    ui.painter()
+        .line_segment([center - vec2(4.0, 4.0), center + vec2(4.0, 4.0)], stroke);
+    ui.painter()
+        .line_segment([center + vec2(4.0, -4.0), center + vec2(-4.0, 4.0)], stroke);
+    response.on_hover_text("关闭 (Esc)").clicked()
+}
+
+fn handle_window_resize(ctx: &Context, shell: Rect) -> bool {
+    let (hover_pos, primary_pressed) =
+        ctx.input(|input| (input.pointer.hover_pos(), input.pointer.primary_pressed()));
+    let Some(pos) = hover_pos else {
+        return false;
+    };
+    let edge = 5.0;
+    let left = pos.x <= shell.left() + edge;
+    let right = pos.x >= shell.right() - edge;
+    let top = pos.y <= shell.top() + edge;
+    let bottom = pos.y >= shell.bottom() - edge;
+    let resize = match (left, right, top, bottom) {
+        (true, _, true, _) => Some((ResizeDirection::NorthWest, CursorIcon::ResizeNorthWest)),
+        (_, true, true, _) => Some((ResizeDirection::NorthEast, CursorIcon::ResizeNorthEast)),
+        (true, _, _, true) => Some((ResizeDirection::SouthWest, CursorIcon::ResizeSouthWest)),
+        (_, true, _, true) => Some((ResizeDirection::SouthEast, CursorIcon::ResizeSouthEast)),
+        (true, _, _, _) => Some((ResizeDirection::West, CursorIcon::ResizeWest)),
+        (_, true, _, _) => Some((ResizeDirection::East, CursorIcon::ResizeEast)),
+        (_, _, true, _) => Some((ResizeDirection::North, CursorIcon::ResizeNorth)),
+        (_, _, _, true) => Some((ResizeDirection::South, CursorIcon::ResizeSouth)),
+        _ => None,
+    };
+    if let Some((direction, cursor)) = resize {
+        ctx.set_cursor_icon(cursor);
+        if primary_pressed {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+        }
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,7 +755,9 @@ mod tests {
                 ],
                 ..Default::default()
             },
-            |ctx| content.draw(ctx),
+            |ctx| {
+                content.draw(ctx);
+            },
         );
         assert_eq!(content.copy_text(), Some("Revised capture\nSecond line"));
         content.showing_translation = true;

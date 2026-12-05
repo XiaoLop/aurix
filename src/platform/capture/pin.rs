@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::OsString,
     io,
     os::windows::ffi::OsStringExt,
@@ -17,9 +17,10 @@ use windows_sys::{
             HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, SetLastError, WPARAM,
         },
         Graphics::Gdi::{
-            BeginPaint, EndPaint, GetMonitorInfoW, HALFTONE, InvalidateRect,
-            MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, SRCCOPY,
-            SetBrushOrgEx, SetStretchBltMode, StretchBlt, UpdateWindow,
+            BeginPaint, BitBlt, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, EndPaint, GdiFlush,
+            GetMonitorInfoW, HALFTONE, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+            MonitorFromPoint, PAINTSTRUCT, SRCCOPY, SetBrushOrgEx, SetStretchBltMode, StretchBlt,
+            UpdateWindow,
         },
         System::SystemInformation::GetLocalTime,
         UI::{
@@ -27,19 +28,21 @@ use windows_sys::{
                 CommDlgExtendedError, GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR,
                 OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
             },
-            Input::KeyboardAndMouse::VK_ESCAPE,
+            Input::KeyboardAndMouse::{
+                TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
+            },
             WindowsAndMessaging::{
-                AppendMenuW, CREATESTRUCTW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-                DestroyMenu, DestroyWindow, GW_HWNDNEXT, GWL_EXSTYLE, GWLP_HINSTANCE,
-                GWLP_USERDATA, GetClientRect, GetCursorPos, GetMessagePos, GetSystemMetrics,
-                GetWindow, GetWindowLongPtrW, GetWindowRect, HTCAPTION, IDC_ARROW, IsWindowVisible,
-                LWA_ALPHA, LoadCursorW, MB_ICONERROR, MB_OK, MF_STRING, MessageBoxW,
-                RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-                SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-                ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_CLOSE,
-                WM_CONTEXTMENU, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL,
-                WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP,
+                CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDNEXT,
+                GWL_EXSTYLE, GWLP_HINSTANCE, GWLP_USERDATA, GetClientRect, GetCursorPos,
+                GetMessagePos, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
+                HTCAPTION, IDC_ARROW, IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW,
+                MB_ICONERROR, MB_OK, MessageBoxW, PostMessageW, RegisterClassW,
+                SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
+                SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+                WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_CONTEXTMENU, WM_ERASEBKGND, WM_KEYDOWN,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
+                WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP, WM_TIMER,
                 WM_WINDOWPOSCHANGED, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
                 WS_EX_TRANSPARENT, WS_POPUP,
             },
@@ -50,7 +53,43 @@ use windows_sys::{
 
 use crate::ui::CaptureMode;
 
-use super::{Bitmap, copy_image, save_image, wake_launcher};
+use super::{
+    Bitmap, copy_image, save_image,
+    surface::{
+        self, TopDownSurface, UiFonts, clamp_i32, dpi_for_point, point_in_rect, scale_dpi,
+        work_area_for_point,
+    },
+    wake_launcher,
+};
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_PIN_MENU_ACTION: u32 = 0x8001;
+const TIMER_HIDE_BADGE: usize = 1;
+const BADGE_TIMEOUT_MS: u32 = 1100;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PinAction {
+    Copy = 1,
+    Save = 2,
+    Close = 3,
+    Ocr = 4,
+    Translate = 5,
+    PassThrough = 6,
+}
+
+impl PinAction {
+    fn from_raw(value: usize) -> Option<Self> {
+        match value {
+            1 => Some(Self::Copy),
+            2 => Some(Self::Save),
+            3 => Some(Self::Close),
+            4 => Some(Self::Ocr),
+            5 => Some(Self::Translate),
+            6 => Some(Self::PassThrough),
+            _ => None,
+        }
+    }
+}
 
 pub(crate) struct PinnedCapture {
     window: HWND,
@@ -81,11 +120,21 @@ impl PinnedCapture {
         let initial_scale = initial_pin_scale(image.width(), image.height(), position);
         let initial_w = (f64::from(image.width()) * initial_scale).round().max(1.0) as i32;
         let initial_h = (f64::from(image.height()) * initial_scale).round().max(1.0) as i32;
+        let dpi = dpi_for_point(position);
         let view = Rc::new(PinView {
             bitmap,
             image,
             opacity: Cell::new(1.0),
             scale: Cell::new(initial_scale),
+            dpi,
+            fonts: UiFonts::new(dpi),
+            paint_surface: RefCell::new(None),
+            hud_buttons: RefCell::new(Vec::new()),
+            hovered_hud: Cell::new(None),
+            hovering: Cell::new(false),
+            tracking_leave: Cell::new(false),
+            show_badge: Cell::new(false),
+            menu_window: Cell::new(ptr::null_mut()),
             pass_through: Cell::new(false),
             result_request: Cell::new(None),
             closed: Cell::new(false),
@@ -146,6 +195,7 @@ impl PinnedCapture {
 
 impl Drop for PinnedCapture {
     fn drop(&mut self) {
+        self.view.close_menu();
         unsafe { DestroyWindow(self.window) };
     }
 }
@@ -166,11 +216,27 @@ fn initial_pin_scale(width: u32, height: u32, position: POINT) -> f64 {
         .clamp(0.1, 1.0)
 }
 
+#[derive(Clone, Copy)]
+struct HudButton {
+    action: PinAction,
+    rect: RECT,
+    label: &'static str,
+}
+
 struct PinView {
     bitmap: Bitmap,
     image: Arc<RgbaImage>,
     opacity: Cell<f64>,
     scale: Cell<f64>,
+    dpi: i32,
+    fonts: UiFonts,
+    paint_surface: RefCell<Option<TopDownSurface>>,
+    hud_buttons: RefCell<Vec<HudButton>>,
+    hovered_hud: Cell<Option<usize>>,
+    hovering: Cell<bool>,
+    tracking_leave: Cell<bool>,
+    show_badge: Cell<bool>,
+    menu_window: Cell<HWND>,
     pass_through: Cell<bool>,
     result_request: Cell<Option<CaptureMode>>,
     closed: Cell<bool>,
@@ -208,7 +274,19 @@ fn keep_below_launcher(window: HWND, launcher_windows: [HWND; 3]) {
 }
 
 impl PinView {
+    fn s(&self, v: i32) -> i32 {
+        scale_dpi(v, self.dpi)
+    }
+
+    fn close_menu(&self) {
+        let menu = self.menu_window.replace(ptr::null_mut());
+        if !menu.is_null() {
+            unsafe { DestroyWindow(menu) };
+        }
+    }
+
     fn close(&self, window: HWND) {
+        self.close_menu();
         if !self.closed.replace(true) {
             unsafe { ShowWindow(window, SW_HIDE) };
             wake_launcher(self.launcher, &self.ctx);
@@ -220,24 +298,177 @@ impl PinView {
         unsafe {
             let dc = BeginPaint(window, &mut paint);
             let mut rect = RECT::default();
-            if GetClientRect(window, &mut rect) != 0 {
-                SetStretchBltMode(dc, HALFTONE);
-                SetBrushOrgEx(dc, 0, 0, ptr::null_mut());
-                StretchBlt(
-                    dc,
-                    0,
-                    0,
-                    rect.right,
-                    rect.bottom,
-                    self.bitmap.dc(),
-                    0,
-                    0,
-                    self.image.width() as i32,
-                    self.image.height() as i32,
-                    SRCCOPY,
-                );
+            if GetClientRect(window, &mut rect) != 0 && rect.right > 0 && rect.bottom > 0 {
+                let w = rect.right;
+                let h = rect.bottom;
+                let mut guard = self.paint_surface.borrow_mut();
+                let needs_new = guard
+                    .as_ref()
+                    .is_none_or(|s| s.width != w as usize || s.height != h as usize);
+                if needs_new {
+                    *guard = TopDownSurface::new(w as u32, h as u32).ok();
+                }
+                if let Some(surface) = guard.as_mut() {
+                    let s_dc = surface.dc();
+                    SetStretchBltMode(s_dc, HALFTONE);
+                    SetBrushOrgEx(s_dc, 0, 0, ptr::null_mut());
+                    StretchBlt(
+                        s_dc,
+                        0,
+                        0,
+                        w,
+                        h,
+                        self.bitmap.dc(),
+                        0,
+                        0,
+                        self.image.width() as i32,
+                        self.image.height() as i32,
+                        SRCCOPY,
+                    );
+                    GdiFlush();
+
+                    // Crisp 1px perimeter border so the pin never disappears into matching backgrounds.
+                    let border_col = if self.hovering.get() {
+                        surface::MINT
+                    } else {
+                        surface::BORDER
+                    };
+                    surface.fill_rect_solid(RECT { left: 0, top: 0, right: w, bottom: 1 }, border_col);
+                    surface.fill_rect_solid(RECT { left: 0, top: h - 1, right: w, bottom: h }, border_col);
+                    surface.fill_rect_solid(RECT { left: 0, top: 0, right: 1, bottom: h }, border_col);
+                    surface.fill_rect_solid(RECT { left: w - 1, top: 0, right: w, bottom: h }, border_col);
+
+                    let mut buttons = self.hud_buttons.borrow_mut();
+                    buttons.clear();
+                    let s = |v: i32| self.s(v);
+                    if self.hovering.get() && w >= s(172) && h >= s(52) {
+                        let pad = s(4);
+                        let gap = s(2);
+                        let btn_h = s(22);
+                        let pill_h = btn_h + pad * 2;
+                        let specs = [
+                            (PinAction::Copy, "复制"),
+                            (PinAction::Ocr, "识字"),
+                            (PinAction::Translate, "翻译"),
+                            (PinAction::Close, "✕"),
+                        ];
+                        let mut widths = [0_i32; 4];
+                        let mut total_w = pad * 2 + gap * 3;
+                        for (i, (_, label)) in specs.iter().enumerate() {
+                            let sz = surface.measure_text(self.fonts.small, label);
+                            let bw = (sz.cx + s(12)).max(s(24));
+                            widths[i] = bw;
+                            total_w += bw;
+                        }
+                        let margin = s(8);
+                        let pill_rect = RECT {
+                            left: w - margin - total_w,
+                            top: margin,
+                            right: w - margin,
+                            bottom: margin + pill_h,
+                        };
+                        surface.fill_rounded_rect(pill_rect, s(7), surface::BG, surface::BORDER);
+                        let mut bx = pill_rect.left + pad;
+                        let hovered = self.hovered_hud.get();
+                        for (i, (action, label)) in specs.iter().enumerate() {
+                            let b_rect = RECT {
+                                left: bx,
+                                top: pill_rect.top + pad,
+                                right: bx + widths[i],
+                                bottom: pill_rect.top + pad + btn_h,
+                            };
+                            if hovered == Some(i) {
+                                let (fill, stroke) = if *action == PinAction::Close {
+                                    ([52, 28, 36], surface::CORAL)
+                                } else {
+                                    (surface::HOVER, surface::BORDER)
+                                };
+                                surface.fill_rounded_rect(b_rect, s(5), fill, stroke);
+                            }
+                            buttons.push(HudButton {
+                                action: *action,
+                                rect: b_rect,
+                                label,
+                            });
+                            bx += widths[i] + gap;
+                        }
+                        GdiFlush();
+                        for (i, btn) in buttons.iter().enumerate() {
+                            let col = if btn.action == PinAction::Close {
+                                surface::CORAL
+                            } else if hovered == Some(i) {
+                                surface::MINT
+                            } else {
+                                surface::TEXT
+                            };
+                            surface.draw_text(
+                                self.fonts.small,
+                                btn.label,
+                                btn.rect,
+                                col,
+                                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                            );
+                        }
+                    }
+
+                    if self.show_badge.get() && w >= s(90) && h >= s(38) {
+                        let scale_pct = (self.scale.get() * 100.0).round() as i32;
+                        let opacity_pct = (self.opacity.get() * 100.0).round() as i32;
+                        let text = if opacity_pct < 99 {
+                            format!("{scale_pct}% · α {opacity_pct}%")
+                        } else {
+                            format!("{scale_pct}%")
+                        };
+                        let sz = surface.measure_text(self.fonts.small, &text);
+                        let bw = sz.cx + s(16);
+                        let bh = s(24);
+                        let margin = s(8);
+                        let badge_rect = RECT {
+                            left: margin,
+                            top: h - margin - bh,
+                            right: margin + bw,
+                            bottom: h - margin,
+                        };
+                        surface.fill_rounded_rect(badge_rect, s(6), surface::BG, surface::BORDER);
+                        GdiFlush();
+                        surface.draw_text(
+                            self.fonts.small,
+                            &text,
+                            badge_rect,
+                            surface::CYAN,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+                    }
+
+                    GdiFlush();
+                    BitBlt(dc, 0, 0, w, h, s_dc, 0, 0, SRCCOPY);
+                } else {
+                    SetStretchBltMode(dc, HALFTONE);
+                    SetBrushOrgEx(dc, 0, 0, ptr::null_mut());
+                    StretchBlt(
+                        dc,
+                        0,
+                        0,
+                        w,
+                        h,
+                        self.bitmap.dc(),
+                        0,
+                        0,
+                        self.image.width() as i32,
+                        self.image.height() as i32,
+                        SRCCOPY,
+                    );
+                }
             }
             EndPaint(window, &paint);
+        }
+    }
+
+    fn show_hud_badge(&self, window: HWND) {
+        self.show_badge.set(true);
+        unsafe {
+            SetTimer(window, TIMER_HIDE_BADGE, BADGE_TIMEOUT_MS, None);
+            InvalidateRect(window, ptr::null(), 0);
         }
     }
 
@@ -249,7 +480,9 @@ impl PinView {
         cursor: POINT,
     ) -> io::Result<()> {
         if adjust_opacity {
-            return self.set_opacity(window, (self.opacity.get() + 0.08 * steps).clamp(0.2, 1.0));
+            self.set_opacity(window, (self.opacity.get() + 0.08 * steps).clamp(0.2, 1.0))?;
+            self.show_hud_badge(window);
+            return Ok(());
         }
         let mut rect = RECT::default();
         if unsafe { GetWindowRect(window, &mut rect) } == 0 {
@@ -297,7 +530,7 @@ impl PinView {
             return Err(io::Error::last_os_error());
         }
         self.scale.set(scale);
-        unsafe { InvalidateRect(window, ptr::null(), 0) };
+        self.show_hud_badge(window);
         Ok(())
     }
 
@@ -331,6 +564,11 @@ impl PinView {
             }
         }
         self.pass_through.set(enabled);
+        if enabled {
+            self.hovering.set(false);
+            self.hovered_hud.set(None);
+            unsafe { InvalidateRect(window, ptr::null(), 0) };
+        }
         Ok(())
     }
 
@@ -339,66 +577,272 @@ impl PinView {
         wake_launcher(self.launcher, &self.ctx);
     }
 
-    fn menu(&self, window: HWND) -> io::Result<()> {
-        const COPY: u32 = 1;
-        const SAVE: u32 = 2;
-        const CLOSE: u32 = 3;
-        const OCR: u32 = 4;
-        const TRANSLATE: u32 = 5;
-        const PASS_THROUGH: u32 = 6;
-
-        let mut cursor = POINT::default();
-        if unsafe { GetCursorPos(&mut cursor) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let menu = unsafe { CreatePopupMenu() };
-        if menu.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let action = unsafe {
-            let added = [
-                (COPY, w!("复制")),
-                (SAVE, w!("保存")),
-                (OCR, w!("识别文字 (OCR)")),
-                (TRANSLATE, w!("翻译")),
-                (PASS_THROUGH, w!("鼠标穿透（在托盘恢复）")),
-                (CLOSE, w!("关闭")),
-            ]
-            .into_iter()
-            .all(|(id, title)| AppendMenuW(menu, MF_STRING, id as usize, title) != 0);
-            let action = if added {
-                SetForegroundWindow(window);
-                Ok(TrackPopupMenu(
-                    menu,
-                    TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-                    cursor.x,
-                    cursor.y,
-                    0,
-                    window,
-                    ptr::null(),
-                ) as u32)
-            } else {
-                Err(io::Error::last_os_error())
-            };
-            DestroyMenu(menu);
-            action?
-        };
+    fn execute_action(&self, window: HWND, action: PinAction) -> io::Result<()> {
         if self.closed.get() {
             return Ok(());
         }
         match action {
-            COPY => copy_image(&self.image)?,
-            SAVE => {
+            PinAction::Copy => copy_image(&self.image)?,
+            PinAction::Save => {
                 save_image(window, &self.image)?;
             }
-            OCR => self.request_result(CaptureMode::Ocr),
-            TRANSLATE => self.request_result(CaptureMode::Translate),
-            PASS_THROUGH => self.set_pass_through(window, true)?,
-            CLOSE => self.close(window),
-            _ => {}
+            PinAction::Ocr => self.request_result(CaptureMode::Ocr),
+            PinAction::Translate => self.request_result(CaptureMode::Translate),
+            PinAction::PassThrough => self.set_pass_through(window, true)?,
+            PinAction::Close => self.close(window),
         }
         Ok(())
     }
+
+    fn menu(&self, window: HWND) -> io::Result<()> {
+        self.close_menu();
+        let mut cursor = POINT::default();
+        if unsafe { GetCursorPos(&mut cursor) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let instance = unsafe { GetWindowLongPtrW(window, GWLP_HINSTANCE) as HINSTANCE };
+        register_menu_class(instance)?;
+        let dpi = dpi_for_point(cursor);
+        let work = work_area_for_point(cursor);
+        let s = |v: i32| scale_dpi(v, dpi);
+        let width = s(198);
+        let row_h = s(30);
+        let pad = s(6);
+        let sep_h = s(7);
+        let items = [
+            (PinAction::Copy, "复制"),
+            (PinAction::Save, "保存"),
+            (PinAction::Ocr, "识别文字 (OCR)"),
+            (PinAction::Translate, "翻译"),
+            (PinAction::PassThrough, "鼠标穿透（在托盘恢复）"),
+            (PinAction::Close, "关闭"),
+        ];
+        let height = pad * 2 + row_h * items.len() as i32 + sep_h;
+        let x = clamp_i32(cursor.x, work.left + s(4), work.right - width - s(4));
+        let y = if cursor.y + height <= work.bottom - s(4) {
+            cursor.y
+        } else {
+            (cursor.y - height).max(work.top + s(4))
+        };
+
+        let mut hit_rects = Vec::with_capacity(items.len());
+        let mut cy = pad;
+        for (idx, (action, label)) in items.into_iter().enumerate() {
+            if idx == 5 {
+                cy += sep_h;
+            }
+            hit_rects.push((
+                action,
+                label,
+                RECT {
+                    left: pad,
+                    top: cy,
+                    right: width - pad,
+                    bottom: cy + row_h,
+                },
+            ));
+            cy += row_h;
+        }
+
+        let menu_state = Box::new(PinMenu {
+            owner: window,
+            dpi,
+            pos: POINT { x, y },
+            fonts: UiFonts::new(dpi),
+            surface: RefCell::new(TopDownSurface::new(width as u32, height as u32)?),
+            items: hit_rects,
+            sep_y: pad + row_h * 5 + sep_h / 2,
+            hovered: Cell::new(None),
+            tracking_leave: Cell::new(false),
+        });
+        let menu_hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+                w!("AurixPinMenu"),
+                w!(""),
+                WS_POPUP,
+                x,
+                y,
+                width,
+                height,
+                window,
+                ptr::null_mut(),
+                instance,
+                ptr::from_ref(menu_state.as_ref()).cast(),
+            )
+        };
+        if menu_hwnd.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // Ownership transfers to `WM_NCDESTROY` on `menu_hwnd`.
+        let raw = Box::into_raw(menu_state);
+        unsafe { (*raw).paint(menu_hwnd) };
+        self.menu_window.set(menu_hwnd);
+        unsafe {
+            ShowWindow(menu_hwnd, SW_SHOWNOACTIVATE);
+            SetForegroundWindow(menu_hwnd);
+        }
+        Ok(())
+    }
+}
+
+struct PinMenu {
+    owner: HWND,
+    dpi: i32,
+    pos: POINT,
+    fonts: UiFonts,
+    surface: RefCell<TopDownSurface>,
+    items: Vec<(PinAction, &'static str, RECT)>,
+    sep_y: i32,
+    hovered: Cell<Option<usize>>,
+    tracking_leave: Cell<bool>,
+}
+
+impl PinMenu {
+    fn item_at(&self, pt: POINT) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|(_, _, rect)| point_in_rect(pt, *rect))
+    }
+
+    fn paint(&self, window: HWND) {
+        let Ok(mut surface) = self.surface.try_borrow_mut() else {
+            return;
+        };
+        let s = |v: i32| scale_dpi(v, self.dpi);
+        let w = surface.width as i32;
+        surface.fill_solid(surface::SURFACE);
+        let hovered = self.hovered.get();
+        for (idx, (action, _, rect)) in self.items.iter().enumerate() {
+            if hovered == Some(idx) {
+                let (fill, stroke) = if *action == PinAction::Close {
+                    ([46, 26, 33], [140, 68, 82])
+                } else {
+                    (surface::HOVER, surface::BORDER)
+                };
+                surface.fill_rounded_rect(*rect, s(6), fill, stroke);
+            }
+        }
+        surface.fill_rect_solid(
+            RECT {
+                left: s(10),
+                top: self.sep_y,
+                right: w - s(10),
+                bottom: self.sep_y + 1,
+            },
+            surface::BORDER,
+        );
+        unsafe { GdiFlush() };
+        for (idx, (action, label, rect)) in self.items.iter().enumerate() {
+            let color = if *action == PinAction::Close {
+                surface::CORAL
+            } else if hovered == Some(idx) {
+                surface::MINT
+            } else {
+                surface::TEXT
+            };
+            let mut text_rect = *rect;
+            text_rect.left += s(10);
+            surface.draw_text(
+                self.fonts.small,
+                label,
+                text_rect,
+                color,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+        unsafe { GdiFlush() };
+        surface.apply_rounded_card_mask(s(10), 248, [255, 255, 255, 42]);
+        let _ = surface.present(window, self.pos);
+    }
+}
+
+fn register_menu_class(instance: HINSTANCE) -> io::Result<()> {
+    static CLASS: OnceLock<Result<(), i32>> = OnceLock::new();
+    (*CLASS.get_or_init(|| {
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(menu_proc),
+            hInstance: instance,
+            hCursor: unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW) },
+            lpszClassName: w!("AurixPinMenu"),
+            ..Default::default()
+        };
+        if unsafe { RegisterClassW(&class) } == 0 {
+            Err(io::Error::last_os_error().raw_os_error().unwrap_or(1))
+        } else {
+            Ok(())
+        }
+    }))
+    .map_err(io::Error::from_raw_os_error)
+}
+
+unsafe extern "system" fn menu_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_NCCREATE {
+        let create = unsafe { &*(lparam as *const CREATESTRUCTW) };
+        unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize) };
+        return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+    }
+    let ptr_menu = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *mut PinMenu;
+    let Some(menu) = (unsafe { ptr_menu.as_ref() }) else {
+        return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+    };
+    match message {
+        WM_MOUSEMOVE => {
+            if !menu.tracking_leave.replace(true) {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: window,
+                    dwHoverTime: 0,
+                };
+                unsafe { TrackMouseEvent(&mut track) };
+            }
+            let pt = POINT {
+                x: i32::from(lparam as i16),
+                y: i32::from((lparam >> 16) as i16),
+            };
+            let hovered = menu.item_at(pt);
+            if menu.hovered.replace(hovered) != hovered {
+                menu.paint(window);
+            }
+        }
+        WM_MOUSELEAVE => {
+            menu.tracking_leave.set(false);
+            if menu.hovered.replace(None).is_some() {
+                menu.paint(window);
+            }
+        }
+        WM_LBUTTONUP => {
+            let pt = POINT {
+                x: i32::from(lparam as i16),
+                y: i32::from((lparam >> 16) as i16),
+            };
+            let action = menu.item_at(pt).map(|i| menu.items[i].0);
+            let owner = menu.owner;
+            unsafe { DestroyWindow(window) };
+            if let Some(action) = action {
+                unsafe { PostMessageW(owner, WM_PIN_MENU_ACTION, action as usize, 0) };
+            }
+        }
+        WM_KEYDOWN if wparam == usize::from(VK_ESCAPE) => {
+            unsafe { DestroyWindow(window) };
+        }
+        WM_ACTIVATE if (wparam & 0xffff) as u32 == WA_INACTIVE => {
+            unsafe { DestroyWindow(window) };
+        }
+        WM_NCDESTROY => {
+            unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, 0) };
+            unsafe { drop(Box::from_raw(ptr_menu)) };
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+    0
 }
 
 fn format_save_filename(time: &SYSTEMTIME) -> String {
@@ -470,6 +914,18 @@ fn register_window(instance: HINSTANCE) -> io::Result<()> {
     .map_err(io::Error::from_raw_os_error)
 }
 
+fn show_pin_error(window: HWND, error: &io::Error) {
+    let message: Vec<u16> = error.to_string().encode_utf16().chain([0]).collect();
+    unsafe {
+        MessageBoxW(
+            window,
+            message.as_ptr(),
+            w!("AURIX 贴图"),
+            MB_ICONERROR | MB_OK,
+        )
+    };
+}
+
 unsafe extern "system" fn window_proc(
     window: HWND,
     message: u32,
@@ -493,6 +949,42 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_ERASEBKGND => return 1,
         WM_PAINT => view.paint(window),
+        WM_TIMER if wparam == TIMER_HIDE_BADGE => {
+            unsafe { KillTimer(window, TIMER_HIDE_BADGE) };
+            view.show_badge.set(false);
+            unsafe { InvalidateRect(window, ptr::null(), 0) };
+        }
+        WM_MOUSEMOVE => {
+            if !view.tracking_leave.replace(true) {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: window,
+                    dwHoverTime: 0,
+                };
+                unsafe { TrackMouseEvent(&mut track) };
+            }
+            let pt = POINT {
+                x: i32::from(lparam as i16),
+                y: i32::from((lparam >> 16) as i16),
+            };
+            let hovered = view
+                .hud_buttons
+                .borrow()
+                .iter()
+                .position(|btn| point_in_rect(pt, btn.rect));
+            let changed = !view.hovering.replace(true) || view.hovered_hud.replace(hovered) != hovered;
+            if changed {
+                unsafe { InvalidateRect(window, ptr::null(), 0) };
+            }
+        }
+        WM_MOUSELEAVE => {
+            view.tracking_leave.set(false);
+            let changed = view.hovering.replace(false) || view.hovered_hud.take().is_some();
+            if changed {
+                unsafe { InvalidateRect(window, ptr::null(), 0) };
+            }
+        }
         WM_MOUSEWHEEL => {
             const CONTROL: usize = 0x0008;
             let steps = f64::from((wparam >> 16) as i16) / 120.0;
@@ -505,6 +997,22 @@ unsafe extern "system" fn window_proc(
             }
         }
         WM_LBUTTONDOWN => {
+            let pt = POINT {
+                x: i32::from(lparam as i16),
+                y: i32::from((lparam >> 16) as i16),
+            };
+            let clicked = view
+                .hud_buttons
+                .borrow()
+                .iter()
+                .find(|btn| point_in_rect(pt, btn.rect))
+                .map(|btn| btn.action);
+            if let Some(action) = clicked {
+                if let Err(error) = view.execute_action(window, action) {
+                    show_pin_error(window, &error);
+                }
+                return 0;
+            }
             // Let Windows move the borderless window as if its title bar were dragged.
             return unsafe {
                 DefWindowProcW(
@@ -515,17 +1023,18 @@ unsafe extern "system" fn window_proc(
                 )
             };
         }
+        WM_LBUTTONUP => {}
         WM_RBUTTONUP | WM_CONTEXTMENU => {
             if let Err(error) = view.menu(window) {
-                let message: Vec<u16> = error.to_string().encode_utf16().chain([0]).collect();
-                unsafe {
-                    MessageBoxW(
-                        window,
-                        message.as_ptr(),
-                        w!("AURIX 贴图"),
-                        MB_ICONERROR | MB_OK,
-                    )
-                };
+                show_pin_error(window, &error);
+            }
+        }
+        WM_PIN_MENU_ACTION => {
+            view.menu_window.set(ptr::null_mut());
+            if let Some(action) = PinAction::from_raw(wparam)
+                && let Err(error) = view.execute_action(window, action)
+            {
+                show_pin_error(window, &error);
             }
         }
         WM_CLOSE => view.close(window),
@@ -538,6 +1047,7 @@ unsafe extern "system" fn window_proc(
             return result;
         }
         WM_NCDESTROY => {
+            view.close_menu();
             view.closed.set(true);
             unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, 0) };
             return unsafe { DefWindowProcW(window, message, wparam, lparam) };

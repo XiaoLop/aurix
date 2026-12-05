@@ -71,6 +71,7 @@ pub(super) struct Stitcher {
     frame_height: usize,
     rows: Vec<u8>,
     previous: FrameSignatures,
+    discarded_viewport: Option<Vec<u64>>,
     undo_stack: Vec<UndoEntry>,
     limit_reached: bool,
 }
@@ -82,6 +83,7 @@ impl Stitcher {
             frame_height: height,
             rows: Vec::with_capacity(pixels.len()),
             previous: FrameSignatures::from_bgra_bottom_up(pixels, width),
+            discarded_viewport: None,
             undo_stack: Vec::new(),
             limit_reached: false,
         };
@@ -105,7 +107,9 @@ impl Stitcher {
         let entry = self.undo_stack.pop()?;
         self.rows.truncate(entry.keep_bytes);
         self.rows.extend_from_slice(&entry.replaced_tail);
-        self.previous = entry.previous;
+        let discarded = std::mem::replace(&mut self.previous, entry.previous);
+        // A second undo still leaves the same viewport visible on screen.
+        self.discarded_viewport.get_or_insert(discarded.hashes);
         self.limit_reached = false;
         Some(Progress::Ready(self.height()))
     }
@@ -116,6 +120,10 @@ impl Stitcher {
         }
         let current = FrameSignatures::from_bgra_bottom_up(pixels, self.width);
         let height = self.height();
+        if self.discarded_viewport.as_ref() == Some(&current.hashes) {
+            return Progress::Ready(height);
+        }
+        self.discarded_viewport = None;
         if self.previous.hashes == current.hashes {
             return Progress::Ready(height);
         }
@@ -649,5 +657,25 @@ mod tests {
         assert!(!stitcher.can_undo());
         let expected: Vec<_> = header.into_iter().chain(0..70).chain(footer).collect();
         assert_eq!(row_ids(&stitcher.finish()), expected);
+    }
+
+    #[test]
+    fn sampling_the_same_viewport_after_undo_does_not_restore_discarded_rows() {
+        let first = viewport(0, &[], &[]);
+        let second = viewport(30, &[], &[]);
+        let third = viewport(50, &[], &[]);
+        let mut stitcher = Stitcher::new(WIDTH, HEIGHT, &first);
+        assert_eq!(stitcher.update(&second), Progress::Ready(110));
+        assert_eq!(stitcher.update(&third), Progress::Ready(130));
+
+        assert_eq!(stitcher.undo(), Some(Progress::Ready(110)));
+        assert_eq!(stitcher.update(&third), Progress::Ready(110));
+        assert_eq!(stitcher.undo(), Some(Progress::Ready(80)));
+        assert_eq!(stitcher.update(&third), Progress::Ready(80));
+        assert_eq!(stitcher.update(&third), Progress::Ready(80));
+
+        assert_eq!(stitcher.update(&first), Progress::Ready(80));
+        assert_eq!(stitcher.update(&second), Progress::Ready(110));
+        assert_eq!(row_ids(&stitcher.finish()), (0..110).collect::<Vec<_>>());
     }
 }

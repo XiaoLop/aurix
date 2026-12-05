@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     io,
     path::PathBuf,
     ptr,
@@ -14,10 +14,10 @@ use windows_sys::{
         Graphics::{
             Dwm::DwmFlush,
             Gdi::{
-                BLACK_BRUSH, BeginPaint, BitBlt, CAPTUREBLT, COMPLEXREGION, CreateRectRgn,
-                DeleteObject, EndPaint, FillRect, FrameRect, GdiFlush, GetDC, GetStockObject,
-                GetUpdateRgn, InvalidateRect, PAINTSTRUCT, RGN_ERROR, ReleaseDC, SRCCOPY,
-                SelectClipRgn, UpdateWindow, WHITE_BRUSH,
+                BeginPaint, BitBlt, CAPTUREBLT, COMPLEXREGION, CreateRectRgn, DT_CENTER, DT_LEFT,
+                DT_SINGLELINE, DT_VCENTER, DeleteObject, EndPaint, GdiFlush, GetDC, GetUpdateRgn,
+                HDC, InvalidateRect, PAINTSTRUCT, RGN_ERROR, ReleaseDC, SRCCOPY, SelectClipRgn,
+                UpdateWindow,
             },
         },
         UI::{
@@ -27,10 +27,10 @@ use windows_sys::{
             WindowsAndMessaging::{
                 CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HINSTANCE,
                 GWLP_USERDATA, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, IDC_CROSS,
-                LoadCursorW, RegisterClassW, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG,
+                LoadCursorW, PostMessageW, RegisterClassW, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG,
                 SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOW,
                 SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
-                WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE, WM_ERASEBKGND,
+                WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE, WM_ERASEBKGND,
                 WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT,
                 WM_RBUTTONDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
@@ -45,7 +45,13 @@ use super::{layered_window::Bitmap, wake_launcher};
 
 mod pin;
 mod scroll;
+mod surface;
+const WM_START_SCROLL_CAPTURE: u32 = WM_APP + 1;
 pub(crate) use pin::PinnedCapture;
+use surface::{
+    TopDownSurface, UiFonts, clamp_i32, dpi_for_point, eq_point, eq_rect, scale_dpi,
+    work_area_for_point,
+};
 
 pub(crate) fn copy_image(image: &RgbaImage) -> io::Result<()> {
     arboard::Clipboard::new()
@@ -181,21 +187,17 @@ impl Capture {
             })));
         }
 
-        let screen_rect = RECT {
-            left: position.x,
-            top: position.y,
-            right: origin.x + rect.right,
-            bottom: origin.y + rect.bottom,
-        };
-        let (launcher, ctx) = (capture.overlay.launcher, capture.overlay.ctx.clone());
-        self.stage = Stage::Finished;
-        match scroll::ScrollCapture::start(launcher, ctx, screen_rect) {
-            Ok(capture) => {
-                self.stage = Stage::Scrolling(capture);
-                None
+        let start = capture.overlay.scroll_start.borrow_mut().take()?;
+        let mut capture = match start {
+            Ok(capture) => capture,
+            Err(error) => {
+                self.stage = Stage::Finished;
+                return Some(Err(error));
             }
-            Err(error) => Some(Err(error)),
-        }
+        };
+        let result = capture.result();
+        self.stage = Stage::Scrolling(capture);
+        result
     }
 }
 
@@ -236,18 +238,30 @@ impl RegionCapture {
             },
         )?;
         dim_bitmap(desktop.pixels(), dimmed.pixels_mut());
-        let mut cursor = POINT::default();
-        let cursor = (unsafe { GetCursorPos(&mut cursor) } != 0).then(|| POINT {
-            x: cursor.x - origin.x,
-            y: cursor.y - origin.y,
+        let mut screen_cursor = POINT::default();
+        let has_cursor = unsafe { GetCursorPos(&mut screen_cursor) } != 0;
+        let cursor = has_cursor.then(|| POINT {
+            x: screen_cursor.x - origin.x,
+            y: screen_cursor.y - origin.y,
         });
+        let monitor_pt = if has_cursor { screen_cursor } else { origin };
+        let dpi = dpi_for_point(monitor_pt);
+        let work_screen = work_area_for_point(monitor_pt);
+        let work_client = RECT {
+            left: (work_screen.left - origin.x).clamp(0, width),
+            top: (work_screen.top - origin.y).clamp(0, height),
+            right: (work_screen.right - origin.x).clamp(0, width),
+            bottom: (work_screen.bottom - origin.y).clamp(0, height),
+        };
+        let hud = HudState::new(dpi, work_client)?;
         let overlay = Box::new(Overlay {
             desktop,
             dimmed,
-            frame,
+            frame: RefCell::new(frame),
             origin,
             width,
             height,
+            dpi,
             launcher,
             ctx,
             mode,
@@ -260,7 +274,9 @@ impl RegionCapture {
                 }
             },
             rect: Cell::new(None),
+            hud: RefCell::new(hud),
             outcome: Cell::new(None),
+            scroll_start: RefCell::new(None),
         });
         let window = unsafe {
             CreateWindowExW(
@@ -302,21 +318,27 @@ fn copy_screen(target: &Bitmap, area: RECT) -> io::Result<()> {
         if screen.is_null() {
             return Err(io::Error::last_os_error());
         }
+        let result = copy_region(target, screen, area, SRCCOPY | CAPTUREBLT);
+        ReleaseDC(ptr::null_mut(), screen);
+        result
+    }
+}
+
+fn copy_region(target: &Bitmap, source: HDC, area: RECT, operation: u32) -> io::Result<()> {
+    unsafe {
         let copied = BitBlt(
             target.dc(),
             0,
             0,
             area.right - area.left,
             area.bottom - area.top,
-            screen,
+            source,
             area.left,
             area.top,
-            SRCCOPY | CAPTUREBLT,
+            operation,
         );
-        let error = io::Error::last_os_error();
-        ReleaseDC(ptr::null_mut(), screen);
         if copied == 0 {
-            return Err(error);
+            return Err(io::Error::last_os_error());
         }
         // Complete the blit before reading the snapshot's pixels.
         GdiFlush();
@@ -324,13 +346,275 @@ fn copy_screen(target: &Bitmap, area: RECT) -> io::Result<()> {
     Ok(())
 }
 
+struct HudState {
+    fonts: UiFonts,
+    dpi: i32,
+    guide_surface: TopDownSurface,
+    guide_rect: RECT,
+    cursor_surface: TopDownSurface,
+    size_surface: TopDownSurface,
+    painted_rects: Vec<RECT>,
+}
+
+impl HudState {
+    fn new(dpi: i32, work_client: RECT) -> io::Result<Self> {
+        let s = |v: i32| scale_dpi(v, dpi);
+        let fonts = UiFonts::new(dpi);
+        let guide_text = "左键拖拽框选 · 按住 Shift 贴图 · Esc / 右键 取消";
+        let probe = TopDownSurface::new(1, 1)?;
+        let text_size = probe.measure_text(fonts.small, guide_text);
+        let guide_w =
+            (text_size.cx + s(28)).min((work_client.right - work_client.left - s(24)).max(s(120)));
+        let guide_h = s(30);
+        let mut guide_surface = TopDownSurface::new(guide_w as u32, guide_h as u32)?;
+        guide_surface.fill_solid(surface::SURFACE);
+        guide_surface.draw_text(
+            fonts.small,
+            guide_text,
+            RECT {
+                left: s(10),
+                top: 0,
+                right: guide_w - s(10),
+                bottom: guide_h,
+            },
+            surface::TEXT,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        guide_surface.apply_rounded_card_mask(guide_h / 2, 236, [255, 255, 255, 42]);
+
+        let guide_x = (work_client.left + work_client.right - guide_w) / 2;
+        let guide_y = (work_client.top + s(14)).min(work_client.bottom - guide_h);
+        let guide_rect = RECT {
+            left: guide_x,
+            top: guide_y,
+            right: guide_x + guide_w,
+            bottom: guide_y + guide_h,
+        };
+
+        let cursor_surface = TopDownSurface::new(s(190).max(1) as u32, s(30).max(1) as u32)?;
+        let size_surface = TopDownSurface::new(s(220).max(1) as u32, s(28).max(1) as u32)?;
+
+        Ok(Self {
+            fonts,
+            dpi,
+            guide_surface,
+            guide_rect,
+            cursor_surface,
+            size_surface,
+            painted_rects: Vec::new(),
+        })
+    }
+
+    fn render_size_pill(&mut self, sel: RECT, mode: CaptureMode, work: RECT) -> RECT {
+        let dpi = self.dpi;
+        let s = |v: i32| scale_dpi(v, dpi);
+        let w = sel.right - sel.left;
+        let h = sel.bottom - sel.top;
+        let dim_text = format!("{w} × {h} px");
+        let mode_text = short_mode_label(mode);
+        let full_text = format!("{dim_text}  ·  {mode_text}");
+        let sz = self.size_surface.measure_text(self.fonts.small, &full_text);
+        let pill_w = (sz.cx + s(20)).min(self.size_surface.width as i32);
+        let pill_h = self.size_surface.height as i32;
+
+        self.size_surface.pixels_mut().fill(0);
+        self.size_surface.fill_rounded_rect(
+            RECT {
+                left: 0,
+                top: 0,
+                right: pill_w,
+                bottom: pill_h,
+            },
+            s(7),
+            surface::SURFACE,
+            surface::BORDER,
+        );
+        unsafe { GdiFlush() };
+        let dim_sz = self.size_surface.measure_text(self.fonts.small, &dim_text);
+        self.size_surface.draw_text(
+            self.fonts.small,
+            &dim_text,
+            RECT {
+                left: s(9),
+                top: 0,
+                right: s(9) + dim_sz.cx + s(4),
+                bottom: pill_h,
+            },
+            surface::TEXT,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        self.size_surface.draw_text(
+            self.fonts.small,
+            &format!("·  {mode_text}"),
+            RECT {
+                left: s(13) + dim_sz.cx,
+                top: 0,
+                right: pill_w - s(8),
+                bottom: pill_h,
+            },
+            mode_accent(mode),
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        mask_surface_prefix(&mut self.size_surface, pill_w, pill_h, s(7), 236);
+
+        let gap = s(6);
+        let x = clamp_i32(sel.left, work.left + s(4), work.right - pill_w - s(4));
+        let y = if sel.top - gap - pill_h >= work.top {
+            sel.top - gap - pill_h
+        } else if w >= pill_w + s(16) && h >= pill_h + s(24) {
+            (sel.top + gap).min(work.bottom - pill_h - s(4))
+        } else if sel.bottom + gap + pill_h <= work.bottom {
+            sel.bottom + gap
+        } else {
+            work.top + s(2)
+        };
+        RECT {
+            left: x,
+            top: y,
+            right: x + pill_w,
+            bottom: y + pill_h,
+        }
+    }
+
+    fn render_cursor_hud(
+        &mut self,
+        cursor: POINT,
+        origin: POINT,
+        mode: CaptureMode,
+        work: RECT,
+    ) -> RECT {
+        let dpi = self.dpi;
+        let s = |v: i32| scale_dpi(v, dpi);
+        let title = short_mode_label(mode);
+        let coord = format!("{}, {}", origin.x + cursor.x, origin.y + cursor.y);
+        let title_sz = self.cursor_surface.measure_text(self.fonts.small, title);
+        let coord_sz = self.cursor_surface.measure_text(self.fonts.small, &coord);
+        let pill_w =
+            (s(28) + title_sz.cx + coord_sz.cx + s(12)).min(self.cursor_surface.width as i32);
+        let pill_h = self.cursor_surface.height as i32;
+
+        self.cursor_surface.pixels_mut().fill(0);
+        self.cursor_surface.fill_rounded_rect(
+            RECT {
+                left: 0,
+                top: 0,
+                right: pill_w,
+                bottom: pill_h,
+            },
+            s(8),
+            surface::SURFACE,
+            surface::BORDER,
+        );
+        self.cursor_surface
+            .fill_circle(s(12), pill_h / 2, s(3).max(2), mode_accent(mode));
+        unsafe { GdiFlush() };
+        self.cursor_surface.draw_text(
+            self.fonts.small,
+            title,
+            RECT {
+                left: s(20),
+                top: 0,
+                right: s(20) + title_sz.cx + s(4),
+                bottom: pill_h,
+            },
+            surface::TEXT,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        self.cursor_surface.draw_text(
+            self.fonts.small,
+            &coord,
+            RECT {
+                left: s(26) + title_sz.cx,
+                top: 0,
+                right: pill_w - s(8),
+                bottom: pill_h,
+            },
+            surface::MUTED,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        mask_surface_prefix(&mut self.cursor_surface, pill_w, pill_h, s(8), 232);
+
+        let offset_x = s(16);
+        let offset_y = s(18);
+        let x = if cursor.x + offset_x + pill_w <= work.right {
+            cursor.x + offset_x
+        } else {
+            (cursor.x - offset_x - pill_w).max(work.left)
+        };
+        let y = if cursor.y + offset_y + pill_h <= work.bottom {
+            cursor.y + offset_y
+        } else {
+            (cursor.y - offset_y - pill_h).max(work.top)
+        };
+        RECT {
+            left: x,
+            top: y,
+            right: x + pill_w,
+            bottom: y + pill_h,
+        }
+    }
+}
+
+fn mask_surface_prefix(
+    surface: &mut TopDownSurface,
+    active_w: i32,
+    active_h: i32,
+    radius: i32,
+    alpha: u8,
+) {
+    let stride = surface.width;
+    let r = radius as f32;
+    let pixels = surface.pixels_mut();
+    for y in 0..active_h as usize {
+        for x in 0..stride {
+            let idx = (y * stride + x) * 4;
+            if x >= active_w as usize {
+                pixels[idx..idx + 4].fill(0);
+                continue;
+            }
+            let sd =
+                surface::rounded_box_sdf(x as i32, y as i32, active_w as f32, active_h as f32, r);
+            if sd >= 0.7 {
+                pixels[idx..idx + 4].fill(0);
+            } else {
+                let cov = (0.7 - sd).clamp(0.0, 1.0);
+                let a = (f32::from(alpha) * cov).round() as u8;
+                let a16 = u16::from(a);
+                pixels[idx] = ((u16::from(pixels[idx]) * a16 + 127) / 255) as u8;
+                pixels[idx + 1] = ((u16::from(pixels[idx + 1]) * a16 + 127) / 255) as u8;
+                pixels[idx + 2] = ((u16::from(pixels[idx + 2]) * a16 + 127) / 255) as u8;
+                pixels[idx + 3] = a;
+            }
+        }
+    }
+}
+
+fn short_mode_label(mode: CaptureMode) -> &'static str {
+    match mode {
+        CaptureMode::Copy => "截图",
+        CaptureMode::Pin => "贴图",
+        CaptureMode::Scroll => "长截图",
+        CaptureMode::Ocr => "识字",
+        CaptureMode::Translate => "翻译",
+    }
+}
+
+fn mode_accent(mode: CaptureMode) -> [u8; 3] {
+    match mode {
+        CaptureMode::Copy | CaptureMode::Pin => surface::MINT,
+        CaptureMode::Scroll => surface::CYAN,
+        CaptureMode::Ocr | CaptureMode::Translate => surface::AMBER,
+    }
+}
+
 struct Overlay {
     desktop: Bitmap,
     dimmed: Bitmap,
-    frame: Bitmap,
+    frame: RefCell<Bitmap>,
     origin: POINT,
     width: i32,
     height: i32,
+    dpi: i32,
     launcher: HWND,
     ctx: eframe::egui::Context,
     mode: CaptureMode,
@@ -338,8 +622,10 @@ struct Overlay {
     drag: Cell<Option<SelectionDrag>>,
     drag_threshold: POINT,
     rect: Cell<Option<RECT>>,
+    hud: RefCell<HudState>,
     // Outer None means running. Inner None means the user cancelled.
     outcome: Cell<Option<Option<(RECT, CaptureMode)>>>,
+    scroll_start: RefCell<Option<io::Result<scroll::ScrollCapture>>>,
 }
 
 impl Overlay {
@@ -361,6 +647,20 @@ impl Overlay {
         }
     }
 
+    fn work_for_point(&self, client_pt: POINT) -> RECT {
+        let screen_pt = POINT {
+            x: self.origin.x + client_pt.x,
+            y: self.origin.y + client_pt.y,
+        };
+        let work = work_area_for_point(screen_pt);
+        RECT {
+            left: (work.left - self.origin.x).clamp(0, self.width),
+            top: (work.top - self.origin.y).clamp(0, self.height),
+            right: (work.right - self.origin.x).clamp(0, self.width),
+            bottom: (work.bottom - self.origin.y).clamp(0, self.height),
+        }
+    }
+
     fn selection_at(&self, cursor: POINT) -> Option<RECT> {
         let mut drag = self.drag.get()?;
         let rect = drag.selection_at(cursor, self.drag_threshold);
@@ -368,17 +668,54 @@ impl Overlay {
         rect
     }
 
-    fn move_cursor(&self, window: HWND, cursor: POINT) {
-        let previous_cursor = self.cursor.replace(Some(cursor));
-        for point in previous_cursor.into_iter().chain([cursor]) {
+    fn invalidate_state(&self, window: HWND, prev_cursor: Option<POINT>, prev_rect: Option<RECT>) {
+        let mut regions = Vec::new();
+        if let Ok(mut hud) = self.hud.try_borrow_mut() {
+            regions.append(&mut hud.painted_rects);
+        }
+        let cross_r = scale_dpi(8, self.dpi).max(1);
+        for point in prev_cursor.into_iter().chain(self.cursor.get()) {
             for band in crosshair_bands(point, self.width, self.height, 1) {
-                unsafe { InvalidateRect(window, &band, 0) };
+                regions.push(band);
+            }
+            regions.push(RECT {
+                left: (point.x - cross_r).max(0),
+                top: (point.y - cross_r).max(0),
+                right: (point.x + cross_r + 1).min(self.width),
+                bottom: (point.y + cross_r + 1).min(self.height),
+            });
+        }
+        for r in prev_rect.into_iter().chain(self.rect.get()) {
+            regions.push(RECT {
+                left: (r.left - 3).max(0),
+                top: (r.top - 3).max(0),
+                right: (r.right + 3).min(self.width),
+                bottom: (r.bottom + 3).min(self.height),
+            });
+        }
+        for r in regions {
+            if r.right > r.left && r.bottom > r.top {
+                unsafe { InvalidateRect(window, &r, 0) };
             }
         }
-        let rect = self.selection_at(cursor);
-        let previous_rect = self.rect.replace(rect);
-        for rect in previous_rect.iter().chain(rect.iter()) {
-            unsafe { InvalidateRect(window, rect, 0) };
+    }
+
+    fn move_cursor(&self, window: HWND, cursor: POINT) {
+        let prev_cursor = self.cursor.replace(Some(cursor));
+        let next_rect = self.selection_at(cursor);
+        let prev_rect = self.rect.replace(next_rect);
+
+        let cursor_changed = match prev_cursor {
+            Some(prev) => !eq_point(prev, cursor),
+            None => true,
+        };
+        let rect_changed = match (prev_rect, next_rect) {
+            (Some(a), Some(b)) => !eq_rect(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+        if cursor_changed || rect_changed {
+            self.invalidate_state(window, prev_cursor, prev_rect);
         }
     }
 
@@ -394,12 +731,42 @@ impl Overlay {
             }
             ShowWindow(window, SW_HIDE);
         }
+        if matches!(result, Some((_, CaptureMode::Scroll))) {
+            // Start from the native message loop. The hidden launcher may defer redraws.
+            if unsafe { PostMessageW(window, WM_START_SCROLL_CAPTURE, 0, 0) } != 0 {
+                return;
+            }
+            self.scroll_start.replace(Some(Err(io::Error::last_os_error())));
+        }
+        wake_launcher(self.launcher, &self.ctx);
+    }
+
+    fn start_scroll(&self) {
+        let Some(Some((rect, CaptureMode::Scroll))) = self.outcome.get() else {
+            return;
+        };
+        let result = scroll::ScrollCapture::start(
+            self.launcher,
+            self.ctx.clone(),
+            RECT {
+                left: self.origin.x + rect.left,
+                top: self.origin.y + rect.top,
+                right: self.origin.x + rect.right,
+                bottom: self.origin.y + rect.bottom,
+            },
+            &self.desktop,
+            rect,
+        );
+        self.scroll_start.replace(Some(result));
         wake_launcher(self.launcher, &self.ctx);
     }
 
     fn paint(&self, window: HWND) {
         let mut paint = PAINTSTRUCT::default();
-        let frame = self.frame.dc();
+        let Ok(mut frame_guard) = self.frame.try_borrow_mut() else {
+            return;
+        };
+        let frame = frame_guard.dc();
         unsafe {
             // The crosshair spans the screen. Preserve the actual dirty region before
             // BeginPaint consumes it so the back buffer can skip untouched pixels.
@@ -426,6 +793,8 @@ impl Overlay {
                     dirty.top,
                     SRCCOPY,
                 );
+                let accent = mode_accent(self.mode);
+                let dragging = self.drag.get().is_some();
                 if let Some(rect) = self.rect.get() {
                     BitBlt(
                         frame,
@@ -438,16 +807,77 @@ impl Overlay {
                         rect.top,
                         SRCCOPY,
                     );
-                    FrameRect(frame, &rect, GetStockObject(WHITE_BRUSH));
+                    GdiFlush();
+                    draw_selection_border(
+                        frame_guard.pixels_mut(),
+                        self.width as usize,
+                        self.height as usize,
+                        rect,
+                        accent,
+                    );
                 }
-                if let Some(cursor) = self.cursor.get() {
-                    for (radius, stock) in [(1, BLACK_BRUSH), (0, WHITE_BRUSH)] {
-                        let brush = GetStockObject(stock);
-                        for band in crosshair_bands(cursor, self.width, self.height, radius) {
-                            FillRect(frame, &band, brush);
+
+                if !dragging && let Some(cursor) = self.cursor.get() {
+                    GdiFlush();
+                    draw_aim_crosshair(
+                        frame_guard.pixels_mut(),
+                        self.width as usize,
+                        self.height as usize,
+                        cursor,
+                        accent,
+                        scale_dpi(6, self.dpi).max(4),
+                    );
+                }
+
+                if let Ok(mut hud) = self.hud.try_borrow_mut() {
+                    hud.painted_rects.clear();
+                    let dst_w = self.width as usize;
+                    let dst_h = self.height as usize;
+                    let dst = frame_guard.pixels_mut();
+                    if let Some(sel) = self.rect.get() {
+                        let center = POINT {
+                            x: (sel.left + sel.right) / 2,
+                            y: (sel.top + sel.bottom) / 2,
+                        };
+                        let work = self.work_for_point(center);
+                        let size_rect = hud.render_size_pill(sel, self.mode, work);
+                        hud.size_surface.blit_premul_onto_bottom_up(
+                            dst,
+                            dst_w,
+                            dst_h,
+                            size_rect.left,
+                            size_rect.top,
+                            Some(dirty),
+                        );
+                        hud.painted_rects.push(size_rect);
+                    } else if !dragging {
+                        let guide_rect = hud.guide_rect;
+                        hud.guide_surface.blit_premul_onto_bottom_up(
+                            dst,
+                            dst_w,
+                            dst_h,
+                            guide_rect.left,
+                            guide_rect.top,
+                            Some(dirty),
+                        );
+                        hud.painted_rects.push(guide_rect);
+                        if let Some(cursor) = self.cursor.get() {
+                            let work = self.work_for_point(cursor);
+                            let hud_rect =
+                                hud.render_cursor_hud(cursor, self.origin, self.mode, work);
+                            hud.cursor_surface.blit_premul_onto_bottom_up(
+                                dst,
+                                dst_w,
+                                dst_h,
+                                hud_rect.left,
+                                hud_rect.top,
+                                Some(dirty),
+                            );
+                            hud.painted_rects.push(hud_rect);
                         }
                     }
                 }
+
                 // Present only the finished frame to keep intermediate layers off screen.
                 BitBlt(
                     dc, dirty.left, dirty.top, width, height, frame, dirty.left, dirty.top, SRCCOPY,
@@ -469,6 +899,96 @@ impl Overlay {
             self.height as usize,
             rect,
         )
+    }
+}
+
+fn draw_aim_crosshair(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    cursor: POINT,
+    accent: [u8; 3],
+    ring_r: i32,
+) {
+    let cx = cursor.x.clamp(0, width as i32 - 1);
+    let cy = cursor.y.clamp(0, height as i32 - 1);
+    let set = |px: &mut [u8], x: i32, y: i32, rgb: [u8; 3], alpha: u8| {
+        if x < 0 || y < 0 || x as usize >= width || y as usize >= height {
+            return;
+        }
+        let row = height - 1 - y as usize;
+        let idx = (row * width + x as usize) * 4;
+        let a = f32::from(alpha) / 255.0;
+        px[idx] = surface::blend_u8(px[idx], rgb[2], a);
+        px[idx + 1] = surface::blend_u8(px[idx + 1], rgb[1], a);
+        px[idx + 2] = surface::blend_u8(px[idx + 2], rgb[0], a);
+        px[idx + 3] = 255;
+    };
+
+    for x in 0..width as i32 {
+        if (x - cx).abs() > ring_r && (x / 5) % 2 == 0 {
+            set(pixels, x, cy, accent, 185);
+        }
+    }
+    for y in 0..height as i32 {
+        if (y - cy).abs() > ring_r && (y / 5) % 2 == 0 {
+            set(pixels, cx, y, accent, 185);
+        }
+    }
+    for dy in -ring_r - 1..=ring_r + 1 {
+        for dx in -ring_r - 1..=ring_r + 1 {
+            let d = ((dx * dx + dy * dy) as f32).sqrt();
+            if (d - ring_r as f32).abs() <= 0.8 {
+                set(pixels, cx + dx, cy + dy, accent, 240);
+            }
+        }
+    }
+}
+
+fn draw_selection_border(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    rect: RECT,
+    accent: [u8; 3],
+) {
+    let paint_px = |px: &mut [u8], x: i32, y: i32, rgb: [u8; 3]| {
+        if x < 0 || y < 0 || x as usize >= width || y as usize >= height {
+            return;
+        }
+        let row = height - 1 - y as usize;
+        let idx = (row * width + x as usize) * 4;
+        px[idx] = rgb[2];
+        px[idx + 1] = rgb[1];
+        px[idx + 2] = rgb[0];
+        px[idx + 3] = 255;
+    };
+
+    // Outer 1px dark contrast halo just outside selection
+    let dark = surface::BG;
+    for x in (rect.left - 1)..=(rect.right) {
+        paint_px(pixels, x, rect.top - 1, dark);
+        paint_px(pixels, x, rect.bottom, dark);
+    }
+    for y in rect.top..rect.bottom {
+        paint_px(pixels, rect.left - 1, y, dark);
+        paint_px(pixels, rect.right, y, dark);
+    }
+
+    let inner_thick = if rect.right - rect.left >= 6 && rect.bottom - rect.top >= 6 {
+        2
+    } else {
+        1
+    };
+    for t in 0..inner_thick {
+        for x in rect.left..rect.right {
+            paint_px(pixels, x, rect.top + t, accent);
+            paint_px(pixels, x, rect.bottom - 1 - t, accent);
+        }
+        for y in rect.top..rect.bottom {
+            paint_px(pixels, rect.left + t, y, accent);
+            paint_px(pixels, rect.right - 1 - t, y, accent);
+        }
     }
 }
 
@@ -565,6 +1085,7 @@ unsafe extern "system" fn overlay_proc(
     };
     match message {
         WM_ERASEBKGND => return 1,
+        WM_START_SCROLL_CAPTURE => overlay.start_scroll(),
         WM_PAINT => overlay.paint(window),
         WM_LBUTTONDOWN if overlay.outcome.get().is_none() => {
             let cursor = overlay.client_point(lparam);
@@ -573,6 +1094,7 @@ unsafe extern "system" fn overlay_proc(
                 dragged: false,
             }));
             overlay.move_cursor(window, cursor);
+            overlay.invalidate_state(window, None, None);
             unsafe { SetCapture(window) };
         }
         WM_MOUSEMOVE if overlay.outcome.get().is_none() => {
@@ -611,29 +1133,35 @@ mod tests {
 
     #[test]
     fn overlay_repaints_the_selection_and_clears_the_old_crosshair() {
-        let (width, height) = (40, 30);
+        let (width, height) = (120, 90);
         let mut desktop = Bitmap::new(width, height).unwrap();
         desktop.pixels_mut().fill(200);
         let mut dimmed = Bitmap::new(width, height).unwrap();
         dim_bitmap(desktop.pixels(), dimmed.pixels_mut());
+        let work_client = RECT {
+            left: 0,
+            top: 0,
+            right: width as i32,
+            bottom: height as i32,
+        };
         let overlay = Box::new(Overlay {
             desktop,
             dimmed,
-            frame: Bitmap::new(width, height).unwrap(),
+            frame: RefCell::new(Bitmap::new(width, height).unwrap()),
             origin: POINT::default(),
             width: width as i32,
             height: height as i32,
+            dpi: 96,
             launcher: ptr::null_mut(),
             ctx: eframe::egui::Context::default(),
             mode: CaptureMode::Copy,
             cursor: Cell::new(None),
-            drag: Cell::new(Some(SelectionDrag {
-                start: POINT { x: 4, y: 5 },
-                dragged: false,
-            })),
+            drag: Cell::new(None),
             drag_threshold: POINT { x: 1, y: 1 },
             rect: Cell::new(None),
+            hud: RefCell::new(HudState::new(96, work_client).unwrap()),
             outcome: Cell::new(None),
+            scroll_start: RefCell::new(None),
         });
         let window = unsafe {
             CreateWindowExW(
@@ -655,21 +1183,30 @@ mod tests {
         let capture = RegionCapture { window, overlay };
         let overlay = &capture.overlay;
         unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
-        overlay.paint(window);
 
-        let pixel = |x, y| unsafe { GetPixel(overlay.frame.dc(), x, y) };
-        overlay.move_cursor(window, POINT { x: 32, y: 24 });
+        // 1. Aiming phase paints crosshair and clears previous crosshair on move.
+        overlay.move_cursor(window, POINT { x: 80, y: 70 });
         overlay.paint(window);
-        assert_eq!(pixel(26, 21), 0xc8c8c8);
-        assert_eq!(pixel(4, 9), 0xffffff);
-        assert_eq!(pixel(32, 1), 0xffffff);
+        let pixel = |x, y| unsafe { GetPixel(overlay.frame.borrow().dc(), x, y) };
+        assert_ne!(pixel(80, 50), 0x646464);
 
-        overlay.move_cursor(window, POINT { x: 20, y: 16 });
+        overlay.move_cursor(window, POINT { x: 40, y: 50 });
         overlay.paint(window);
-        assert_eq!(pixel(12, 10), 0xc8c8c8);
-        assert_eq!(pixel(26, 21), 0x646464);
-        assert_eq!(pixel(32, 1), 0x646464);
-        assert_eq!(pixel(20, 1), 0xffffff);
+        assert_eq!(pixel(80, 60), 0x646464);
+
+        // 2. Dragging phase restores desktop inside selection and draws Mint border.
+        overlay.drag.set(Some(SelectionDrag {
+            start: POINT { x: 10, y: 20 },
+            dragged: false,
+        }));
+        overlay.invalidate_state(window, None, None);
+        overlay.move_cursor(window, POINT { x: 60, y: 70 });
+        overlay.paint(window);
+        assert_eq!(pixel(30, 45), 0xc8c8c8);
+        let expected_mint = u32::from(surface::MINT[0])
+            | (u32::from(surface::MINT[1]) << 8)
+            | (u32::from(surface::MINT[2]) << 16);
+        assert_eq!(pixel(10, 35), expected_mint);
     }
 
     #[test]
