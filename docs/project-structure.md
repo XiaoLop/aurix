@@ -51,7 +51,7 @@ aurix/
 | `plugins.log` | 数据目录下的插件诊断日志 |
 | `.venv\Scripts\python.exe` | uv 同步的开发环境中的默认插件解释器 |
 | `%LOCALAPPDATA%\Programs\AURIX\` | 安装版默认目录，包含程序、随附的 `python\` 和 `plugins\` |
-| `target/package/` | `make package` 生成的 Windows 安装包目录 |
+| `%LOCALAPPDATA%\AURIX\packages\` | `make package` 生成的 Windows 安装包目录 |
 | `AURIX_PYTHON` | 覆盖插件解释器路径 |
 
 从 XL Tools 升级时，AURIX 会优先使用已有的 AURIX 数据库。尚无新库时，它会继续读取和写入原来的 `xl-tools.db`，包括开发目录 `.xl-tools/` 和默认目录 `%LOCALAPPDATA%\XL Tools\` 中的数据库。已有的 `XL_TOOLS_*` 环境变量仍然有效，同名设置以 `AURIX_*` 为先。插件可继续导入 `xl_tools_runtime.protocol`。

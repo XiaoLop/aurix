@@ -209,7 +209,8 @@ def main():
     strip_tool = None if args.keep_ocr_debug else ocr_strip_tool()
     with (ROOT / "Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["package"]["version"]
-    output_dir = ROOT / "target" / "package"
+    # Inherit the user profile's integrity level when publishing the executable.
+    output_dir = Path(os.environ["LOCALAPPDATA"]) / "AURIX" / "packages"
     output_dir.mkdir(parents=True, exist_ok=True)
     filename = f"AURIX-{version}-x64-Setup.exe"
 
