@@ -1843,6 +1843,37 @@ mod tests {
     }
 
     #[test]
+    fn qr_and_color_picker_dispatch_from_the_command_palette() {
+        let ctx = Context::default();
+        let registry = registry();
+        let mut palette = Palette::default();
+        for query in ["取色", "qs", "color picker"] {
+            palette.query = query.into();
+            assert!(matches!(
+                palette.results(&registry, &[])[0].action(query),
+                Some(Action::Capture(CaptureMode::Color))
+            ));
+        }
+        for (query, command) in [
+            ("生成二维码", "command:qrcode/generate"),
+            ("/qr https://example.com", "command:qrcode/generate-from-query"),
+        ] {
+            palette = Palette {
+                query: query.into(),
+                ..Default::default()
+            };
+            let Some(Action::RunCommand(id, payload)) =
+                palette.results(&registry, &[])[0].action(query)
+            else {
+                panic!("expected a QR command for {query}");
+            };
+            assert_eq!(id.usage_key(), command);
+            assert!(palette.commands.start(&registry, id, payload, &ctx));
+            assert!(palette.commands.has_panel());
+        }
+    }
+
+    #[test]
     fn slash_lists_utilities_and_search_templates_with_usage_and_prefills_on_enter() {
         let ctx = Context::default();
         let registry = registry();
@@ -1851,10 +1882,11 @@ mod tests {
             ..Default::default()
         };
         let results = palette.results(&registry, &[]);
-        assert_eq!(results.len(), 8);
+        assert_eq!(results.len(), 9);
         assert!(results.iter().all(|item| matches!(item, Candidate::SlashGuide(_))));
         assert_eq!(results[0].row().0, "/search   Bing 网页搜索  /search <关键词>");
-        assert_eq!(results[1].row().0, "/unit   单位换算  /unit <number> <单位> to <单位>");
+        assert!(results.iter().any(|item| item.row().0 == "/unit   单位换算  /unit <number> <单位> to <单位>"));
+        assert!(results.iter().any(|item| item.row().0 == "/qr   生成二维码  /qr <文字或网址>"));
 
         palette.query = "/se".into();
         let search_filtered = palette.results(&registry, &[]);

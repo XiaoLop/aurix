@@ -275,14 +275,23 @@ impl Launcher {
             return;
         };
         self.capture = None;
-        let result = match result {
-            Ok(result) => result,
+        let selection = match result {
+            Ok(Some(platform::CaptureOutput::Image(selection))) => Some(selection),
+            Ok(Some(platform::CaptureOutput::Color(text))) => {
+                if let Err(error) =
+                    arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text))
+                {
+                    platform::show_error(&format!("无法复制颜色：{error}"));
+                }
+                return;
+            }
+            Ok(None) => None,
             Err(error) => {
                 platform::show_error(&format!("无法完成长截图：{error}"));
                 return;
             }
         };
-        if let Some(selection) = result {
+        if let Some(selection) = selection {
             let image = Arc::new(selection.image);
             if matches!(selection.mode, ui::CaptureMode::Ocr | ui::CaptureMode::Translate) {
                 self.capture_result = Some(ui::CaptureResult::new(

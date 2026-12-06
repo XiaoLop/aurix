@@ -16,23 +16,24 @@ use windows_sys::{
             Gdi::{
                 BeginPaint, BitBlt, CAPTUREBLT, COMPLEXREGION, CreateRectRgn, DT_CENTER, DT_LEFT,
                 DT_SINGLELINE, DT_VCENTER, DeleteObject, EndPaint, GdiFlush, GetDC, GetUpdateRgn,
-                HDC, InvalidateRect, PAINTSTRUCT, RGN_ERROR, ReleaseDC, SRCCOPY, SelectClipRgn,
-                UpdateWindow,
+                HDC, InvalidateRect, MONITOR_DEFAULTTONULL, MonitorFromPoint, PAINTSTRUCT,
+                RGN_ERROR, ReleaseDC, SRCCOPY, SelectClipRgn, UpdateWindow,
             },
         },
         UI::{
             Input::KeyboardAndMouse::{
-                GetCapture, GetKeyState, ReleaseCapture, SetCapture, VK_ESCAPE, VK_SHIFT,
+                GetActiveWindow, GetCapture, GetKeyState, ReleaseCapture, SetCapture, VK_ESCAPE,
+                VK_SHIFT,
             },
             WindowsAndMessaging::{
                 CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HINSTANCE,
                 GWLP_USERDATA, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, IDC_CROSS,
-                LoadCursorW, PostMessageW, RegisterClassW, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG,
-                SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOW,
-                SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
-                WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE, WM_ERASEBKGND,
-                WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT,
-                WM_RBUTTONDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                LoadCursorW, PostMessageW, RegisterClassW, SM_CXDRAG, SM_CXVIRTUALSCREEN,
+                SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE,
+                SW_SHOW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WA_INACTIVE,
+                WM_ACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE,
+                WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE,
+                WM_PAINT, WM_RBUTTONDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -128,7 +129,19 @@ pub(crate) fn copy_image_async(
 }
 
 pub(crate) fn save_image(window: HWND, image: &RgbaImage) -> io::Result<Option<PathBuf>> {
-    let Some(path) = pin::save_path(window)? else {
+    save_png(image, pin::save_path(window)?)
+}
+
+pub(crate) fn save_qr_image(image: &RgbaImage) -> io::Result<Option<PathBuf>> {
+    let window = unsafe { GetActiveWindow() };
+    save_png(
+        image,
+        pin::save_png_path(window, w!("保存二维码"), "二维码.png")?,
+    )
+}
+
+fn save_png(image: &RgbaImage, path: Option<PathBuf>) -> io::Result<Option<PathBuf>> {
+    let Some(path) = path else {
         return Ok(None);
     };
     image
@@ -141,6 +154,17 @@ pub(crate) struct Selection {
     pub image: RgbaImage,
     pub mode: CaptureMode,
     pub(crate) position: POINT,
+}
+
+pub(crate) enum CaptureOutput {
+    Image(Selection),
+    Color(String),
+}
+
+#[derive(Clone, Copy)]
+enum Pick {
+    Region(RECT, CaptureMode),
+    Color([u8; 3], bool),
 }
 
 pub(crate) struct Capture {
@@ -164,15 +188,19 @@ impl Capture {
         })
     }
 
-    pub(crate) fn result(&mut self) -> Option<io::Result<Option<Selection>>> {
+    pub(crate) fn result(&mut self) -> Option<io::Result<Option<CaptureOutput>>> {
         let Stage::Selecting(capture) = &self.stage else {
             return match &mut self.stage {
-                Stage::Scrolling(capture) => capture.result(),
+                Stage::Scrolling(capture) => capture.result().map(image_output),
                 _ => None,
             };
         };
-        let Some((rect, mode)) = capture.overlay.outcome.get()? else {
-            return Some(Ok(None));
+        let (rect, mode) = match capture.overlay.outcome.get()? {
+            None => return Some(Ok(None)),
+            Some(Pick::Color(color, rgb)) => {
+                return Some(Ok(Some(CaptureOutput::Color(format_color(color, rgb)))));
+            }
+            Some(Pick::Region(rect, mode)) => (rect, mode),
         };
         let origin = capture.overlay.origin;
         let position = POINT {
@@ -180,11 +208,11 @@ impl Capture {
             y: origin.y + rect.top,
         };
         if mode != CaptureMode::Scroll {
-            return Some(Ok(Some(Selection {
+            return Some(Ok(Some(CaptureOutput::Image(Selection {
                 image: capture.overlay.crop(rect),
                 mode,
                 position,
-            })));
+            }))));
         }
 
         let start = capture.overlay.scroll_start.borrow_mut().take()?;
@@ -195,10 +223,14 @@ impl Capture {
                 return Some(Err(error));
             }
         };
-        let result = capture.result();
+        let result = capture.result().map(image_output);
         self.stage = Stage::Scrolling(capture);
         result
     }
+}
+
+fn image_output(result: io::Result<Option<Selection>>) -> io::Result<Option<CaptureOutput>> {
+    result.map(|selection| selection.map(CaptureOutput::Image))
 }
 
 struct RegionCapture {
@@ -237,7 +269,9 @@ impl RegionCapture {
                 bottom: origin.y + height,
             },
         )?;
-        dim_bitmap(desktop.pixels(), dimmed.pixels_mut());
+        if mode != CaptureMode::Color {
+            dim_bitmap(desktop.pixels(), dimmed.pixels_mut());
+        }
         let mut screen_cursor = POINT::default();
         let has_cursor = unsafe { GetCursorPos(&mut screen_cursor) } != 0;
         let cursor = has_cursor.then(|| POINT {
@@ -253,7 +287,7 @@ impl RegionCapture {
             right: (work_screen.right - origin.x).clamp(0, width),
             bottom: (work_screen.bottom - origin.y).clamp(0, height),
         };
-        let hud = HudState::new(dpi, work_client)?;
+        let hud = HudState::new(dpi, work_client, mode)?;
         let overlay = Box::new(Overlay {
             desktop,
             dimmed,
@@ -357,10 +391,14 @@ struct HudState {
 }
 
 impl HudState {
-    fn new(dpi: i32, work_client: RECT) -> io::Result<Self> {
+    fn new(dpi: i32, work_client: RECT, mode: CaptureMode) -> io::Result<Self> {
         let s = |v: i32| scale_dpi(v, dpi);
         let fonts = UiFonts::new(dpi);
-        let guide_text = "左键拖拽框选 · 按住 Shift 贴图 · Esc / 右键 取消";
+        let guide_text = if mode == CaptureMode::Color {
+            "左键复制 HEX · Shift + 左键复制 RGB · Esc / 右键取消"
+        } else {
+            "左键拖拽框选 · 按住 Shift 贴图 · Esc / 右键 取消"
+        };
         let probe = TopDownSurface::new(1, 1)?;
         let text_size = probe.measure_text(fonts.small, guide_text);
         let guide_w =
@@ -391,7 +429,13 @@ impl HudState {
             bottom: guide_y + guide_h,
         };
 
-        let cursor_surface = TopDownSurface::new(s(190).max(1) as u32, s(30).max(1) as u32)?;
+        let (cursor_w, cursor_h) = if mode == CaptureMode::Color {
+            (160, 122)
+        } else {
+            (190, 30)
+        };
+        let cursor_surface =
+            TopDownSurface::new(s(cursor_w).max(1) as u32, s(cursor_h).max(1) as u32)?;
         let size_surface = TopDownSurface::new(s(220).max(1) as u32, s(28).max(1) as u32)?;
 
         Ok(Self {
@@ -553,6 +597,102 @@ impl HudState {
             bottom: y + pill_h,
         }
     }
+
+    fn color_hud_rect(&self, cursor: POINT, work: RECT) -> RECT {
+        let width = self.cursor_surface.width as i32;
+        let height = self.cursor_surface.height as i32;
+        let offset = scale_dpi(18, self.dpi);
+        let x = if cursor.x + offset + width <= work.right {
+            cursor.x + offset
+        } else {
+            cursor.x - offset - width
+        };
+        let y = if cursor.y + offset + height <= work.bottom {
+            cursor.y + offset
+        } else {
+            cursor.y - offset - height
+        };
+        let left = x.clamp(work.left, (work.right - width).max(work.left));
+        let top = y.clamp(work.top, (work.bottom - height).max(work.top));
+        RECT {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        }
+    }
+
+    fn render_color_hud(&mut self, overlay: &Overlay, cursor: POINT) -> RECT {
+        let s = |v: i32| scale_dpi(v, self.dpi);
+        let position = self.color_hud_rect(cursor, overlay.work_for_point(cursor));
+        let panel = &mut self.cursor_surface;
+        let width = panel.width as i32;
+        let height = panel.height as i32;
+        panel.fill_solid(surface::SURFACE);
+
+        let cell = s(10).max(1);
+        let x = (width - 9 * cell) / 2;
+        let y = s(6);
+        for row in 0..9 {
+            for col in 0..9 {
+                let point = POINT {
+                    x: cursor.x + col - 4,
+                    y: cursor.y + row - 4,
+                };
+                let rect = RECT {
+                    left: x + col * cell,
+                    top: y + row * cell,
+                    right: x + (col + 1) * cell,
+                    bottom: y + (row + 1) * cell,
+                };
+                let color = overlay.pixel_at(point).unwrap_or(surface::SURFACE);
+                if (col, row) == (4, 4) {
+                    let border =
+                        if color.iter().map(|&channel| u32::from(channel)).sum::<u32>() > 380 {
+                            [0, 0, 0]
+                        } else {
+                            [255, 255, 255]
+                        };
+                    panel.fill_rect_outline(rect, color, border);
+                } else {
+                    panel.fill_rect_solid(rect, color);
+                }
+            }
+        }
+        let label = overlay.pixel_at(cursor).map_or_else(
+            || "屏幕外".into(),
+            |color| {
+                format!(
+                    "{}  {}",
+                    format_color(color, false),
+                    format_color(color, true)
+                )
+            },
+        );
+        panel.draw_text(
+            self.fonts.small,
+            &label,
+            RECT {
+                left: 0,
+                top: y + 9 * cell,
+                right: width,
+                bottom: height,
+            },
+            surface::TEXT,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        // GDI text drawing can clear the alpha channel of the DIB.
+        panel.apply_rounded_card_mask(s(8), 255, [255, 255, 255, 45]);
+        position
+    }
+}
+
+fn format_color([r, g, b]: [u8; 3], rgb: bool) -> String {
+    if rgb {
+        format!("rgb({r}, {g}, {b})")
+    } else {
+        format!("#{r:02X}{g:02X}{b:02X}")
+    }
 }
 
 fn mask_surface_prefix(
@@ -596,6 +736,7 @@ fn short_mode_label(mode: CaptureMode) -> &'static str {
         CaptureMode::Scroll => "长截图",
         CaptureMode::Ocr => "识字",
         CaptureMode::Translate => "翻译",
+        CaptureMode::Color => "取色",
     }
 }
 
@@ -604,6 +745,7 @@ fn mode_accent(mode: CaptureMode) -> [u8; 3] {
         CaptureMode::Copy | CaptureMode::Pin => surface::MINT,
         CaptureMode::Scroll => surface::CYAN,
         CaptureMode::Ocr | CaptureMode::Translate => surface::AMBER,
+        CaptureMode::Color => surface::MINT,
     }
 }
 
@@ -624,7 +766,7 @@ struct Overlay {
     rect: Cell<Option<RECT>>,
     hud: RefCell<HudState>,
     // Outer None means running. Inner None means the user cancelled.
-    outcome: Cell<Option<Option<(RECT, CaptureMode)>>>,
+    outcome: Cell<Option<Option<Pick>>>,
     scroll_start: RefCell<Option<io::Result<scroll::ScrollCapture>>>,
 }
 
@@ -662,6 +804,9 @@ impl Overlay {
     }
 
     fn selection_at(&self, cursor: POINT) -> Option<RECT> {
+        if self.mode == CaptureMode::Color {
+            return None;
+        }
         let mut drag = self.drag.get()?;
         let rect = drag.selection_at(cursor, self.drag_threshold);
         self.drag.set(Some(drag));
@@ -672,6 +817,11 @@ impl Overlay {
         let mut regions = Vec::new();
         if let Ok(mut hud) = self.hud.try_borrow_mut() {
             regions.append(&mut hud.painted_rects);
+            if self.mode == CaptureMode::Color
+                && let Some(cursor) = self.cursor.get()
+            {
+                regions.push(hud.color_hud_rect(cursor, self.work_for_point(cursor)));
+            }
         }
         let cross_r = scale_dpi(8, self.dpi).max(1);
         for point in prev_cursor.into_iter().chain(self.cursor.get()) {
@@ -719,7 +869,7 @@ impl Overlay {
         }
     }
 
-    fn finish(&self, window: HWND, result: Option<(RECT, CaptureMode)>) {
+    fn finish(&self, window: HWND, result: Option<Pick>) {
         if self.outcome.get().is_some() {
             return;
         }
@@ -731,18 +881,19 @@ impl Overlay {
             }
             ShowWindow(window, SW_HIDE);
         }
-        if matches!(result, Some((_, CaptureMode::Scroll))) {
+        if matches!(result, Some(Pick::Region(_, CaptureMode::Scroll))) {
             // Start from the native message loop. The hidden launcher may defer redraws.
             if unsafe { PostMessageW(window, WM_START_SCROLL_CAPTURE, 0, 0) } != 0 {
                 return;
             }
-            self.scroll_start.replace(Some(Err(io::Error::last_os_error())));
+            self.scroll_start
+                .replace(Some(Err(io::Error::last_os_error())));
         }
         wake_launcher(self.launcher, &self.ctx);
     }
 
     fn start_scroll(&self) {
-        let Some(Some((rect, CaptureMode::Scroll))) = self.outcome.get() else {
+        let Some(Some(Pick::Region(rect, CaptureMode::Scroll))) = self.outcome.get() else {
             return;
         };
         let result = scroll::ScrollCapture::start(
@@ -782,19 +933,24 @@ impl Overlay {
             let width = dirty.right - dirty.left;
             let height = dirty.bottom - dirty.top;
             if width > 0 && height > 0 {
+                let background = if self.mode == CaptureMode::Color {
+                    &self.desktop
+                } else {
+                    &self.dimmed
+                };
                 BitBlt(
                     frame,
                     dirty.left,
                     dirty.top,
                     width,
                     height,
-                    self.dimmed.dc(),
+                    background.dc(),
                     dirty.left,
                     dirty.top,
                     SRCCOPY,
                 );
                 let accent = mode_accent(self.mode);
-                let dragging = self.drag.get().is_some();
+                let dragging = self.mode != CaptureMode::Color && self.drag.get().is_some();
                 if let Some(rect) = self.rect.get() {
                     BitBlt(
                         frame,
@@ -862,9 +1018,12 @@ impl Overlay {
                         );
                         hud.painted_rects.push(guide_rect);
                         if let Some(cursor) = self.cursor.get() {
-                            let work = self.work_for_point(cursor);
-                            let hud_rect =
-                                hud.render_cursor_hud(cursor, self.origin, self.mode, work);
+                            let hud_rect = if self.mode == CaptureMode::Color {
+                                hud.render_color_hud(self, cursor)
+                            } else {
+                                let work = self.work_for_point(cursor);
+                                hud.render_cursor_hud(cursor, self.origin, self.mode, work)
+                            };
                             hud.cursor_surface.blit_premul_onto_bottom_up(
                                 dst,
                                 dst_w,
@@ -900,6 +1059,19 @@ impl Overlay {
             rect,
         )
     }
+
+    fn pixel_at(&self, point: POINT) -> Option<[u8; 3]> {
+        snapshot_pixel(self.desktop.pixels(), self.width, self.height, point)
+    }
+}
+
+fn snapshot_pixel(pixels: &[u8], width: i32, height: i32, point: POINT) -> Option<[u8; 3]> {
+    if !(0..width).contains(&point.x) || !(0..height).contains(&point.y) {
+        return None;
+    }
+    let row = (height - 1 - point.y) as usize;
+    let offset = (row * width as usize + point.x as usize) * 4;
+    Some([pixels[offset + 2], pixels[offset + 1], pixels[offset]])
 }
 
 fn draw_aim_crosshair(
@@ -1100,6 +1272,19 @@ unsafe extern "system" fn overlay_proc(
         WM_MOUSEMOVE if overlay.outcome.get().is_none() => {
             overlay.move_cursor(window, overlay.client_point(lparam));
         }
+        WM_LBUTTONUP if overlay.mode == CaptureMode::Color && overlay.drag.get().is_some() => {
+            let point = overlay.client_point(lparam);
+            let screen = POINT {
+                x: overlay.origin.x + point.x,
+                y: overlay.origin.y + point.y,
+            };
+            let on_monitor = !unsafe { MonitorFromPoint(screen, MONITOR_DEFAULTTONULL) }.is_null();
+            let color = on_monitor
+                .then(|| overlay.pixel_at(point))
+                .flatten()
+                .map(|color| Pick::Color(color, unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0));
+            overlay.finish(window, color);
+        }
         WM_LBUTTONUP if overlay.drag.get().is_some() => {
             let selection = overlay
                 .selection_at(overlay.client_point(lparam))
@@ -1111,7 +1296,7 @@ unsafe extern "system" fn overlay_proc(
                     } else {
                         overlay.mode
                     };
-                    (rect, mode)
+                    Pick::Region(rect, mode)
                 });
             overlay.finish(window, selection);
         }
@@ -1130,6 +1315,23 @@ unsafe extern "system" fn overlay_proc(
 mod tests {
     use super::*;
     use windows_sys::Win32::{Graphics::Gdi::GetPixel, UI::WindowsAndMessaging::SW_SHOWNOACTIVATE};
+
+    #[test]
+    fn sampling_uses_original_bgra_pixels_in_top_left_coordinates() {
+        let pixels = [30, 20, 10, 0, 3, 2, 1, 255, 60, 50, 40, 0, 6, 5, 4, 255];
+        assert_eq!(
+            snapshot_pixel(&pixels, 2, 2, POINT { x: 0, y: 0 }),
+            Some([40, 50, 60])
+        );
+        assert_eq!(
+            snapshot_pixel(&pixels, 2, 2, POINT { x: 1, y: 1 }),
+            Some([1, 2, 3])
+        );
+        assert_eq!(snapshot_pixel(&pixels, 2, 2, POINT { x: 2, y: 0 }), None);
+        assert_eq!(snapshot_pixel(&pixels, 2, 2, POINT { x: 0, y: -1 }), None);
+        assert_eq!(format_color([1, 2, 255], false), "#0102FF");
+        assert_eq!(format_color([1, 2, 255], true), "rgb(1, 2, 255)");
+    }
 
     #[test]
     fn overlay_repaints_the_selection_and_clears_the_old_crosshair() {
@@ -1159,7 +1361,7 @@ mod tests {
             drag: Cell::new(None),
             drag_threshold: POINT { x: 1, y: 1 },
             rect: Cell::new(None),
-            hud: RefCell::new(HudState::new(96, work_client).unwrap()),
+            hud: RefCell::new(HudState::new(96, work_client, CaptureMode::Copy).unwrap()),
             outcome: Cell::new(None),
             scroll_start: RefCell::new(None),
         });

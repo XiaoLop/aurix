@@ -1666,7 +1666,11 @@ mod tests {
         capture
             .state
             .trigger_button(capture.panel_window, ButtonId::Finish);
-        let selection = flow.result().unwrap().unwrap().unwrap();
+        let crate::platform::CaptureOutput::Image(selection) =
+            flow.result().unwrap().unwrap().unwrap()
+        else {
+            panic!("expected a stitched image");
+        };
         assert_eq!(
             selection.image.dimensions(),
             (width as u32, height as u32 + 240)

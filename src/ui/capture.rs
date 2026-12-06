@@ -5,6 +5,7 @@ pub enum CaptureMode {
     Scroll,
     Ocr,
     Translate,
+    Color,
 }
 
 impl CaptureMode {
@@ -15,6 +16,7 @@ impl CaptureMode {
             Self::Scroll => "长截图",
             Self::Ocr => "截图文字识别",
             Self::Translate => "截图翻译",
+            Self::Color => "屏幕取色",
         }
     }
 
@@ -25,6 +27,7 @@ impl CaptureMode {
             Self::Scroll => "框选后手动滚动拼接长图，支持实时预览、撤回与贴图",
             Self::Ocr => "框选后在独立面板查看截图和识别文字",
             Self::Translate => "框选后在独立面板查看截图和译文",
+            Self::Color => "放大预览屏幕像素，点击复制 HEX，按住 Shift 点击复制 RGB",
         }
     }
 
@@ -37,6 +40,7 @@ impl CaptureMode {
             Self::Scroll,
             Self::Ocr,
             Self::Translate,
+            Self::Color,
         ]
         .into_iter()
         .filter(move |mode| {
@@ -57,6 +61,7 @@ impl CaptureMode {
                 Self::Translate => {
                     matches!(query.as_str(), "screenshot translate" | "image translate")
                 }
+                Self::Color => matches!(query.as_str(), "color picker" | "eyedropper"),
             } {
                 return true;
             }
@@ -66,6 +71,7 @@ impl CaptureMode {
                 Self::Scroll => &["滚动截图"],
                 Self::Ocr => &["文字识别", "截图识字"],
                 Self::Translate => &["截屏翻译"],
+                Self::Color => &["取色"],
             };
             std::iter::once(mode.title())
                 .chain(aliases.iter().copied())

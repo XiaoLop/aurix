@@ -5,6 +5,8 @@ use std::{
 
 use aurix_plugin_sdk::{PluginUi, RpcEvent, RpcTask, TaskSender, egui::Context, serde_json::Value};
 
+mod qrcode;
+
 pub type UiFactory = fn() -> Box<dyn PluginUi>;
 pub type RustBackend = fn(&str, Value, &TaskSender<RpcEvent>) -> Result<Value, String>;
 
@@ -18,6 +20,7 @@ impl UiRegistry {
     pub fn built_in() -> Self {
         let mut registry = Self::default();
         registry.register("aurix.translation", aurix_plugin_translation::create);
+        registry.register("aurix.qrcode", qrcode::create);
         registry
     }
 

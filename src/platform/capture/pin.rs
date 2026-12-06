@@ -859,8 +859,15 @@ fn default_save_filename() -> String {
 }
 
 pub(super) fn save_path(window: HWND) -> io::Result<Option<PathBuf>> {
+    save_png_path(window, w!("保存截图"), &default_save_filename())
+}
+
+pub(super) fn save_png_path(
+    window: HWND,
+    title: windows_sys::core::PCWSTR,
+    default_name: &str,
+) -> io::Result<Option<PathBuf>> {
     let mut path = vec![0u16; 32768];
-    let default_name = default_save_filename();
     for (dest, value) in path.iter_mut().zip(default_name.encode_utf16()) {
         *dest = value;
     }
@@ -871,7 +878,7 @@ pub(super) fn save_path(window: HWND) -> io::Result<Option<PathBuf>> {
         nFilterIndex: 1,
         lpstrFile: path.as_mut_ptr(),
         nMaxFile: path.len() as u32,
-        lpstrTitle: w!("保存截图"),
+        lpstrTitle: title,
         Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
         lpstrDefExt: w!("png"),
         ..Default::default()

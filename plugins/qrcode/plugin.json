@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 2,
+  "id": "qrcode",
+  "frontend": { "kind": "native_rust", "uiId": "aurix.qrcode", "mode": "embedded" },
+  "commands": [
+    {
+      "id": "generate",
+      "title": "生成二维码",
+      "description": "输入文字或网址，生成、复制或保存二维码",
+      "match": {
+        "attachments": { "max": 0 },
+        "query": { "mode": "exact", "values": ["生成二维码", "二维码", "qrcode"] }
+      }
+    },
+    {
+      "id": "generate-from-query",
+      "title": "生成二维码",
+      "description": "/qr <文字或网址>",
+      "match": {
+        "attachments": { "max": 0 },
+        "query": { "mode": "keyword", "values": ["/qr"] }
+      }
+    }
+  ]
+}
