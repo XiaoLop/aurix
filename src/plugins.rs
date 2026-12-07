@@ -70,6 +70,10 @@ pub struct CommandId {
 }
 
 impl CommandId {
+    pub fn plugin(&self) -> &str {
+        &self.plugin
+    }
+
     pub fn usage_key(&self) -> String {
         format!("command:{}/{}", self.plugin, self.command)
     }
@@ -81,6 +85,7 @@ pub struct Command<'a> {
     pub description: &'a str,
     pub trigger: Trigger,
     pub is_fallback: bool,
+    pub is_text_fallback: bool,
     pub uses_keyword: bool,
     pub preview: Option<PreviewKind>,
 }
@@ -233,6 +238,7 @@ struct AttachmentRule {
 enum QueryRule {
     Any,
     Empty,
+    Text,
     Exact { values: Vec<String> },
     Prefix { values: Vec<String> },
     Keyword { values: Vec<String> },
@@ -493,7 +499,11 @@ impl Registry {
                             title: &command.title,
                             description: &command.description,
                             trigger: command.trigger,
-                            is_fallback: matches!(command.rules.query, QueryRule::Language { .. }),
+                            is_fallback: matches!(
+                                command.rules.query,
+                                QueryRule::Language { .. } | QueryRule::Text
+                            ),
+                            is_text_fallback: matches!(command.rules.query, QueryRule::Text),
                             preview: command.preview,
                             uses_keyword: matches!(command.rules.query, QueryRule::Keyword { .. }),
                         })
@@ -735,7 +745,9 @@ impl Rules {
                             .all(|value| value.split_whitespace().count() == 1)
                 }
                 QueryRule::Characters { allowed } => !allowed.trim().is_empty(),
-                QueryRule::Any | QueryRule::Empty | QueryRule::Language { .. } => true,
+                QueryRule::Any | QueryRule::Empty | QueryRule::Text | QueryRule::Language { .. } => {
+                    true
+                }
             }
     }
 
@@ -763,6 +775,7 @@ impl Rules {
             && match &self.query {
                 QueryRule::Any => true,
                 QueryRule::Empty => query.is_empty(),
+                QueryRule::Text => query.chars().any(char::is_alphanumeric),
                 QueryRule::Exact { values } => values.iter().any(|value| query == value.trim().to_lowercase())
                     || matches_pinyin(title, query, false)
                     || values.iter().any(|value| matches_pinyin(value, query, false)),

@@ -20,6 +20,15 @@
         "attachments": { "max": 0 },
         "query": { "mode": "keyword", "values": ["/qr"] }
       }
+    },
+    {
+      "id": "generate-from-text",
+      "title": "生成二维码",
+      "description": "将当前输入的文字或网址生成二维码",
+      "match": {
+        "attachments": { "max": 0 },
+        "query": { "mode": "text" }
+      }
     }
   ]
 }

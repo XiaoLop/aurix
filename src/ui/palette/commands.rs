@@ -190,6 +190,7 @@ impl Session {
             can_reattach,
             |panel, host| {
                 ui.push_id(host.panel_id, |ui| {
+                    sdk::theme::apply_panel_style(ui);
                     ui.add_enabled_ui(input.enabled, |ui| panel.draw(ui, mode, host))
                         .inner
                 })

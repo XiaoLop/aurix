@@ -38,6 +38,7 @@ const PILL_WIDTH: f32 = 228.0;
 const PILL_HEIGHT: f32 = 44.0;
 const FULL_WIDTH: f32 = 556.0;
 const COMPACT_HEIGHT: f32 = 110.0;
+const PANEL_BOTTOM_PADDING: f32 = 16.0;
 const HELP_HEIGHT: f32 = 106.0;
 const FOOTER_HEIGHT: f32 = 40.0;
 const ROW_TOP_OFFSET: f32 = 106.0;
@@ -612,11 +613,16 @@ impl Palette {
                 }
                 let attachment_height = self.commands.attachment_height();
                 let task_height = self.commands.task_height();
+                let task_padding = if task_height > 0.0 {
+                    PANEL_BOTTOM_PADDING
+                } else {
+                    0.0
+                };
                 let help_height = if self.help_open { HELP_HEIGHT } else { 0.0 };
                 let base_height = Self::target_height(results.len()) + help_height;
 
                 let anim_time = if reduce_motion { 0.0 } else { 0.16 };
-                let target_h = base_height + attachment_height + task_height;
+                let target_h = base_height + attachment_height + task_height + task_padding;
                 let panel_h =
                     ctx.animate_value_with_time(Id::new("palette-height"), target_h, anim_time);
                 // Keep transparent space outside the island from covering windows behind it.
@@ -857,8 +863,10 @@ impl Palette {
                             {
                                 ctx.input_mut(|input| {
                                     (
-                                        input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp),
-                                        input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown),
+                                        input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp)
+                                            + input.count_and_consume_key(Modifiers::SHIFT, Key::Tab),
+                                        input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown)
+                                            + input.count_and_consume_key(Modifiers::NONE, Key::Tab),
                                         input.consume_key(Modifiers::NONE, Key::Enter),
                                     )
                                 })
@@ -908,6 +916,17 @@ impl Palette {
                             );
                             if (focus || help_clicked) && enabled {
                                 input.request_focus();
+                            }
+                            if enabled && show_list && !ime_blocks_navigation && !help_has_focus {
+                                body_ui.memory_mut(|memory| {
+                                    memory.set_focus_lock_filter(
+                                        input_id,
+                                        egui::EventFilter {
+                                            tab: true,
+                                            ..Default::default()
+                                        },
+                                    );
+                                });
                             }
                             if input.changed() {
                                 inputs_changed = true;
@@ -1190,15 +1209,15 @@ impl Palette {
                                             pos2(island.left() + 20.0, footer_y + 20.0),
                                             Align2::LEFT_CENTER,
                                             match &results[self.selected] {
-                                                Candidate::Responsive(_, Ok(_)) => "↑ ↓  切换候选    ·    Enter  复制结果",
-                                                Candidate::Responsive(_, Err(_)) => "↑ ↓  切换候选",
+                                                Candidate::Responsive(_, Ok(_)) => "↑ ↓ / Tab  切换    ·    Enter  复制结果",
+                                                Candidate::Responsive(_, Err(_)) => "↑ ↓ / Tab  切换",
                                                 Candidate::SlashGuide(guide) if guide.fill.is_some() => {
-                                                    "↑ ↓  切换候选    ·    Enter  填入命令"
+                                                    "↑ ↓ / Tab  切换    ·    Enter  填入命令"
                                                 }
-                                                Candidate::SlashGuide(_) => "↑ ↓  切换候选",
-                                                Candidate::Window(_) => "↑ ↓  切换候选    ·    Enter  切换窗口",
+                                                Candidate::SlashGuide(_) => "↑ ↓ / Tab  切换",
+                                                Candidate::Window(_) => "↑ ↓ / Tab  切换    ·    Enter  切换窗口",
                                                 Candidate::EmptyWindows => "运行窗口",
-                                                _ => "↑ ↓  切换候选    ·    Enter  执行",
+                                                _ => "↑ ↓ / Tab  切换    ·    Enter  执行",
                                             },
                                             11.5,
                                             MUTED,
@@ -1297,6 +1316,18 @@ impl Palette {
                 .any(|command| command.uses_keyword && command.trigger == Trigger::Responsive)
         {
             commands.retain(|command| !command.is_fallback);
+        } else {
+            let non_fallback_plugins: Vec<_> = commands
+                .iter()
+                .filter(|command| !command.is_fallback)
+                .map(|command| command.id.plugin().to_owned())
+                .collect();
+            commands.retain(|command| {
+                !command.is_fallback
+                    || !non_fallback_plugins
+                        .iter()
+                        .any(|plugin| plugin == command.id.plugin())
+            });
         }
         let now = timestamp();
         let normalized_query = self.query.trim().to_lowercase();
@@ -1304,6 +1335,7 @@ impl Palette {
             (
                 !normalized_query.is_empty() && !command.matches_title(&normalized_query),
                 Reverse(self.usage.boost(&command.id.usage_key(), now)),
+                command.is_text_fallback,
             )
         });
         let apps = if attachments.is_empty() {
@@ -1461,7 +1493,7 @@ fn draw_help(painter: &Painter, top_left: Pos2, width: f32) {
         ("搜索应用", "输入应用名、拼音或拼音首字母"),
         ("查看命令", "输入 /"),
         ("切换窗口", "输入 @，再输入应用名或窗口标题"),
-        ("操作结果", "↑ ↓ 选择，Enter 执行，Esc 隐藏面板"),
+        ("操作结果", "↑ ↓ / Tab 选择，Enter 执行，Esc 隐藏面板"),
     ]
     .into_iter()
     .enumerate()
@@ -1965,11 +1997,11 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_unmatched_queries_stay_compact_without_executing() {
+    fn empty_and_punctuation_queries_stay_compact_without_executing() {
         let registry = registry();
         let ctx = Context::default();
         let mut palette = Palette::default();
-        for query in ["", "   ", "123", "！?", "1+2"] {
+        for query in ["", "   ", "！?"] {
             palette.query = query.into();
             assert!(palette.results(&registry, &[]).is_empty(), "{query}");
             assert!(
@@ -1987,6 +2019,211 @@ mod tests {
             );
             let expected = COMPACT_HEIGHT + 20.0;
             assert_eq!(palette.viewport_height(), expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn qrcode_command_appears_for_text_and_opens_embedded_panel() {
+        let registry = registry();
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+
+        let qr_id = registry.command_id("qrcode", "generate-from-text");
+        palette.query = "https://example.com".into();
+        let results = palette.results(&registry, &[]);
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| result.row().0)
+                .collect::<Vec<_>>(),
+            ["翻译", "生成二维码"]
+        );
+        let action = frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![key(Key::ArrowDown), key(Key::Enter)],
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(action, Some(Action::RunCommand(id, payload)) if id == qr_id && payload == "https://example.com")
+        );
+
+        for query in ["123", "192.168.1.1", "https://example.com"] {
+            palette.query = query.into();
+            if query != "https://example.com" {
+                let results = palette.results(&registry, &[]);
+                assert!(matches!(
+                    results.as_slice(),
+                    [Candidate::Command(command)] if command.id == qr_id && command.title == "生成二维码"
+                ));
+                let action = frame(
+                    &ctx,
+                    &mut palette,
+                    &registry,
+                    egui::RawInput {
+                        events: vec![key(Key::Enter)],
+                        ..Default::default()
+                    },
+                );
+                assert!(
+                    matches!(action, Some(Action::RunCommand(id, payload)) if id == qr_id && payload == query),
+                    "{query}"
+                );
+            }
+            palette.run_command(&registry, qr_id.clone(), query.into(), &ctx);
+            assert!(palette.commands.has_panel());
+            assert!(palette.commands.query_editor().is_some());
+            assert!(palette.commands.can_submit());
+            assert_eq!(palette.query, query);
+            palette.query.clear();
+            frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+            assert!(!palette.commands.has_panel(), "{query}");
+        }
+
+        let exact_qr_id = registry.command_id("qrcode", "generate");
+        palette.run_command(&registry, exact_qr_id, "生成二维码".into(), &ctx);
+        assert!(palette.commands.has_panel());
+        assert!(palette.query.is_empty());
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        assert!(palette.commands.has_panel());
+        palette.commands.dismiss_editor();
+    }
+
+    #[test]
+    fn tab_and_shift_tab_switch_commands_while_keeping_input_focus() {
+        let registry = registry();
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+
+        let tr_id = registry.command_id("translation", "translate");
+        let qr_id = registry.command_id("qrcode", "generate-from-text");
+        palette.query = "https://example.com".into();
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        assert_eq!(palette.selected, 0);
+
+        let shift_tab = egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        };
+
+        frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![key(Key::Tab)],
+                ..Default::default()
+            },
+        );
+        assert_eq!(palette.selected, 1);
+        assert!(ctx.memory(|memory| memory.has_focus(Id::new(SEARCH_INPUT_ID))));
+
+        frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![shift_tab.clone()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(palette.selected, 0);
+        assert!(ctx.memory(|memory| memory.has_focus(Id::new(SEARCH_INPUT_ID))));
+
+        let action = frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![key(Key::Tab), key(Key::Enter)],
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(action, Some(Action::RunCommand(id, payload)) if id == qr_id && payload == "https://example.com")
+        );
+
+        let action = frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![key(Key::Enter)],
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(action, Some(Action::RunCommand(id, payload)) if id == tr_id && payload == "https://example.com")
+        );
+
+        let action = frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![key(Key::Tab), shift_tab, key(Key::Enter)],
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(action, Some(Action::RunCommand(id, payload)) if id == tr_id && payload == "https://example.com")
+        );
+    }
+
+    #[test]
+    fn embedded_translation_and_qrcode_panels_fit_inside_island_with_bottom_padding() {
+        let registry = registry();
+        let tr_id = registry.command_id("translation", "translate");
+        let qr_text_id = registry.command_id("qrcode", "generate-from-text");
+        let qr_exact_id = registry.command_id("qrcode", "generate");
+
+        for (id, query) in [
+            (tr_id, "hello world".to_owned()),
+            (qr_text_id, "https://example.com/path?a=1&b=2".to_owned()),
+            (qr_exact_id, "生成二维码".to_owned()),
+        ] {
+            let ctx = Context::default();
+            let mut palette = Palette::default();
+            frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+            palette.run_command(&registry, id, query, &ctx);
+            assert!(palette.commands.has_panel());
+
+            let task_top = 10.0 + COMPACT_HEIGHT;
+            let mut output = egui::FullOutput::default();
+            for _ in 0..2 {
+                output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 520.0))),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        palette.accept_input(ctx, Vec::new());
+                        palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, true, true, true);
+                    },
+                );
+            }
+
+            let task_bottom = task_top + palette.commands.task_height();
+            let island_bottom = task_bottom + PANEL_BOTTOM_PADDING;
+            assert_eq!(palette.viewport_height(), (island_bottom + 10.0).ceil());
+
+            for clipped in &output.shapes {
+                let bounds = clipped.shape.visual_bounding_rect();
+                if bounds.is_positive() && bounds.top() >= task_top - 2.0 {
+                    assert!(
+                        bounds.bottom() <= task_bottom + 0.5,
+                        "panel shape overflowed bottom: bounds={bounds:?}, task_bottom={task_bottom}"
+                    );
+                }
+            }
         }
     }
 
@@ -2021,10 +2258,13 @@ mod tests {
             );
             assert_eq!(palette.commands.task_height(), 0.0);
             let results = palette.results(&registry, &[]);
-            assert!(matches!(
-                results.as_slice(),
-                [Candidate::Command(command)] if command.title == "翻译"
-            ));
+            assert_eq!(
+                results
+                    .iter()
+                    .map(|result| result.row().0)
+                    .collect::<Vec<_>>(),
+                ["翻译", "生成二维码"]
+            );
             let action = frame(
                 &ctx,
                 &mut palette,
@@ -2333,7 +2573,7 @@ mod tests {
                 .iter()
                 .map(|result| result.row().0)
                 .collect::<Vec<_>>(),
-            ["Code", "Code Editor", "Visual Studio Code", "翻译"]
+            ["Code", "Code Editor", "Visual Studio Code", "翻译", "生成二维码"]
         );
         let action = app_frame(
             &ctx,
