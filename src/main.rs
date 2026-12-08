@@ -151,6 +151,7 @@ impl Launcher {
             .ok_or_else(|| std::io::Error::other("无法定位数据目录"))
             .and_then(storage::Settings::open);
         let mut hotkey = platform::Hotkey::register(cc, events, instance)?;
+        hotkey.watch_outside_clicks(open_at_start);
         let shortcut_settings = ui::ShortcutSettings::load(settings.as_ref().ok(), &mut hotkey);
         let mut palette = ui::Palette::default();
         let appearance_settings = ui::AppearanceSettings::load(settings.as_ref().ok());
@@ -233,6 +234,10 @@ impl Launcher {
             self.set_invocation_target(None);
         }
         if open != self.motion.open {
+            self.hotkey.watch_outside_clicks(open);
+            if open {
+                self.palette.select_query_on_open();
+            }
             self.motion.advance(now);
             self.motion.open = open;
             self.motion.reduce_motion = platform::reduce_motion();
@@ -362,6 +367,7 @@ impl eframe::App for Launcher {
         let now = Instant::now();
         let appearance = self.appearance_settings.appearance;
         let tray_action = self.hotkey.take_tray_action();
+        let outside_release = self.hotkey.take_outside_release();
         if matches!(tray_action, Some((platform::TrayAction::Exit, _))) {
             self.quit(ctx);
             return;
@@ -394,7 +400,17 @@ impl eframe::App for Launcher {
             self.change_visibility(false, now);
             self.capture_result = Some(ui::CaptureResult::new(ctx, image, mode, self.hotkey.work_area()));
         }
-        if let Some(invocation) = self.hotkey.take_toggle()
+        let toggle = self.hotkey.take_toggle();
+        if outside_release
+            && toggle.is_none()
+            && !matches!(
+                tray_action,
+                Some((platform::TrayAction::Open | platform::TrayAction::ReloadPlugins, _))
+            )
+        {
+            self.change_visibility(false, now);
+        }
+        if let Some(invocation) = toggle
             && self.capture.is_none()
             && self.pending_capture.is_none()
         {
@@ -623,8 +639,12 @@ impl eframe::App for Launcher {
             .or(action);
         match action {
             Some(ui::Action::RunCommand(id, query)) => {
-                self.palette
-                    .run_command(&self.plugins.read().unwrap(), id, query, ctx);
+                let detached =
+                    self.palette
+                        .run_command(&self.plugins.read().unwrap(), id, query, ctx);
+                if detached {
+                    self.change_visibility(false, now);
+                }
             }
             Some(ui::Action::CopyCommandResult(text)) => ctx.copy_text(text),
             Some(ui::Action::CopyResponsiveResult(id, text)) => {

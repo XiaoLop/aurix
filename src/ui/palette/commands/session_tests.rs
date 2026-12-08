@@ -37,6 +37,59 @@ impl PluginUi for Probe {
 }
 
 #[test]
+fn detached_commands_open_with_their_original_input() {
+    let ctx = Context::default();
+    ctx.set_embed_viewports(true);
+    let (registry, errors) =
+        Registry::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins"));
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let mut commands = Commands::default();
+    for (command, query, source, has_preview) in [
+        ("generate", "生成二维码", "", false),
+        (
+            "generate-from-query",
+            "/qr https://example.com",
+            "https://example.com",
+            true,
+        ),
+        ("generate-from-text", "https://example.com", "https://example.com", true),
+    ] {
+        let id = registry.command_id("qrcode", command);
+        assert!(matches!(
+            commands.start(&registry, id, query.into(), &ctx),
+            Some(PanelMode::Detached)
+        ));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            commands.show_windows(ctx, &registry);
+        });
+        let qr = commands.detached.last().unwrap();
+        assert_eq!(qr.ui.editor_text(), Some(source));
+        assert_eq!(qr.ui.can_submit(), has_preview);
+    }
+
+    for (command, query, clipboard) in [
+        ("translate", "中".repeat(101), None),
+        (
+            "translate-clipboard",
+            "翻译".into(),
+            Some("  first\r\nsecond  "),
+        ),
+    ] {
+        if let Some(text) = clipboard {
+            commands.attach(&ctx, Ok(Attachment::Text(text.into())));
+        }
+        let id = registry.command_id("translation", command);
+        assert!(matches!(
+            commands.start(&registry, id, query.clone(), &ctx),
+            Some(PanelMode::Detached)
+        ));
+        let translation = commands.detached.last().unwrap();
+        assert_eq!(translation.ui.editor_text(), Some(clipboard.unwrap_or(&query)));
+    }
+}
+
+#[test]
 fn moving_a_session_preserves_identity_and_only_closing_cancels_its_task() {
     let ctx = Context::default();
     ctx.set_embed_viewports(true);

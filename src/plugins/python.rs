@@ -102,7 +102,6 @@ pub(super) enum RequestKind {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Input {
-    #[cfg(test)]
     Text {
         text: String,
     },
@@ -396,7 +395,6 @@ fn execute(
             return Ok(WorkerEvent::Legacy(event));
         }
         inputs.push(match attachment {
-            #[cfg(test)]
             Attachment::Text(text) => Input::Text { text },
             Attachment::File(path) => Input::File { path },
             Attachment::Window(window) => Input::Window {

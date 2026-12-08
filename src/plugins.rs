@@ -34,8 +34,6 @@ pub fn resource_root() -> io::Result<PathBuf> {
 
 #[derive(Clone)]
 pub enum Attachment {
-    // Text attachments are constructed only by plugin protocol tests.
-    #[cfg(test)]
     Text(String),
     File(PathBuf),
     Image(Arc<image::RgbaImage>),
@@ -54,7 +52,6 @@ enum Kind {
 impl Attachment {
     fn kind(&self) -> Kind {
         match self {
-            #[cfg(test)]
             Self::Text(_) => Kind::Text,
             Self::File(_) => Kind::File,
             Self::Image(_) => Kind::Image,

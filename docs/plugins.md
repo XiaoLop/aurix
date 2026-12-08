@@ -136,7 +136,7 @@ def run(command_id, attachments, query, progress):
 ```
 
 - `command_id` 是清单中选中的命令 ID，`query` 是选中时的输入。
-- `attachments` 是字典列表。文件和图片使用 `path` 保存绝对路径，剪贴板图片以临时 PNG 文件传入。协议测试中的文字附件使用 `text` 保存内容。
+- `attachments` 是字典列表。文件和图片使用 `path` 保存绝对路径，剪贴板图片以临时 PNG 文件传入。文本附件使用 `text` 保存原文。
 - 窗口附件使用 `kind: "window"`、`title` 和 `appId`。`appId` 优先使用 AUMID，其次使用可执行文件名。Windows 未提供标识时为 `null`。
 - 调用 `progress("正在处理")` 更新状态，返回字符串作为结果。可从 `xl_tools_runtime.protocol` 导入 `PluginError`，抛出后面板会显示错误消息。
 

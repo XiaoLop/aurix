@@ -22,6 +22,7 @@ struct QrPanel {
     preview: Option<(RgbaImage, TextureHandle)>,
     status: Option<(bool, String)>,
     composing: bool,
+    editor_focused: bool,
     close_on_empty: bool,
 }
 
@@ -63,6 +64,10 @@ impl QrPanel {
 
     fn detached_input(&mut self, ui: &mut Ui) -> (bool, bool) {
         let editor = ui.id().with("qrcode-source");
+        if !self.editor_focused {
+            ui.memory_mut(|memory| memory.request_focus(editor));
+            self.editor_focused = true;
+        }
         let mut ime = self.composing;
         ui.input(|input| {
             for event in &input.events {

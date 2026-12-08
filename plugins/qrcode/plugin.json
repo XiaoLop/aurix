@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "id": "qrcode",
-  "frontend": { "kind": "native_rust", "uiId": "aurix.qrcode", "mode": "embedded" },
+  "frontend": { "kind": "native_rust", "uiId": "aurix.qrcode", "mode": "detached" },
   "commands": [
     {
       "id": "generate",

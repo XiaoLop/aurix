@@ -16,6 +16,7 @@ use std::{
 
 const EDIT_DELAY: Duration = Duration::from_millis(500);
 const HEIGHT: f32 = 200.0;
+const EMBEDDED_SOURCE_LIMIT: usize = 100;
 static OPTIONS: Mutex<Option<Options>> = Mutex::new(None);
 static TARGETS: LazyLock<[Choice; 5]> = LazyLock::new(|| {
     [
@@ -55,6 +56,7 @@ pub struct TranslationUi {
     task: Option<RpcTask>,
     state: Status,
     composing: bool,
+    editor_focused: bool,
 }
 
 pub fn create() -> Box<dyn PluginUi> {
@@ -77,6 +79,7 @@ impl Default for TranslationUi {
             task: None,
             state: Status::Waiting(Instant::now()),
             composing: false,
+            editor_focused: false,
         }
     }
 }
@@ -267,6 +270,10 @@ impl TranslationUi {
 
     fn detached_input(&mut self, ui: &mut Ui) -> (bool, bool) {
         let editor = ui.id().with("source");
+        if !self.editor_focused {
+            ui.memory_mut(|memory| memory.request_focus(editor));
+            self.editor_focused = true;
+        }
         let mut ime = self.composing;
         ui.input(|input| {
             for event in &input.events {
@@ -285,17 +292,24 @@ impl TranslationUi {
         let enter = !ime
             && self.can_submit()
             && ui.memory(|memory| memory.has_focus(editor))
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Enter));
+        let editor_height = (ui.available_height() * 0.36).clamp(64.0, 160.0);
         field_box().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.add(
-                egui::TextEdit::multiline(&mut self.editor_source)
-                    .id(editor)
-                    .frame(false)
-                    .hint_text(RichText::new("输入需要翻译的原文…").color(DIM))
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            );
+            egui::ScrollArea::vertical()
+                .id_salt("translation-source")
+                .max_height(editor_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.editor_source)
+                            .id(editor)
+                            .frame(false)
+                            .hint_text(RichText::new("输入需要翻译的原文…").color(DIM))
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
         });
         let changed = !self.composing && self.source != self.editor_source;
         if changed {
@@ -311,8 +325,25 @@ impl TranslationUi {
 
 impl PluginUi for TranslationUi {
     fn on_open(&mut self, launch: LaunchContext, _: &mut HostContext<'_>) {
-        self.source = launch.query;
+        self.source = launch
+            .attachments
+            .into_iter()
+            .find_map(|attachment| match attachment {
+                Attachment::Text(text) => Some(text),
+                _ => None,
+            })
+            .unwrap_or(launch.query);
         self.editor_source.clone_from(&self.source);
+    }
+
+    fn preferred_panel_mode(&self) -> PanelMode {
+        if self.source.contains(['\r', '\n'])
+            || self.source.chars().nth(EMBEDDED_SOURCE_LIMIT).is_some()
+        {
+            PanelMode::Detached
+        } else {
+            PanelMode::Embedded
+        }
     }
 
     fn on_input_changed(&mut self, query: &str, _: &[Attachment], _: &mut HostContext<'_>) {
@@ -351,12 +382,18 @@ impl PluginUi for TranslationUi {
                     self.draw_options_row(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         copy =
-                            primary_button(ui, "复制", self.can_submit() && committed).clicked();
+                            primary_button(ui, "复制", self.can_submit() && committed)
+                                .on_hover_text(if mode == PanelMode::Detached {
+                                    "复制译文 (Ctrl+Enter)"
+                                } else {
+                                    "复制译文"
+                                })
+                                .clicked();
                     });
                 },
             );
             let result_max_height = if mode == PanelMode::Detached {
-                (ui.available_height() - 24.0).max(110.0)
+                (ui.available_height() - 24.0).max(48.0)
             } else {
                 104.0
             };

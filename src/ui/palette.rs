@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 use crate::{
     platform::{
-        ClipboardInput, IndexedApp, LaunchError, PowerAction, RunningWindow, SearchTarget,
+        IndexedApp, LaunchError, PowerAction, RunningWindow, SearchTarget,
         WindowContext, WindowTarget, matching_apps,
     },
     plugins::{Attachment, Command, CommandId, Registry, Trigger},
@@ -228,6 +228,7 @@ impl Candidate<'_> {
 #[derive(Default)]
 pub struct Palette {
     query: String,
+    select_query: bool,
     selected: usize,
     selected_key: Option<ResultKey>,
     first_visible: usize,
@@ -293,7 +294,14 @@ impl Palette {
     }
 
     pub fn window_search_open(&self) -> bool {
-        !self.commands.has_panel() && window_query(&self.query).is_some()
+        !self.commands.has_panel() && self.active_window_query().is_some()
+    }
+
+    fn active_window_query(&self) -> Option<&str> {
+        if self.commands.has_text_attachment() {
+            return None;
+        }
+        window_query(&self.query)
     }
 
     pub fn set_running_windows(&mut self, windows: Vec<RunningWindow>) {
@@ -326,10 +334,14 @@ impl Palette {
         ctx.memory(|memory| memory.has_focus(Id::new(SEARCH_INPUT_ID)))
     }
 
+    pub(crate) fn select_query_on_open(&mut self) {
+        self.select_query = !self.query.is_empty();
+    }
+
     pub(crate) fn prefill_clipboard(
         &mut self,
         ctx: &Context,
-        read: impl FnOnce() -> Option<ClipboardInput>,
+        read: impl FnOnce() -> Option<Attachment>,
     ) {
         if !self.query.is_empty()
             || self.commands.has_panel()
@@ -337,15 +349,8 @@ impl Palette {
         {
             return;
         }
-        match read() {
-            Some(ClipboardInput::Text(text)) => {
-                self.query = text.trim().replace("\r\n", "\n").replace(['\r', '\n'], " ");
-                self.selected_key = None;
-            }
-            Some(ClipboardInput::Attachment(attachment)) => {
-                self.commands.attach(ctx, Ok(attachment));
-            }
-            None => {}
+        if let Some(attachment) = read() {
+            self.set_attachment(ctx, attachment);
         }
     }
 
@@ -397,18 +402,24 @@ impl Palette {
         id: CommandId,
         query: String,
         ctx: &Context,
-    ) {
+    ) -> bool {
         let key = id.usage_key();
-        if self.commands.start(registry, id, query, ctx) {
-            if let Some(text) = self.commands.editor_text() {
-                self.query = text.to_owned();
-                ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
-            }
-            if self.commands.query_editor().is_none() {
-                self.query.clear();
-            }
-            self.record_usage(key);
+        let translating_attachment = self.commands.has_text_attachment()
+            && id == registry.command_id("translation", "translate-clipboard");
+        let Some(mode) = self.commands.start(registry, id, query, ctx) else {
+            return false;
+        };
+        if translating_attachment {
+            self.remove_attachment();
         }
+        if let Some(text) = self.commands.editor_text() {
+            self.query = text.to_owned();
+            ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
+        } else if self.commands.query_editor().is_none() {
+            self.query.clear();
+        }
+        self.record_usage(key);
+        mode == aurix_plugin_sdk::PanelMode::Detached
     }
 
     pub fn show_app_launch_error(&mut self, name: &str, error: &LaunchError) {
@@ -563,7 +574,7 @@ impl Palette {
         let ime_blocks_navigation = self.ime_blocks_navigation(ctx, enabled);
         let query_editor = self.commands.query_editor();
         let showing_panel = self.commands.has_panel();
-        let window_query = window_query(&self.query).map(str::to_lowercase);
+        let window_query = self.active_window_query().map(str::to_lowercase);
         let slash_guide = !showing_panel
             && self.commands.attachments().is_empty()
             && slash_guide_query(&self.query).is_some();
@@ -896,6 +907,16 @@ impl Palette {
                             } else {
                                 egui::RichText::new("搜索应用或输入命令…").color(DIM)
                             };
+
+                            if enabled && std::mem::take(&mut self.select_query) {
+                                let mut state = egui::TextEdit::load_state(ctx, input_id).unwrap_or_default();
+                                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(self.query.chars().count()),
+                                )));
+                                state.store(ctx, input_id);
+                                body_ui.memory_mut(|memory| memory.request_focus(input_id));
+                            }
 
                             // Keep the input mounted while open so Frame 1 focus and early typing work during unfold.
                             let input = body_ui.put(
@@ -1900,8 +1921,9 @@ mod tests {
                 panic!("expected a QR command for {query}");
             };
             assert_eq!(id.usage_key(), command);
-            assert!(palette.commands.start(&registry, id, payload, &ctx));
-            assert!(palette.commands.has_panel());
+            assert!(palette.run_command(&registry, id, payload, &ctx));
+            assert!(!palette.commands.has_panel());
+            assert!(palette.query.is_empty());
         }
     }
 
@@ -2023,7 +2045,7 @@ mod tests {
     }
 
     #[test]
-    fn qrcode_command_appears_for_text_and_opens_embedded_panel() {
+    fn qrcode_command_appears_for_text_and_opens_a_detached_panel() {
         let registry = registry();
         let ctx = Context::default();
         let mut palette = Palette::default();
@@ -2074,23 +2096,10 @@ mod tests {
                     "{query}"
                 );
             }
-            palette.run_command(&registry, qr_id.clone(), query.into(), &ctx);
-            assert!(palette.commands.has_panel());
-            assert!(palette.commands.query_editor().is_some());
-            assert!(palette.commands.can_submit());
-            assert_eq!(palette.query, query);
-            palette.query.clear();
-            frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+            assert!(palette.run_command(&registry, qr_id.clone(), query.into(), &ctx));
             assert!(!palette.commands.has_panel(), "{query}");
+            assert!(palette.query.is_empty(), "{query}");
         }
-
-        let exact_qr_id = registry.command_id("qrcode", "generate");
-        palette.run_command(&registry, exact_qr_id, "生成二维码".into(), &ctx);
-        assert!(palette.commands.has_panel());
-        assert!(palette.query.is_empty());
-        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
-        assert!(palette.commands.has_panel());
-        palette.commands.dismiss_editor();
     }
 
     #[test]
@@ -2179,21 +2188,18 @@ mod tests {
     }
 
     #[test]
-    fn embedded_translation_and_qrcode_panels_fit_inside_island_with_bottom_padding() {
+    fn embedded_translation_fits_inside_the_island_with_bottom_padding() {
         let registry = registry();
-        let tr_id = registry.command_id("translation", "translate");
-        let qr_text_id = registry.command_id("qrcode", "generate-from-text");
-        let qr_exact_id = registry.command_id("qrcode", "generate");
-
-        for (id, query) in [
-            (tr_id, "hello world".to_owned()),
-            (qr_text_id, "https://example.com/path?a=1&b=2".to_owned()),
-            (qr_exact_id, "生成二维码".to_owned()),
-        ] {
+        for query in ["hello world".to_owned(), "字".repeat(100)] {
             let ctx = Context::default();
             let mut palette = Palette::default();
             frame(&ctx, &mut palette, &registry, egui::RawInput::default());
-            palette.run_command(&registry, id, query, &ctx);
+            assert!(!palette.run_command(
+                &registry,
+                registry.command_id("translation", "translate"),
+                query,
+                &ctx,
+            ));
             assert!(palette.commands.has_panel());
 
             let task_top = 10.0 + COMPACT_HEIGHT;
@@ -2795,22 +2801,47 @@ mod tests {
     fn clipboard_prefill_leaves_an_existing_query_or_attachment_alone() {
         let ctx = Context::default();
         let mut palette = Palette::default();
-        palette.prefill_clipboard(&ctx, || {
-            Some(ClipboardInput::Text("  first\r\nsecond  ".into()))
-        });
-        assert_eq!(palette.query, "first second");
+        palette.query = "existing".into();
         palette.prefill_clipboard(&ctx, || panic!("clipboard read with an existing query"));
+        assert_eq!(palette.query, "existing");
 
         palette.query.clear();
-        palette.prefill_clipboard(&ctx, || {
-            Some(ClipboardInput::Attachment(Attachment::File(PathBuf::from(
-                "example.pdf",
-            ))))
-        });
+        palette.prefill_clipboard(&ctx, || Some(Attachment::File("example.pdf".into())));
         assert_eq!(palette.commands.attachments().len(), 1);
         palette.prefill_clipboard(&ctx, || {
             panic!("clipboard read with an existing attachment")
         });
+    }
+
+    #[test]
+    fn clipboard_text_uses_attachment_search_and_is_consumed_by_translation() {
+        let registry = registry();
+        for (source, detached) in [
+            ("  first  ".into(), false),
+            ("  first\r\nsecond  ".into(), true),
+            ("字".repeat(101), true),
+        ] {
+            let ctx = Context::default();
+            let mut palette = Palette::default();
+            palette.prefill_clipboard(&ctx, || Some(Attachment::Text(source.clone())));
+            assert!(palette.query.is_empty());
+            assert_eq!(palette.commands.chips()[0].detail, source);
+            assert!(palette.results(&registry, &[]).is_empty());
+            palette.query = "@edge".into();
+            assert!(!palette.window_search_open());
+            palette.query = "翻译".into();
+            let Some(Action::RunCommand(id, query)) = palette.results(&registry, &[])[0].action(&palette.query) else {
+                panic!("expected a text attachment translation command");
+            };
+            assert_eq!(id, registry.command_id("translation", "translate-clipboard"));
+            assert_eq!(palette.run_command(&registry, id, query, &ctx), detached);
+            assert!(palette.commands.attachments().is_empty());
+            if detached {
+                assert!(palette.query.is_empty());
+            } else {
+                assert_eq!(palette.query, source);
+            }
+        }
     }
 
     #[test]
@@ -2861,6 +2892,29 @@ mod tests {
             assert!(palette.is_focused(&ctx));
         }
         assert_eq!(palette.query, "提取正文");
+    }
+
+    #[test]
+    fn reopening_selects_existing_input_once_before_text_editing() {
+        let ctx = Context::default();
+        let registry = Registry::default();
+        let mut palette = Palette {
+            query: "旧内容 A🙂".into(),
+            ..Palette::default()
+        };
+        palette.select_query_on_open();
+        for (text, expected) in [("新", "新"), ("词", "新词")] {
+            frame(
+                &ctx,
+                &mut palette,
+                &registry,
+                egui::RawInput {
+                    events: vec![egui::Event::Text(text.into())],
+                    ..Default::default()
+                },
+            );
+            assert_eq!(palette.query, expected);
+        }
     }
 
     #[test]

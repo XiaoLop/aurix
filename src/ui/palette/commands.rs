@@ -44,6 +44,7 @@ struct Session {
     display: FrontendMode,
     ui: Box<dyn PluginUi>,
     opened: bool,
+    focus_on_open: bool,
     input_query: String,
     attachment_revision: u64,
 }
@@ -73,6 +74,7 @@ impl Session {
             display,
             ui,
             opened: false,
+            focus_on_open: false,
             input_query,
             attachment_revision,
         }
@@ -220,7 +222,6 @@ fn plugin_attachment(attachment: &Attachment) -> sdk::Attachment {
         Attachment::File(path) => sdk::Attachment::File(path.clone()),
         Attachment::Image(image) => sdk::Attachment::Image(image.clone()),
         Attachment::Window(window) => sdk::Attachment::Window(plugin_window(window)),
-        #[cfg(test)]
         Attachment::Text(text) => sdk::Attachment::Text(text.clone()),
     }
 }
@@ -271,6 +272,12 @@ impl Commands {
 
     pub fn attachment_revision(&self) -> u64 {
         self.attachment_revision
+    }
+
+    pub(super) fn has_text_attachment(&self) -> bool {
+        self.attachments
+            .iter()
+            .any(|item| matches!(item.attachment, Attachment::Text(_)))
     }
 
     pub fn chips(&self) -> Vec<AttachmentChip> {
@@ -446,9 +453,9 @@ impl Commands {
         id: CommandId,
         query: String,
         ctx: &Context,
-    ) -> bool {
+    ) -> Option<PanelMode> {
         if self.task.is_some() || self.embedded.is_some() {
-            return false;
+            return None;
         }
         let attachments: Vec<_> = self
             .attachments
@@ -465,15 +472,23 @@ impl Commands {
         if let Some((factory, display)) = registry.frontend(&target.id) {
             let mut session = Session::new(target, display, factory(), self.attachment_revision);
             self.status = None;
-            if display == FrontendMode::Detached {
+            if display != FrontendMode::Detached {
+                session.open(registry, ctx);
+            }
+            let mode = match display {
+                FrontendMode::Embedded => PanelMode::Embedded,
+                FrontendMode::Detached => PanelMode::Detached,
+                FrontendMode::EmbeddedOrDetached => session.ui.preferred_panel_mode(),
+            };
+            if mode == PanelMode::Detached {
+                session.focus_on_open = true;
                 session.ui.set_viewport(session.viewport());
                 self.detached.push(session);
             } else {
-                session.open(registry, ctx);
                 self.embedded = Some(session);
             }
             ctx.request_repaint();
-            return true;
+            return Some(mode);
         }
 
         match registry.start(
@@ -490,7 +505,7 @@ impl Commands {
             Err(error) => self.status = Some(Status::Error(error)),
         }
         ctx.request_repaint();
-        self.task.is_some()
+        self.task.as_ref().map(|_| PanelMode::Embedded)
     }
 
     pub fn poll(&mut self, registry: &Registry, ctx: &Context) {
@@ -635,6 +650,9 @@ impl Commands {
                 {
                     return UiDirective::ClosePanel;
                 }
+                if std::mem::take(&mut session.focus_on_open) && class != ViewportClass::Embedded {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
                 let mut draw = |ui: &mut Ui| {
                     let directive = session.draw(
                         ui,
@@ -698,7 +716,6 @@ impl Commands {
 impl Preview {
     fn caption(&self) -> String {
         let text = match &self.attachment {
-            #[cfg(test)]
             Attachment::Text(text) => text
                 .trim_start()
                 .chars()
@@ -727,7 +744,6 @@ impl Preview {
     fn detail(&self) -> String {
         match &self.attachment {
             Attachment::File(path) => path.display().to_string(),
-            #[cfg(test)]
             Attachment::Text(text) => text.chars().take(240).collect(),
             Attachment::Image(image) => format!("{} × {} 像素", image.width(), image.height()),
             Attachment::Window(window) => window.app_id().unwrap_or(&window.title).to_owned(),

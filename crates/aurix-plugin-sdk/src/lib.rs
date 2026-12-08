@@ -201,6 +201,10 @@ impl HostContext<'_> {
 
 pub trait PluginUi: Send {
     fn on_open(&mut self, _launch: LaunchContext, _host: &mut HostContext<'_>) {}
+    /// Chooses the initial layout after `on_open` when the manifest allows both modes.
+    fn preferred_panel_mode(&self) -> PanelMode {
+        PanelMode::Embedded
+    }
     fn on_input_changed(
         &mut self,
         _query: &str,

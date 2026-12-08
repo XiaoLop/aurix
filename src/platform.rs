@@ -39,6 +39,7 @@ mod foreground;
 mod layered_window;
 mod monitor;
 mod ocr;
+mod outside_click;
 mod shell;
 mod shortcuts;
 mod single_instance;
@@ -75,15 +76,11 @@ use tray::{TRAY_COMMAND, Tray};
 const DWMWA_REDIRECTIONBITMAP_ALPHA: u32 = 39;
 const AUTO_PASTE_WINDOW: Duration = Duration::from_secs(3);
 
-pub(crate) enum ClipboardInput {
-    Text(String),
-    Attachment(Attachment),
-}
-
 #[derive(Default)]
 pub struct HotkeyEvents {
     toggle: Cell<Option<PaletteInvocation>>,
     activate: Cell<Option<PaletteInvocation>>,
+    outside_release: Cell<Option<usize>>,
     shortcut_ids: [Cell<Option<usize>>; 1],
     tray_invocation_target: Rc<Cell<Option<WindowTarget>>>,
     tray_action: Cell<Option<(TrayAction, PaletteInvocation)>>,
@@ -122,6 +119,9 @@ impl HotkeyEvents {
                     ACTIVATE_MESSAGE => self.activate.set(Some(PaletteInvocation {
                         target: WindowTarget::current_external(),
                     })),
+                    outside_click::OUTSIDE_RELEASE => {
+                        self.outside_release.set(Some(message.wParam));
+                    }
                     TRAY_COMMAND => {
                         let invocation = PaletteInvocation {
                             target: self.tray_invocation_target.take(),
@@ -204,6 +204,7 @@ pub struct Hotkey {
     window: HWND,
     events: Rc<HotkeyEvents>,
     shortcuts: ShortcutBindings,
+    outside_click: outside_click::OutsideClick,
     _activation: ActivationListener,
     _tray: Option<Tray>,
 }
@@ -231,6 +232,7 @@ impl Hotkey {
             window,
             events,
             shortcuts: ShortcutBindings::default(),
+            outside_click: outside_click::OutsideClick::default(),
             _activation: activation,
             _tray: tray,
         })
@@ -321,7 +323,24 @@ impl Hotkey {
         std::mem::take(&mut *self.events.clipboard.borrow_mut())
     }
 
-    pub(crate) fn recent_clipboard_input(&self) -> Option<ClipboardInput> {
+    pub(crate) fn watch_outside_clicks(&mut self, open: bool) {
+        if open {
+            if let Err(error) = self.outside_click.start(self.window) {
+                eprintln!("无法监听窗口外的鼠标点击：{error}");
+            }
+        } else {
+            self.outside_click.stop();
+        }
+    }
+
+    pub(crate) fn take_outside_release(&self) -> bool {
+        self.events
+            .outside_release
+            .take()
+            .is_some_and(|generation| self.outside_click.accepts(generation))
+    }
+
+    pub(crate) fn recent_clipboard_input(&self) -> Option<Attachment> {
         let (changed_at, sequence) = self.events.clipboard_change.get()?;
         if changed_at.elapsed() > AUTO_PASTE_WINDOW
             || sequence == 0
@@ -333,17 +352,14 @@ impl Hotkey {
         if let Ok(files) = clipboard.get().file_list()
             && let Some(file) = files.into_iter().next()
         {
-            return Some(ClipboardInput::Attachment(Attachment::File(file)));
+            return Some(Attachment::File(file));
         }
         if let Ok(text) = clipboard.get_text()
             && !text.trim().is_empty()
         {
-            return Some(ClipboardInput::Text(text));
+            return Some(Attachment::Text(text));
         }
-        clipboard_image(&mut clipboard)
-            .ok()
-            .flatten()
-            .map(ClipboardInput::Attachment)
+        clipboard_image(&mut clipboard).ok().flatten()
     }
 
     pub fn layered_window(&self) -> LayeredWindow {
