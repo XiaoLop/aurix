@@ -1,12 +1,12 @@
 use aurix_plugin_sdk::{
     Attachment, HostContext, LaunchContext, PanelMode, PluginBackend, PluginUi, QueryEditor,
     RpcEvent, RpcTask, UiDirective,
-    egui::{self, Align, Layout, RichText, Ui, ViewportId},
+    egui::{self, Align, Layout, RichText, Ui, ViewportId, vec2},
     panel::Choice,
     serde_json::{self, json},
     theme::{
-        CORAL, DIM, MUTED, TEXT, badge, card, draw_select, field_box, primary_button,
-        segmented_pills, status,
+        CORAL, CYAN, MINT, MUTED, TEXT, badge, card, draw_select, field_box, ghost_button,
+        primary_button, secondary_button, segmented_pills, status,
     },
 };
 use std::{
@@ -57,6 +57,7 @@ pub struct TranslationUi {
     state: Status,
     composing: bool,
     editor_focused: bool,
+    copied_at: Option<Instant>,
 }
 
 pub fn create() -> Box<dyn PluginUi> {
@@ -80,6 +81,7 @@ impl Default for TranslationUi {
             state: Status::Waiting(Instant::now()),
             composing: false,
             editor_focused: false,
+            copied_at: None,
         }
     }
 }
@@ -101,6 +103,7 @@ fn poll_result(task: &RpcTask) -> Option<Result<serde_json::Value, String>> {
 impl TranslationUi {
     fn schedule(&mut self, delay: Duration) {
         self.task = None;
+        self.copied_at = None;
         self.state = Status::Waiting(Instant::now() + delay);
     }
 
@@ -179,15 +182,8 @@ impl TranslationUi {
         }
     }
 
-    fn draw_options_row(&mut self, ui: &mut Ui) -> bool {
-        let target = segmented_pills(
-            ui,
-            "translation-target-pills",
-            &mut self.options.target,
-            &*TARGETS,
-            true,
-        );
-        let service = if self.services.is_empty() {
+    fn draw_service_control(&mut self, ui: &mut Ui) -> bool {
+        if self.services.is_empty() {
             if self.services_task.is_some() {
                 badge(ui, "检查服务…", MUTED);
             } else {
@@ -202,14 +198,52 @@ impl TranslationUi {
                 &mut self.options.service,
                 &self.services,
             )
-        };
-        let changed = target || service;
+        }
+    }
+
+    fn apply_options_change(&mut self, ui: &Ui, changed: bool) -> bool {
         if changed {
             *OPTIONS.lock().unwrap() = Some(self.options.clone());
             self.schedule(Duration::ZERO);
             ui.ctx().request_repaint();
         }
         changed
+    }
+
+    fn draw_options_row(&mut self, ui: &mut Ui) -> bool {
+        let target = segmented_pills(
+            ui,
+            "translation-target-pills",
+            &mut self.options.target,
+            &*TARGETS,
+            true,
+        );
+        let service = self.draw_service_control(ui);
+        self.apply_options_change(ui, target || service)
+    }
+
+    fn draw_detached_toolbar(&mut self, ui: &mut Ui) {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().interact_size.y = 28.0;
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let target = segmented_pills(
+                    ui,
+                    "translation-target-pills",
+                    &mut self.options.target,
+                    &*TARGETS,
+                    true,
+                );
+                let service = ui
+                    .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.draw_service_control(ui)
+                    })
+                    .inner;
+                self.apply_options_change(ui, target || service);
+            },
+        );
     }
 
     pub fn draw_options(&mut self, ui: &mut Ui) -> bool {
@@ -268,12 +302,7 @@ impl TranslationUi {
         }
     }
 
-    fn detached_input(&mut self, ui: &mut Ui) -> (bool, bool) {
-        let editor = ui.id().with("source");
-        if !self.editor_focused {
-            ui.memory_mut(|memory| memory.request_focus(editor));
-            self.editor_focused = true;
-        }
+    fn track_ime(&mut self, ui: &Ui) -> bool {
         let mut ime = self.composing;
         ui.input(|input| {
             for event in &input.events {
@@ -289,37 +318,222 @@ impl TranslationUi {
                 }
             }
         });
+        ime
+    }
+
+    fn draw_detached(&mut self, ui: &mut Ui, host: &mut HostContext<'_>) -> UiDirective {
+        let editor = ui.id().with("source");
+        if !self.editor_focused {
+            ui.memory_mut(|memory| memory.request_focus(editor));
+            self.editor_focused = true;
+        }
+        let ime = self.track_ime(ui);
         let enter = !ime
             && self.can_submit()
             && ui.memory(|memory| memory.has_focus(editor))
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Enter));
-        let editor_height = (ui.available_height() * 0.36).clamp(64.0, 160.0);
-        field_box().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            egui::ScrollArea::vertical()
-                .id_salt("translation-source")
-                .max_height(editor_height)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.editor_source)
-                            .id(editor)
-                            .frame(false)
-                            .hint_text(RichText::new("输入需要翻译的原文…").color(DIM))
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY),
-                    );
-                });
+
+        if host.enabled {
+            self.sync_services(&host.backend, host.worker_revision, host.ctx);
+        }
+
+        self.draw_detached_toolbar(ui);
+        ui.add_space(10.0);
+
+        let gap = 12.0;
+        let total_w = ui.available_width();
+        let left_w = ((total_w - gap) * 0.5).floor().max(170.0);
+        let right_w = (total_w - gap - left_w).max(170.0);
+        let panel_h = ui.available_height().max(120.0);
+        let footer_h = 28.0;
+        let footer_gap = 10.0;
+        let box_margin_y = field_box().total_margin().sum().y;
+
+        let mut clear_clicked = false;
+        let mut directive = UiDirective::None;
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+
+            ui.allocate_ui_with_layout(
+                vec2(left_w, panel_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    card().show(ui, |ui| {
+                        let inner_w = ui.available_width().max(120.0);
+                        let inner_h = ui.available_height().max(90.0);
+                        let field_inner_h =
+                            (inner_h - footer_h - footer_gap - box_margin_y).max(34.0);
+                        ui.set_min_size(vec2(inner_w, inner_h));
+                        field_box().show(ui, |ui| {
+                            let box_w = ui.available_width();
+                            ui.set_min_size(vec2(box_w, field_inner_h));
+                            ui.set_max_size(vec2(box_w, field_inner_h));
+                            egui::ScrollArea::vertical()
+                                .id_salt("translation-source")
+                                .max_height(field_inner_h)
+                                .min_scrolled_height(field_inner_h)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut self.editor_source)
+                                            .id(editor)
+                                            .frame(false)
+                                            .desired_rows(5)
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                });
+                        });
+
+                        ui.add_space(2.0);
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), footer_h),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                let chars = self.editor_source.chars().count();
+                                if chars > 0 {
+                                    badge(ui, &format!("{chars} 字符"), CYAN);
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if !self.editor_source.is_empty()
+                                        && ghost_button(ui, "清空").clicked()
+                                    {
+                                        clear_clicked = true;
+                                    }
+                                });
+                            },
+                        );
+                    });
+                },
+            );
+
+            if clear_clicked {
+                self.reset();
+                ui.memory_mut(|memory| memory.request_focus(editor));
+            }
+
+            let changed = !self.composing && self.source != self.editor_source;
+            if changed {
+                self.source.clone_from(&self.editor_source);
+                self.schedule(EDIT_DELAY);
+            }
+            if ime && !self.composing {
+                ui.ctx().request_repaint();
+            }
+            let committed = !ime;
+            let submit = enter && !changed;
+
+            ui.allocate_ui_with_layout(
+                vec2(right_w, panel_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    card().show(ui, |ui| {
+                        let inner_w = ui.available_width().max(120.0);
+                        let inner_h = ui.available_height().max(90.0);
+                        let field_inner_h =
+                            (inner_h - footer_h - footer_gap - box_margin_y).max(34.0);
+                        ui.set_min_size(vec2(inner_w, inner_h));
+                        self.tick(&host.backend, host.ctx, committed && host.enabled);
+
+                        let ready = self.can_submit() && committed;
+                        let copied_recently = self
+                            .copied_at
+                            .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+                        if copied_recently {
+                            ui.ctx().request_repaint_after(Duration::from_millis(250));
+                        }
+
+                        field_box().show(ui, |ui| {
+                            let box_w = ui.available_width();
+                            ui.set_min_size(vec2(box_w, field_inner_h));
+                            ui.set_max_size(vec2(box_w, field_inner_h));
+                            match &self.state {
+                                Status::Ready(text) => {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("translation-output")
+                                        .max_height(field_inner_h)
+                                        .min_scrolled_height(field_inner_h)
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(text).size(14.5).color(TEXT),
+                                                )
+                                                .wrap()
+                                                .selectable(true),
+                                            );
+                                        });
+                                }
+                                Status::Error(error) => {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("translation-error")
+                                        .max_height(field_inner_h)
+                                        .min_scrolled_height(field_inner_h)
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(error).size(13.0).color(CORAL),
+                                                )
+                                                .wrap()
+                                                .selectable(true),
+                                            );
+                                        });
+                                }
+                                Status::Running => {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        status(ui, "正在翻译…", MUTED);
+                                    });
+                                }
+                                Status::Waiting(_) => {}
+                            }
+                        });
+
+                        let mut copy_stay = false;
+                        let mut copy_close = false;
+                        ui.add_space(2.0);
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), footer_h),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                match &self.state {
+                                    Status::Ready(_) if copied_recently => {
+                                        badge(ui, "已复制", MINT);
+                                    }
+                                    Status::Error(_) => {
+                                        badge(ui, "翻译失败", CORAL);
+                                    }
+                                    _ => {}
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    copy_close = primary_button(ui, "复制并关闭", ready)
+                                        .on_hover_text("复制译文并关闭窗口 (Ctrl+Enter)")
+                                        .clicked();
+                                    copy_stay = secondary_button(ui, "复制", ready)
+                                        .on_hover_text("复制译文到剪贴板")
+                                        .clicked();
+                                });
+                            },
+                        );
+
+                        if let Status::Ready(text) = &self.state
+                            && committed
+                        {
+                            if copy_close || submit {
+                                directive = UiDirective::CopyAndClose(text.clone());
+                            } else if copy_stay {
+                                host.copy_text(text.clone());
+                                self.copied_at = Some(Instant::now());
+                            }
+                        }
+                    });
+                },
+            );
         });
-        let changed = !self.composing && self.source != self.editor_source;
-        if changed {
-            self.source.clone_from(&self.editor_source);
-            self.schedule(EDIT_DELAY);
-        }
-        if ime && !self.composing {
-            ui.ctx().request_repaint();
-        }
-        (!ime, enter && !changed)
+
+        directive
     }
 }
 
@@ -351,26 +565,20 @@ impl PluginUi for TranslationUi {
     }
 
     fn draw(&mut self, ui: &mut Ui, mode: PanelMode, host: &mut HostContext<'_>) -> UiDirective {
-        let (committed, enter) = if mode == PanelMode::Detached {
-            self.detached_input(ui)
-        } else {
-            (host.committed_input, host.submit_pressed)
-        };
-        if mode == PanelMode::Embedded && committed && self.source.trim().is_empty() {
+        if mode == PanelMode::Detached {
+            return self.draw_detached(ui, host);
+        }
+        let (committed, enter) = (host.committed_input, host.submit_pressed);
+        if committed && self.source.trim().is_empty() {
             return UiDirective::ClosePanel;
         }
         if host.enabled {
             self.sync_services(&host.backend, host.worker_revision, host.ctx);
         }
-        if mode == PanelMode::Detached {
-            ui.add_space(8.0);
-        }
         let mut directive = UiDirective::None;
         card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            if mode == PanelMode::Embedded {
-                ui.set_min_height(HEIGHT - 32.0);
-            }
+            ui.set_min_height(HEIGHT - 32.0);
             self.tick(&host.backend, host.ctx, committed && host.enabled);
             let mut copy = false;
             ui.allocate_ui_with_layout(
@@ -381,22 +589,13 @@ impl PluginUi for TranslationUi {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     self.draw_options_row(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        copy =
-                            primary_button(ui, "复制", self.can_submit() && committed)
-                                .on_hover_text(if mode == PanelMode::Detached {
-                                    "复制译文 (Ctrl+Enter)"
-                                } else {
-                                    "复制译文"
-                                })
-                                .clicked();
+                        copy = primary_button(ui, "复制", self.can_submit() && committed)
+                            .on_hover_text("复制译文")
+                            .clicked();
                     });
                 },
             );
-            let result_max_height = if mode == PanelMode::Detached {
-                (ui.available_height() - 24.0).max(48.0)
-            } else {
-                104.0
-            };
+            let result_max_height = 104.0;
             field_box().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.set_min_height(result_max_height);
@@ -436,17 +635,7 @@ impl PluginUi for TranslationUi {
                             status(ui, "正在翻译…", MUTED);
                         });
                     }
-                    Status::Waiting(_) => {
-                        status(
-                            ui,
-                            if self.source.trim().is_empty() {
-                                "输入原文后自动翻译…"
-                            } else {
-                                "等待输入完成…"
-                            },
-                            DIM,
-                        );
-                    }
+                    Status::Waiting(_) => {}
                 }
             });
 
@@ -462,6 +651,9 @@ impl PluginUi for TranslationUi {
 
     fn desired_height(&self) -> f32 {
         HEIGHT
+    }
+    fn window_size(&self) -> egui::Vec2 {
+        egui::vec2(680.0, 390.0)
     }
     fn title(&self) -> &str {
         "翻译"
@@ -628,6 +820,87 @@ mod tests {
             assert!(
                 (rect.center().y - baseline).abs() < 0.5,
                 "header control misaligned: rect={rect:?}, baseline={baseline}, all={header_rects:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn detached_translation_renders_toolbar_editor_and_output() {
+        let ctx = egui::Context::default();
+        let mut plugin = TranslationUi {
+            source: "hello".into(),
+            editor_source: "hello".into(),
+            services: vec![Choice {
+                value: "volcengine".into(),
+                label: "火山引擎".into(),
+            }],
+            service_revision: Some(1),
+            state: Status::Ready("你好".into()),
+            ..TranslationUi::default()
+        };
+        let call = |_: &str, _: serde_json::Value, _: egui::Context| Err("unused".to_owned());
+        let act = |_: aurix_plugin_sdk::panel::PanelAction, _: egui::Context| Err("unused".to_owned());
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(648.0, 310.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        aurix_plugin_sdk::theme::apply_panel_style(ui);
+                        let mut host = HostContext {
+                            backend: PluginBackend::new(&call),
+                            panel_action: &act,
+                            ctx,
+                            panel_id: "translation-detached-test",
+                            window: None,
+                            worker_revision: 1,
+                            enabled: true,
+                            committed_input: true,
+                            submit_pressed: false,
+                            can_detach: false,
+                            can_reattach: true,
+                            read_clipboard: || Err("unused".into()),
+                        };
+                        assert!(
+                            plugin.draw(ui, PanelMode::Detached, &mut host) == UiDirective::None
+                        );
+                    });
+            },
+        );
+        fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Rect(rect) => out.push(rect.rect),
+                egui::Shape::Vec(shapes) => {
+                    for child in shapes {
+                        collect_rects(child, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rects = Vec::new();
+        for clipped in &output.shapes {
+            collect_rects(&clipped.shape, &mut rects);
+        }
+        let cards: Vec<egui::Rect> = rects
+            .into_iter()
+            .filter(|rect| (280.0..400.0).contains(&rect.width()) && rect.height() > 200.0)
+            .collect();
+        assert_eq!(cards.len(), 2, "expected two side-by-side cards: {cards:?}");
+        assert!((cards[0].top() - cards[1].top()).abs() < 0.5);
+        assert!((cards[0].bottom() - cards[1].bottom()).abs() < 0.5);
+        assert!(cards[0].right() < cards[1].left());
+        assert!(cards[1].right() <= 648.5, "right overflow: {:?}", cards[1]);
+        for rect in &cards {
+            assert!(
+                rect.bottom() <= 310.5,
+                "detached translation card overflowed vertically: {rect:?}"
             );
         }
     }

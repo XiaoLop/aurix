@@ -1,14 +1,28 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    Arc, Mutex, RwLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 use aurix_plugin_sdk::{
     self as sdk, HostContext, LaunchContext, PanelMode, PluginBackend, PluginUi, QueryEditor,
     UiDirective,
 };
-use eframe::egui::{self, Context, TextureHandle, Ui, ViewportBuilder, ViewportClass, ViewportId};
+use eframe::egui::{
+    self, Align, Color32, Context, Key, Layout, Modifiers, Rect, RichText, Stroke, TextureHandle,
+    Ui, UiBuilder, Vec2, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId, pos2, vec2,
+};
 
 use crate::{
-    platform::WindowContext,
+    platform::{WindowContext, WorkArea},
     plugins::{Attachment, CommandId, FrontendMode, Registry, Task, TaskEvent},
+    ui::{
+        MINT, RIM_SOFT, TEXT,
+        chrome::{
+            CAPSULE_SIZE, WindowControl, draw_window_controls, draw_window_shell,
+            handle_window_drag, handle_window_resize,
+        },
+        widgets::{Icon, icon},
+    },
 };
 
 use super::super::preview::Preview as PendingPreview;
@@ -32,8 +46,51 @@ pub struct Commands {
     task: Option<Running>,
     status: Option<Status>,
     embedded: Option<Session>,
-    detached: Vec<Session>,
+    detached: Vec<DetachedSession>,
     closing: Vec<Session>,
+}
+
+struct DetachedSession {
+    viewport: ViewportId,
+    title: String,
+    window_size: Vec2,
+    slot: Arc<Mutex<DetachedSlot>>,
+}
+
+enum DetachedSlot {
+    Open(Session),
+    Reattach(Session),
+    Closed { close_palette: bool },
+}
+
+impl DetachedSession {
+    fn new(mut session: Session) -> Self {
+        let viewport = session.viewport();
+        let title = session.ui.title().to_owned();
+        let window_size = session.ui.window_size();
+        session.focus_on_open = true;
+        session.placed = false;
+        session.themed = false;
+        session.ui.set_viewport(viewport);
+        Self {
+            viewport,
+            title,
+            window_size,
+            slot: Arc::new(Mutex::new(DetachedSlot::Open(session))),
+        }
+    }
+
+    fn is_placed(&self) -> bool {
+        matches!(&*self.slot.lock().unwrap(), DetachedSlot::Open(session) if session.placed)
+    }
+
+    #[cfg(test)]
+    fn with_open<R>(&self, f: impl FnOnce(&Session) -> R) -> R {
+        match &*self.slot.lock().unwrap() {
+            DetachedSlot::Open(session) => f(session),
+            _ => panic!("expected open detached session"),
+        }
+    }
 }
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
@@ -45,6 +102,8 @@ struct Session {
     ui: Box<dyn PluginUi>,
     opened: bool,
     focus_on_open: bool,
+    placed: bool,
+    themed: bool,
     input_query: String,
     attachment_revision: u64,
 }
@@ -75,6 +134,8 @@ impl Session {
             ui,
             opened: false,
             focus_on_open: false,
+            placed: false,
+            themed: false,
             input_query,
             attachment_revision,
         }
@@ -481,9 +542,7 @@ impl Commands {
                 FrontendMode::EmbeddedOrDetached => session.ui.preferred_panel_mode(),
             };
             if mode == PanelMode::Detached {
-                session.focus_on_open = true;
-                session.ui.set_viewport(session.viewport());
-                self.detached.push(session);
+                self.detached.push(DetachedSession::new(session));
             } else {
                 self.embedded = Some(session);
             }
@@ -562,9 +621,8 @@ impl Commands {
             let event = session.draw(ui, registry, PanelMode::Embedded, input, false);
             match event {
                 UiDirective::Detach => {
-                    let mut session = self.embedded.take().unwrap();
-                    session.ui.set_viewport(session.viewport());
-                    self.detached.push(session);
+                    let session = self.embedded.take().unwrap();
+                    self.detached.push(DetachedSession::new(session));
                     ui.ctx().request_repaint();
                 }
                 UiDirective::ClosePanel
@@ -628,89 +686,388 @@ impl Commands {
         UiDirective::None
     }
 
-    pub fn show_windows(&mut self, ctx: &Context, registry: &Registry) -> (bool, bool) {
+    pub fn show_windows(
+        &mut self,
+        ctx: &Context,
+        registry: &Arc<RwLock<Registry>>,
+        wake_launcher: &(impl Fn() + Send + Sync + Clone + 'static),
+    ) -> (bool, bool) {
         let mut reattached = false;
         let mut close_palette = false;
-        for mut session in std::mem::take(&mut self.detached) {
-            let id = session.viewport();
-            let title = session.ui.title().to_owned();
-            let size = session.ui.window_size();
-            let can_reattach = self.embedded.is_none()
-                && self.task.is_none()
-                && session.display == FrontendMode::EmbeddedOrDetached;
+        let mut changed = false;
+        let sessions = std::mem::take(&mut self.detached);
+        let mut placed_titles = Vec::with_capacity(sessions.len());
+        for entry in &sessions {
+            if entry.is_placed() {
+                placed_titles.push(entry.title.clone());
+            }
+        }
+        for entry in sessions {
+            if self.consume_finished_detached(
+                &entry,
+                registry,
+                ctx,
+                &mut reattached,
+                &mut close_palette,
+            ) {
+                changed = true;
+                continue;
+            }
+            let id = entry.viewport;
+            let title = entry.title.clone();
+            let size = entry.window_size;
+            let min_size = egui::vec2(420.0, 300.0).min(size);
+            let can_reattach = self.embedded.is_none() && self.task.is_none();
             let window = ViewportBuilder::default()
                 .with_title(&title)
                 .with_inner_size(size)
-                .with_min_inner_size(egui::vec2(340.0, 260.0))
+                .with_min_inner_size(min_size)
+                .with_decorations(false)
+                .with_transparent(true)
                 .with_drag_and_drop(false);
-            let mut copied = false;
-            let directive = ctx.show_viewport_immediate(id, window, |ctx, class| {
-                if ctx.input(|input| input.viewport().close_requested())
-                    && class != ViewportClass::Embedded
-                {
-                    return UiDirective::ClosePanel;
-                }
-                if std::mem::take(&mut session.focus_on_open) && class != ViewportClass::Embedded {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                let mut draw = |ui: &mut Ui| {
-                    let directive = session.draw(
-                        ui,
-                        registry,
-                        PanelMode::Detached,
-                        FrameInput::ACTIVE,
-                        can_reattach,
-                    );
-                    if let UiDirective::CopyAndClose(text) = &directive {
-                        ui.ctx().copy_text(text.clone());
-                        copied = true;
-                    }
-                    directive
-                };
-                if class == ViewportClass::Embedded {
-                    let mut open = true;
-                    let output = egui::Window::new(&title)
-                        .id(egui::Id::from(id))
-                        .open(&mut open)
-                        .default_size(size)
-                        .show(ctx, &mut draw)
-                        .and_then(|response| response.inner);
-                    return if open {
-                        output.unwrap_or_default()
-                    } else {
-                        UiDirective::ClosePanel
-                    };
-                }
-                egui::CentralPanel::default()
-                    .frame(
-                        egui::Frame::NONE
-                            .fill(crate::ui::ISLAND_BG)
-                            .inner_margin(16),
-                    )
-                    .show(ctx, draw)
-                    .inner
+            let placed = entry.is_placed();
+            let duplicate_title = !placed && placed_titles.iter().any(|item| item == &title);
+            if !placed && !duplicate_title {
+                placed_titles.push(title.clone());
+            }
+            let slot = Arc::clone(&entry.slot);
+            let registry_ref = Arc::clone(registry);
+            let wake = wake_launcher.clone();
+            // Deferred viewports process events and repaints directly while the root palette is hidden.
+            ctx.show_viewport_deferred(id, window, move |ctx, class| {
+                draw_detached_viewport(
+                    ctx,
+                    class,
+                    id,
+                    &title,
+                    size,
+                    can_reattach,
+                    duplicate_title,
+                    &slot,
+                    &registry_ref,
+                    &wake,
+                );
             });
-            match directive {
-                UiDirective::Reattach if can_reattach => {
-                    session.ui.set_viewport(ViewportId::ROOT);
-                    self.status = None;
-                    self.embedded = Some(session);
-                    reattached = true;
-                }
-                UiDirective::ClosePanel
-                | UiDirective::ClosePalette
-                | UiDirective::CopyAndClose(_) => {
-                    close_palette |= directive == UiDirective::ClosePalette;
-                    session.close(registry, ctx);
-                }
-                _ => self.detached.push(session),
+            if self.consume_finished_detached(
+                &entry,
+                registry,
+                ctx,
+                &mut reattached,
+                &mut close_palette,
+            ) {
+                changed = true;
+            } else {
+                self.detached.push(entry);
             }
-            if reattached || close_palette || copied {
-                ctx.request_repaint();
-            }
+        }
+        if changed {
+            ctx.request_repaint();
         }
         (reattached, close_palette)
     }
+
+    fn consume_finished_detached(
+        &mut self,
+        entry: &DetachedSession,
+        registry: &Arc<RwLock<Registry>>,
+        ctx: &Context,
+        reattached: &mut bool,
+        close_palette: &mut bool,
+    ) -> bool {
+        let mut guard = entry.slot.lock().unwrap();
+        match &*guard {
+            DetachedSlot::Open(_) => false,
+            DetachedSlot::Closed {
+                close_palette: close,
+            } => {
+                *close_palette |= *close;
+                true
+            }
+            DetachedSlot::Reattach(_) => {
+                let DetachedSlot::Reattach(mut session) = std::mem::replace(
+                    &mut *guard,
+                    DetachedSlot::Closed {
+                        close_palette: false,
+                    },
+                ) else {
+                    unreachable!();
+                };
+                if self.embedded.is_none()
+                    && self.task.is_none()
+                    && session.display == FrontendMode::EmbeddedOrDetached
+                {
+                    session.placed = false;
+                    session.themed = false;
+                    session.ui.set_viewport(ViewportId::ROOT);
+                    self.status = None;
+                    self.embedded = Some(session);
+                    *reattached = true;
+                } else {
+                    session.close(&registry.read().unwrap(), ctx);
+                }
+                true
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_detached_viewport(
+    ctx: &Context,
+    class: ViewportClass,
+    id: ViewportId,
+    title: &str,
+    size: Vec2,
+    can_reattach: bool,
+    duplicate_title: bool,
+    slot: &Mutex<DetachedSlot>,
+    registry: &RwLock<Registry>,
+    wake_launcher: &impl Fn(),
+) {
+    let mut guard = slot.lock().unwrap();
+    let DetachedSlot::Open(session) = &mut *guard else {
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        wake_launcher();
+        return;
+    };
+
+    if class == ViewportClass::Embedded {
+        let mut open = true;
+        let output = egui::Window::new(title)
+            .id(egui::Id::from(id))
+            .open(&mut open)
+            .default_size(size)
+            .show(ctx, |ui| {
+                let directive = {
+                    let registry = registry.read().unwrap();
+                    session.draw(
+                        ui,
+                        &registry,
+                        PanelMode::Detached,
+                        FrameInput::ACTIVE,
+                        false,
+                    )
+                };
+                if let UiDirective::CopyAndClose(text) = &directive {
+                    ui.ctx().copy_text(text.clone());
+                }
+                directive
+            })
+            .and_then(|response| response.inner);
+        let directive = if open {
+            output.unwrap_or_default()
+        } else {
+            UiDirective::ClosePanel
+        };
+        if matches!(
+            directive,
+            UiDirective::ClosePanel
+                | UiDirective::ClosePalette
+                | UiDirective::CopyAndClose(_)
+                | UiDirective::Reattach
+        ) {
+            finish_detached_slot(&mut guard, directive, can_reattach, registry, ctx, wake_launcher);
+        }
+        return;
+    }
+
+    let is_maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+    if !session.placed {
+        if is_maximized || duplicate_title {
+            session.placed = true;
+        } else {
+            let area = WorkArea::for_cursor(std::ptr::null_mut());
+            let native_title = title.encode_utf16().chain([0]).collect::<Vec<_>>();
+            if area.place_named(&native_title, area.logical().center() - size / 2.0) {
+                session.placed = true;
+            }
+        }
+    }
+    if !session.themed {
+        ctx.send_viewport_cmd(ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+        session.themed = true;
+    }
+    if std::mem::take(&mut session.focus_on_open) {
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+    if ctx.input(|input| input.viewport().close_requested()) {
+        finish_detached_slot(
+            &mut guard,
+            UiDirective::ClosePanel,
+            can_reattach,
+            registry,
+            ctx,
+            wake_launcher,
+        );
+        return;
+    }
+
+    let mut close_now = false;
+    let mut directive = egui::CentralPanel::default()
+        .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
+        .show(ctx, |ui| {
+            let shell = draw_window_shell(ui, ui.max_rect(), is_maximized);
+            let resizing = handle_window_resize(ctx, shell, is_maximized);
+
+            let header_height = 48.0;
+            let header_rect = Rect::from_min_max(
+                shell.min,
+                pos2(
+                    shell.right(),
+                    (shell.top() + header_height).min(shell.bottom()),
+                ),
+            );
+            let body_rect = Rect::from_min_max(
+                pos2(shell.left(), header_rect.bottom()),
+                shell.max,
+            );
+            let divider = header_rect.shrink2(vec2(16.0, 0.0));
+            if divider.width() > 0.0 {
+                ui.painter().hline(
+                    divider.x_range(),
+                    header_rect.bottom(),
+                    Stroke::new(1.0_f32, RIM_SOFT),
+                );
+            }
+
+            let capsule_rect = Rect::from_min_size(
+                pos2(
+                    header_rect.right() - 16.0 - CAPSULE_SIZE.x,
+                    header_rect.top() + (header_height - CAPSULE_SIZE.y) * 0.5,
+                ),
+                CAPSULE_SIZE,
+            );
+            match draw_window_controls(ui, capsule_rect, is_maximized) {
+                Some(WindowControl::Minimize) => {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+                Some(WindowControl::ToggleFullscreen) => {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+                }
+                Some(WindowControl::Close) => {
+                    close_now = true;
+                    return UiDirective::ClosePanel;
+                }
+                None => {}
+            }
+
+            let controls_left = (capsule_rect.left() - 8.0).max(header_rect.left());
+            let title_rect = Rect::from_min_max(
+                pos2(header_rect.left() + 16.0, header_rect.top()),
+                pos2(
+                    controls_left.max(header_rect.left() + 16.0),
+                    header_rect.bottom(),
+                ),
+            );
+            ui.scope_builder(
+                UiBuilder::new()
+                    .max_rect(title_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.set_clip_rect(ui.clip_rect().intersect(title_rect));
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (badge_rect, _) =
+                        ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+                    ui.painter().rect(
+                        badge_rect,
+                        6,
+                        MINT.gamma_multiply(0.14),
+                        Stroke::new(1.0_f32, MINT.gamma_multiply(0.35)),
+                        egui::StrokeKind::Inside,
+                    );
+                    let badge_icon = match session.target.id.plugin() {
+                        "translation" => Icon::Document,
+                        "qrcode" => Icon::Code,
+                        _ => Icon::Terminal,
+                    };
+                    icon(ui.painter(), badge_icon, badge_rect.center(), 12.5, MINT);
+                    ui.add(
+                        egui::Label::new(RichText::new(title).size(14.5).strong().color(TEXT))
+                            .selectable(false)
+                            .truncate(),
+                    );
+                },
+            );
+
+            let drag_rect = Rect::from_min_max(
+                header_rect.min,
+                pos2(controls_left, header_rect.bottom()),
+            );
+            handle_window_drag(
+                ctx,
+                ui,
+                drag_rect,
+                (&session.id, "header-drag"),
+                is_maximized,
+                !resizing,
+            );
+
+            let body_inner = body_rect.shrink(16.0);
+            ui.scope_builder(UiBuilder::new().max_rect(body_inner), |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(body_inner));
+                let directive = {
+                    let registry = registry.read().unwrap();
+                    session.draw(
+                        ui,
+                        &registry,
+                        PanelMode::Detached,
+                        FrameInput::ACTIVE,
+                        false,
+                    )
+                };
+                if let UiDirective::CopyAndClose(text) = &directive {
+                    ui.ctx().copy_text(text.clone());
+                }
+                directive
+            })
+            .inner
+        })
+        .inner;
+
+    if !close_now
+        && directive == UiDirective::None
+        && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+    {
+        directive = UiDirective::ClosePanel;
+    }
+    if matches!(
+        directive,
+        UiDirective::ClosePanel
+            | UiDirective::ClosePalette
+            | UiDirective::CopyAndClose(_)
+            | UiDirective::Reattach
+    ) {
+        finish_detached_slot(&mut guard, directive, can_reattach, registry, ctx, wake_launcher);
+    }
+}
+
+fn finish_detached_slot(
+    slot: &mut DetachedSlot,
+    directive: UiDirective,
+    can_reattach: bool,
+    registry: &RwLock<Registry>,
+    ctx: &Context,
+    wake_launcher: &impl Fn(),
+) {
+    let DetachedSlot::Open(session) = std::mem::replace(
+        slot,
+        DetachedSlot::Closed {
+            close_palette: directive == UiDirective::ClosePalette,
+        },
+    ) else {
+        return;
+    };
+    if directive == UiDirective::Reattach
+        && can_reattach
+        && session.display == FrontendMode::EmbeddedOrDetached
+    {
+        *slot = DetachedSlot::Reattach(session);
+    } else {
+        session.close(&registry.read().unwrap(), ctx);
+    }
+    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+    wake_launcher();
 }
 
 impl Preview {

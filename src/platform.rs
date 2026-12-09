@@ -51,8 +51,7 @@ use app_drop::AppDropTarget;
 pub use app_drop::AppDrops;
 pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget, matching_apps};
 pub(super) use capture::{
-    Capture, CaptureOutput, PinnedCapture, copy_image, copy_image_async, save_qr_image,
-    take_copy_errors,
+    Capture, CaptureOutput, PinnedCapture, copy_image, copy_image_async, take_copy_errors,
 };
 pub(crate) use foreground::{RunningWindow, WindowContext, WindowList, WindowTarget};
 pub(super) use layered_window::LayeredWindow;
@@ -309,7 +308,10 @@ impl Hotkey {
         Capture::start(self.window, ctx.clone(), mode)
     }
 
-    pub(super) fn repaint_callback(&self, ctx: &egui::Context) -> impl Fn() + Send + Sync + 'static {
+    pub(super) fn repaint_callback(
+        &self,
+        ctx: &egui::Context,
+    ) -> impl Fn() + Send + Sync + Clone + 'static {
         let window = self.window as usize;
         let ctx = ctx.clone();
         move || wake_launcher(window as HWND, &ctx)

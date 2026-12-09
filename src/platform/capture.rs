@@ -22,8 +22,7 @@ use windows_sys::{
         },
         UI::{
             Input::KeyboardAndMouse::{
-                GetActiveWindow, GetCapture, GetKeyState, ReleaseCapture, SetCapture, VK_ESCAPE,
-                VK_SHIFT,
+                GetCapture, GetKeyState, ReleaseCapture, SetCapture, VK_ESCAPE, VK_SHIFT,
             },
             WindowsAndMessaging::{
                 CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HINSTANCE,
@@ -130,14 +129,6 @@ pub(crate) fn copy_image_async(
 
 pub(crate) fn save_image(window: HWND, image: &RgbaImage) -> io::Result<Option<PathBuf>> {
     save_png(image, pin::save_path(window)?)
-}
-
-pub(crate) fn save_qr_image(image: &RgbaImage) -> io::Result<Option<PathBuf>> {
-    let window = unsafe { GetActiveWindow() };
-    save_png(
-        image,
-        pin::save_png_path(window, w!("保存二维码"), "二维码.png")?,
-    )
 }
 
 fn save_png(image: &RgbaImage, path: Option<PathBuf>) -> io::Result<Option<PathBuf>> {

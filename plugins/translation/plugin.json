@@ -22,7 +22,7 @@
       "description": "翻译剪贴板文本",
       "match": {
         "attachments": { "kinds": ["text"], "min": 1, "max": 1 },
-        "query": { "mode": "exact", "values": ["翻译"] }
+        "query": { "mode": "exact", "values": ["翻译"], "allowEmpty": true }
       }
     }
   ],

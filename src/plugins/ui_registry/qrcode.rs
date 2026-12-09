@@ -1,16 +1,13 @@
 use aurix_plugin_sdk::{
     Attachment, HostContext, LaunchContext, PanelMode, PluginUi, QueryEditor, UiDirective,
-    egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions, Ui},
-    theme::{
-        CORAL, CYAN, DIM, MINT, MUTED, TEXT, badge, card, field_box, primary_button,
-        secondary_button,
-    },
+    egui::{self, Align, Color32, ColorImage, Layout, RichText, TextureHandle, TextureOptions, Ui, vec2},
+    theme::{CORAL, CYAN, MINT, MUTED, badge, card, field_box, ghost_button, primary_button},
 };
 use image::{Rgba, RgbaImage};
 use qrcodegen::{QrCode, QrCodeEcc, QrSegment};
 
-const EMBEDDED_EMPTY_HEIGHT: f32 = 144.0;
-const EMBEDDED_READY_HEIGHT: f32 = 232.0;
+const EMBEDDED_EMPTY_HEIGHT: f32 = 112.0;
+const EMBEDDED_READY_HEIGHT: f32 = 200.0;
 
 pub(super) fn create() -> Box<dyn PluginUi> {
     Box::<QrPanel>::default()
@@ -62,12 +59,7 @@ impl QrPanel {
         };
     }
 
-    fn detached_input(&mut self, ui: &mut Ui) -> (bool, bool) {
-        let editor = ui.id().with("qrcode-source");
-        if !self.editor_focused {
-            ui.memory_mut(|memory| memory.request_focus(editor));
-            self.editor_focused = true;
-        }
+    fn track_ime(&mut self, ui: &Ui) -> bool {
         let mut ime = self.composing;
         ui.input(|input| {
             for event in &input.events {
@@ -83,35 +75,192 @@ impl QrPanel {
                 }
             }
         });
+        ime
+    }
+
+    fn apply_action(&mut self, copy_clicked: bool, enter: bool, committed: bool) {
+        let Some((image, _)) = &self.preview else {
+            return;
+        };
+        if copy_clicked || (committed && enter) {
+            self.status = Some(match crate::platform::copy_image(image) {
+                Ok(()) => (false, "已复制".into()),
+                Err(error) => (true, format!("无法复制二维码：{error}")),
+            });
+        }
+    }
+
+    fn draw_detached(&mut self, ui: &mut Ui) -> UiDirective {
+        let editor = ui.id().with("qrcode-source");
+        if !self.editor_focused {
+            ui.memory_mut(|memory| memory.request_focus(editor));
+            self.editor_focused = true;
+        }
+        let ime = self.track_ime(ui);
         let enter = !ime
             && self.can_submit()
             && ui.memory(|memory| memory.has_focus(editor))
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+
+        let gap = 12.0;
+        let total_w = ui.available_width();
+        let left_w = ((total_w - gap) * 0.48).floor().max(170.0);
+        let right_w = (total_w - gap - left_w).max(170.0);
+        let panel_h = ui.available_height().max(120.0);
+        let footer_h = 28.0;
+        let footer_gap = 10.0;
+        let box_margin_y = field_box().total_margin().sum().y;
+
         let mut draft = self.input.clone();
-        field_box().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.add(
-                egui::TextEdit::multiline(&mut draft)
-                    .id(editor)
-                    .frame(false)
-                    .hint_text(RichText::new("输入文字、网址或任意内容，实时生成二维码…").color(DIM))
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
+        let mut clear_clicked = false;
+        let mut copy_clicked = false;
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+
+            ui.allocate_ui_with_layout(
+                vec2(left_w, panel_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    card().show(ui, |ui| {
+                        let inner_w = ui.available_width().max(120.0);
+                        let inner_h = ui.available_height().max(90.0);
+                        let field_inner_h =
+                            (inner_h - footer_h - footer_gap - box_margin_y).max(34.0);
+                        ui.set_min_size(vec2(inner_w, inner_h));
+                        field_box().show(ui, |ui| {
+                            let box_w = ui.available_width();
+                            ui.set_min_size(vec2(box_w, field_inner_h));
+                            ui.set_max_size(vec2(box_w, field_inner_h));
+                            egui::ScrollArea::vertical()
+                                .id_salt("qrcode-source-scroll")
+                                .max_height(field_inner_h)
+                                .min_scrolled_height(field_inner_h)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut draft)
+                                            .id(editor)
+                                            .frame(false)
+                                            .desired_rows(5)
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                });
+                        });
+
+                        ui.add_space(2.0);
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), footer_h),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                let trimmed = self.input.trim();
+                                if !trimmed.is_empty() {
+                                    badge(ui, &format!("{} 字符", trimmed.chars().count()), CYAN);
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if !self.input.is_empty() && ghost_button(ui, "清空").clicked()
+                                    {
+                                        clear_clicked = true;
+                                    }
+                                });
+                            },
+                        );
+                    });
+                },
+            );
+
+            ui.allocate_ui_with_layout(
+                vec2(right_w, panel_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    card().show(ui, |ui| {
+                        let inner_w = ui.available_width().max(120.0);
+                        let inner_h = ui.available_height().max(90.0);
+                        let field_inner_h =
+                            (inner_h - footer_h - footer_gap - box_margin_y).max(34.0);
+                        ui.set_min_size(vec2(inner_w, inner_h));
+                        field_box().show(ui, |ui| {
+                            let box_w = ui.available_width();
+                            ui.set_min_size(vec2(box_w, field_inner_h));
+                            ui.set_max_size(vec2(box_w, field_inner_h));
+                            ui.centered_and_justified(|ui| {
+                                if let Some((_, texture)) = &self.preview {
+                                    let max_side = (box_w - 22.0)
+                                        .min(field_inner_h - 22.0)
+                                        .max(48.0);
+                                    let side = max_side.min(240.0);
+                                    egui::Frame::NONE
+                                        .fill(Color32::WHITE)
+                                        .corner_radius(12)
+                                        .inner_margin(10)
+                                        .show(ui, |ui| {
+                                            ui.image((texture.id(), egui::Vec2::splat(side)));
+                                        });
+                                } else if let Some((true, error)) = &self.status {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(error).size(13.0).color(CORAL),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                            });
+                        });
+
+                        ui.add_space(2.0);
+                        let committed = !ime;
+                        let ready = self.can_submit() && committed;
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), footer_h),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                if let Some((is_error, status)) = &self.status {
+                                    badge(ui, status, if *is_error { CORAL } else { MINT });
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    copy_clicked = primary_button(ui, "复制图片", ready)
+                                        .on_hover_text("复制二维码图片 (Enter)")
+                                        .clicked();
+                                });
+                            },
+                        );
+                    });
+                },
             );
         });
-        let changed = !self.composing && draft != self.input;
-        if changed {
+
+        let changed = if clear_clicked {
+            self.set_input("", ui.ctx());
+            ui.memory_mut(|memory| memory.request_focus(editor));
+            true
+        } else if !self.composing && draft != self.input {
             self.set_input(&draft, ui.ctx());
-        }
+            true
+        } else {
+            false
+        };
         if ime && !self.composing {
             ui.ctx().request_repaint();
         }
-        (!ime, enter && !changed)
+        let committed = !ime;
+        self.apply_action(copy_clicked, enter && !changed, committed);
+        UiDirective::None
     }
 }
 
 impl PluginUi for QrPanel {
     fn on_open(&mut self, launch: LaunchContext, host: &mut HostContext<'_>) {
+        let attached = launch
+            .attachments
+            .into_iter()
+            .find_map(|attachment| match attachment {
+                Attachment::Text(text) => Some(text),
+                _ => None,
+            });
+        if let Some(text) = attached {
+            self.set_input(&text, host.ctx);
+            return;
+        }
         let trimmed = launch.query.trim();
         let initial = if trimmed.eq_ignore_ascii_case("/qr") {
             ""
@@ -135,44 +284,21 @@ impl PluginUi for QrPanel {
     }
 
     fn draw(&mut self, ui: &mut Ui, mode: PanelMode, host: &mut HostContext<'_>) -> UiDirective {
-        let (committed, enter) = if mode == PanelMode::Detached {
-            self.detached_input(ui)
-        } else {
-            (host.committed_input, host.submit_pressed)
-        };
-        if mode == PanelMode::Embedded
-            && committed
-            && self.close_on_empty
-            && self.input.trim().is_empty()
-        {
-            return UiDirective::ClosePanel;
-        }
         if mode == PanelMode::Detached {
-            ui.add_space(8.0);
+            return self.draw_detached(ui);
+        }
+        let (committed, enter) = (host.committed_input, host.submit_pressed);
+        if committed && self.close_on_empty && self.input.trim().is_empty() {
+            return UiDirective::ClosePanel;
         }
 
         card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            if mode == PanelMode::Embedded {
-                ui.set_min_height(self.desired_height() - 32.0);
-            }
+            ui.set_min_height(self.desired_height() - 32.0);
 
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("生成二维码").size(14.0).strong().color(TEXT));
-                if !self.input.trim().is_empty() {
-                    let chars = self.input.trim().chars().count();
-                    badge(ui, &format!("{chars} 字符"), CYAN);
-                }
-            });
-
-            if let Some((image, texture)) = &self.preview {
-                let side = if mode == PanelMode::Detached {
-                    ui.available_width().min(200.0)
-                } else {
-                    148.0
-                };
+            if let Some((_, texture)) = &self.preview {
+                let side = 148.0;
                 let mut copy_clicked = false;
-                let mut save_clicked = false;
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
                     egui::Frame::NONE
@@ -188,11 +314,11 @@ impl PluginUi for QrPanel {
                         ui.set_min_width(right_w);
                         field_box().show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.set_min_height(52.0);
-                            ui.set_max_height(52.0);
+                            ui.set_min_height(64.0);
+                            ui.set_max_height(64.0);
                             egui::ScrollArea::vertical()
                                 .id_salt("qrcode-content-preview")
-                                .max_height(52.0)
+                                .max_height(64.0)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     ui.add(
@@ -206,35 +332,22 @@ impl PluginUi for QrPanel {
                                     );
                                 });
                         });
-                        ui.label(
-                            RichText::new("中级容错 (ECC-M) · 输入内容实时更新")
-                                .size(11.5)
-                                .color(DIM),
-                        );
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             copy_clicked =
-                                primary_button(ui, "复制图片  ↵", committed).clicked();
-                            save_clicked = secondary_button(ui, "保存 PNG", true).clicked();
+                                primary_button(ui, "复制图片", committed).clicked();
+                            let chars = self.input.trim().chars().count();
+                            if chars > 0 {
+                                badge(ui, &format!("{chars} 字符"), CYAN);
+                            }
+                            if let Some((is_error, status)) = &self.status {
+                                badge(ui, status, if *is_error { CORAL } else { MINT });
+                            }
                         });
-                        if let Some((is_error, status)) = &self.status {
-                            badge(ui, status, if *is_error { CORAL } else { MINT });
-                        }
                     });
                 });
 
-                if copy_clicked || (committed && enter) {
-                    self.status = Some(match crate::platform::copy_image(image) {
-                        Ok(()) => (false, "已复制二维码到剪贴板".into()),
-                        Err(error) => (true, format!("无法复制二维码：{error}")),
-                    });
-                } else if save_clicked {
-                    self.status = match crate::platform::save_qr_image(image) {
-                        Ok(Some(_)) => Some((false, "已保存 PNG 二维码".into())),
-                        Ok(None) => None,
-                        Err(error) => Some((true, format!("无法保存二维码：{error}"))),
-                    };
-                }
+                self.apply_action(copy_clicked, enter, committed);
             } else {
                 field_box().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -242,12 +355,6 @@ impl PluginUi for QrPanel {
                     if let Some((true, error)) = &self.status {
                         ui.add(
                             egui::Label::new(RichText::new(error).size(13.0).color(CORAL)).wrap(),
-                        );
-                    } else {
-                        ui.label(
-                            RichText::new("在上方输入框输入文字、链接或任意内容，将在此处实时生成二维码")
-                                .size(13.0)
-                                .color(DIM),
                         );
                     }
                 });
@@ -265,7 +372,7 @@ impl PluginUi for QrPanel {
     }
 
     fn window_size(&self) -> egui::Vec2 {
-        egui::vec2(520.0, 380.0)
+        egui::vec2(620.0, 390.0)
     }
 
     fn title(&self) -> &str {
@@ -346,5 +453,108 @@ mod tests {
         assert!(qr_image(" \n").is_err());
         assert!(qr_image(&"你".repeat(1000)).is_err());
         assert!(qr_image(&"1".repeat(7090)).is_err());
+    }
+
+    #[test]
+    fn detached_qr_panel_renders_empty_and_attached_states() {
+        let ctx = egui::Context::default();
+        let mut panel = QrPanel::default();
+        let call = |_: &str, _: aurix_plugin_sdk::serde_json::Value, _: egui::Context| {
+            Err("unused".to_owned())
+        };
+        let act = |_: aurix_plugin_sdk::panel::PanelAction, _: egui::Context| {
+            Err("unused".to_owned())
+        };
+        let backend = aurix_plugin_sdk::PluginBackend::new(&call);
+        let mut host = HostContext {
+            backend,
+            panel_action: &act,
+            ctx: &ctx,
+            panel_id: "qr-detached-test",
+            window: None,
+            worker_revision: 0,
+            enabled: true,
+            committed_input: true,
+            submit_pressed: false,
+            can_detach: false,
+            can_reattach: false,
+            read_clipboard: || Err("unused".into()),
+        };
+        let empty = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(580.0, 340.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    aurix_plugin_sdk::theme::apply_panel_style(ui);
+                    assert!(
+                        panel.draw(ui, PanelMode::Detached, &mut host) == UiDirective::None
+                    );
+                });
+            },
+        );
+        assert!(!empty.shapes.is_empty());
+
+        panel.on_open(
+            LaunchContext {
+                query: String::new(),
+                attachments: vec![Attachment::Text("https://example.com".into())],
+                window: None,
+            },
+            &mut host,
+        );
+        assert!(panel.can_submit());
+        let ready = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(588.0, 310.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        aurix_plugin_sdk::theme::apply_panel_style(ui);
+                        assert!(
+                            panel.draw(ui, PanelMode::Detached, &mut host) == UiDirective::None
+                        );
+                    });
+            },
+        );
+        fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Rect(rect) => out.push(rect.rect),
+                egui::Shape::Vec(shapes) => {
+                    for child in shapes {
+                        collect_rects(child, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rects = Vec::new();
+        for clipped in &ready.shapes {
+            collect_rects(&clipped.shape, &mut rects);
+        }
+        let cards: Vec<egui::Rect> = rects
+            .into_iter()
+            .filter(|rect| (250.0..400.0).contains(&rect.width()) && rect.height() > 250.0)
+            .collect();
+        assert_eq!(cards.len(), 2, "expected two cards: {cards:?}");
+        assert!((cards[0].top() - cards[1].top()).abs() < 0.5);
+        assert!((cards[0].bottom() - cards[1].bottom()).abs() < 0.5);
+        assert!(cards[1].right() <= 588.5, "right overflow: {:?}", cards[1]);
+        for rect in &cards {
+            assert!(
+                rect.bottom() <= 310.5,
+                "detached QR card overflowed vertically: {rect:?}"
+            );
+        }
     }
 }

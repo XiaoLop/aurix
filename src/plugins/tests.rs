@@ -242,9 +242,14 @@ fn exact_and_empty_queries_can_match_text_attachments() {
         .unwrap()
     };
     let exact = rules(serde_json::json!({ "mode": "exact", "values": [" Format "] }));
+    let exact_or_empty = rules(serde_json::json!({ "mode": "exact", "values": [" Format "], "allowEmpty": true }));
     let empty = rules(serde_json::json!({ "mode": "empty" }));
     let input = Attachment::Text("你好".into());
     assert!(exact.matches("", "format", &[&input], None));
+    assert!(!exact.matches("", "", &[&input], None));
+    assert!(exact_or_empty.matches("", "", &[&input], None));
+    assert!(exact_or_empty.matches("", "format", &[&input], None));
+    assert!(!exact_or_empty.matches("", "other", &[&input], None));
     assert!(!exact.matches("", "format json", &[&input], None));
     assert!(exact.matches("格式化", "gsh", &[&input], None));
     assert!(!exact.matches("格式化", "gsh", &[], None));

@@ -179,16 +179,16 @@ impl PluginUi for DeclarativePanelUi {
             return card()
                 .show(ui, |ui| {
                     ui.set_min_size(vec2(ui.available_width(), height - 32.0));
-                    self.draw_panel(ui, host)
+                    self.draw_panel(ui, mode, host)
                 })
                 .inner;
         }
-        self.draw_panel(ui, host)
+        self.draw_panel(ui, mode, host)
     }
 }
 
 impl DeclarativePanelUi {
-    fn draw_panel(&mut self, ui: &mut Ui, host: &HostContext<'_>) -> UiDirective {
+    fn draw_panel(&mut self, ui: &mut Ui, mode: PanelMode, host: &HostContext<'_>) -> UiDirective {
         let mut event = UiDirective::None;
         ui.input(|input| {
             for event in &input.events {
@@ -201,18 +201,19 @@ impl DeclarativePanelUi {
                 }
             }
         });
-        ui.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new(&self.view.title).strong()).truncate());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("关闭").clicked() {
-                    event = UiDirective::ClosePanel;
-                } else if host.can_detach && ui.small_button("在新窗口打开").clicked() {
-                    event = UiDirective::Detach;
-                } else if host.can_reattach && ui.small_button("返回命令面板").clicked() {
-                    event = UiDirective::Reattach;
-                }
+        if mode == PanelMode::Embedded {
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(RichText::new(&self.view.title).strong()).truncate());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("关闭").clicked() {
+                        event = UiDirective::ClosePanel;
+                    } else if host.can_detach && ui.small_button("在新窗口打开").clicked() {
+                        event = UiDirective::Detach;
+                    }
+                });
             });
-        });
+            ui.separator();
+        }
         ui.horizontal(|ui| match &self.status {
             Status::Running(text) => {
                 ui.spinner();
@@ -228,7 +229,6 @@ impl DeclarativePanelUi {
             Status::Cancelled => status_label(ui, "任务已取消。", MUTED),
             Status::Ready | Status::Result(_) => {}
         });
-        ui.separator();
         let editing = self.task.is_none() || self.sent_fields.is_some();
         let selected_action = if self.view.actions.is_empty() {
             None

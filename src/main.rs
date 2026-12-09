@@ -763,7 +763,10 @@ impl eframe::App for Launcher {
                 &self.pinned_captures,
             );
         }
-        let (reattached, close_palette) = self.palette.show_plugin_windows(ctx, &self.plugins.read().unwrap());
+        let wake_launcher = self.hotkey.repaint_callback(ctx);
+        let (reattached, close_palette) =
+            self.palette
+                .show_plugin_windows(ctx, &self.plugins, &wake_launcher);
         if reattached || close_palette {
             self.change_visibility(reattached && !close_palette, now);
         }

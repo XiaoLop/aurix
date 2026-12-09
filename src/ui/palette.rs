@@ -13,7 +13,7 @@ use eframe::egui::{
     self, Align2, Color32, Context, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke,
     StrokeKind, UiBuilder, Vec2, pos2, vec2,
 };
-use std::{borrow::Cow, cmp::Reverse, path::Path};
+use std::{borrow::Cow, cmp::Reverse, path::Path, sync::{Arc, RwLock}};
 
 #[cfg(test)]
 use std::path::PathBuf;
@@ -321,8 +321,14 @@ impl Palette {
         self.viewport_height
     }
 
-    pub fn show_plugin_windows(&mut self, ctx: &Context, registry: &Registry) -> (bool, bool) {
-        let (reattached, close_palette) = self.commands.show_windows(ctx, registry);
+    pub fn show_plugin_windows(
+        &mut self,
+        ctx: &Context,
+        registry: &Arc<RwLock<Registry>>,
+        wake_launcher: &(impl Fn() + Send + Sync + Clone + 'static),
+    ) -> (bool, bool) {
+        let (reattached, close_palette) =
+            self.commands.show_windows(ctx, registry, wake_launcher);
         if reattached && let Some(text) = self.commands.editor_text() {
             self.query = text.to_owned();
             ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
@@ -404,12 +410,13 @@ impl Palette {
         ctx: &Context,
     ) -> bool {
         let key = id.usage_key();
-        let translating_attachment = self.commands.has_text_attachment()
-            && id == registry.command_id("translation", "translate-clipboard");
+        let consumes_text_attachment = self.commands.has_text_attachment()
+            && (id == registry.command_id("translation", "translate-clipboard")
+                || id == registry.command_id("qrcode", "generate-clipboard"));
         let Some(mode) = self.commands.start(registry, id, query, ctx) else {
             return false;
         };
-        if translating_attachment {
+        if consumes_text_attachment {
             self.remove_attachment();
         }
         if let Some(text) = self.commands.editor_text() {
@@ -1357,6 +1364,7 @@ impl Palette {
                 !normalized_query.is_empty() && !command.matches_title(&normalized_query),
                 Reverse(self.usage.boost(&command.id.usage_key(), now)),
                 command.is_text_fallback,
+                command.id.plugin() != "translation",
             )
         });
         let apps = if attachments.is_empty() {
@@ -2826,9 +2834,28 @@ mod tests {
             palette.prefill_clipboard(&ctx, || Some(Attachment::Text(source.clone())));
             assert!(palette.query.is_empty());
             assert_eq!(palette.commands.chips()[0].detail, source);
-            assert!(palette.results(&registry, &[]).is_empty());
+            assert_eq!(
+                palette
+                    .results(&registry, &[])
+                    .iter()
+                    .map(|result| result.row().0)
+                    .collect::<Vec<_>>(),
+                ["翻译", "生成二维码"]
+            );
             palette.query = "@edge".into();
             assert!(!palette.window_search_open());
+            for filter in ["翻译", "fy", "fanyi"] {
+                palette.query = filter.into();
+                assert_eq!(
+                    palette
+                        .results(&registry, &[])
+                        .iter()
+                        .map(|result| result.row().0)
+                        .collect::<Vec<_>>(),
+                    ["翻译"],
+                    "{filter}"
+                );
+            }
             palette.query = "翻译".into();
             let Some(Action::RunCommand(id, query)) = palette.results(&registry, &[])[0].action(&palette.query) else {
                 panic!("expected a text attachment translation command");
@@ -2842,6 +2869,22 @@ mod tests {
                 assert_eq!(palette.query, source);
             }
         }
+
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        palette.prefill_clipboard(&ctx, || Some(Attachment::Text("https://example.com".into())));
+        let results = palette.results(&registry, &[]);
+        assert_eq!(
+            results.iter().map(|result| result.row().0).collect::<Vec<_>>(),
+            ["翻译", "生成二维码"]
+        );
+        let Some(Action::RunCommand(id, query)) = results[1].action(&palette.query) else {
+            panic!("expected a text attachment qrcode command");
+        };
+        assert_eq!(id, registry.command_id("qrcode", "generate-clipboard"));
+        assert!(palette.run_command(&registry, id, query, &ctx));
+        assert!(palette.commands.attachments().is_empty());
+        assert!(palette.query.is_empty());
     }
 
     #[test]

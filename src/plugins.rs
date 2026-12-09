@@ -236,7 +236,11 @@ enum QueryRule {
     Any,
     Empty,
     Text,
-    Exact { values: Vec<String> },
+    Exact {
+        values: Vec<String>,
+        #[serde(default, rename = "allowEmpty")]
+        allow_empty: bool,
+    },
     Prefix { values: Vec<String> },
     Keyword { values: Vec<String> },
     Characters { allowed: String },
@@ -732,7 +736,7 @@ impl Rules {
                 .all(|ext| ext.starts_with('.') && ext.len() > 1)
             && rule.app_ids.iter().all(|id| !id.trim().is_empty())
             && match &self.query {
-                QueryRule::Exact { values } | QueryRule::Prefix { values } => {
+                QueryRule::Exact { values, .. } | QueryRule::Prefix { values } => {
                     !values.is_empty() && values.iter().all(|value| !value.trim().is_empty())
                 }
                 QueryRule::Keyword { values } => {
@@ -773,9 +777,15 @@ impl Rules {
                 QueryRule::Any => true,
                 QueryRule::Empty => query.is_empty(),
                 QueryRule::Text => query.chars().any(char::is_alphanumeric),
-                QueryRule::Exact { values } => values.iter().any(|value| query == value.trim().to_lowercase())
-                    || matches_pinyin(title, query, false)
-                    || values.iter().any(|value| matches_pinyin(value, query, false)),
+                QueryRule::Exact {
+                    values,
+                    allow_empty,
+                } => {
+                    (*allow_empty && query.is_empty())
+                        || values.iter().any(|value| query == value.trim().to_lowercase())
+                        || matches_pinyin(title, query, false)
+                        || values.iter().any(|value| matches_pinyin(value, query, false))
+                }
                 QueryRule::Prefix { values } => values.iter().any(|value| query.starts_with(&value.trim().to_lowercase()))
                     || matches_pinyin(title, query, false)
                     || values.iter().any(|value| matches_pinyin(value, query, true)),

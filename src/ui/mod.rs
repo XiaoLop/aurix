@@ -3,6 +3,7 @@ use eframe::egui::{self, Color32, Context, FontData, FontFamily, Key, Modifiers,
 
 mod capture;
 mod capture_result;
+mod chrome;
 mod dock;
 mod palette;
 mod preview;

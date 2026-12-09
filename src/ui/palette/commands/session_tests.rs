@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex, atomic::Ordering};
+use std::sync::{
+    Arc, Mutex, RwLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use super::*;
 use aurix_plugin_sdk::RpcTask;
@@ -43,6 +46,7 @@ fn detached_commands_open_with_their_original_input() {
     let (registry, errors) =
         Registry::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins"));
     assert!(errors.is_empty(), "{errors:?}");
+    let registry = Arc::new(RwLock::new(registry));
 
     let mut commands = Commands::default();
     for (command, query, source, has_preview) in [
@@ -55,18 +59,34 @@ fn detached_commands_open_with_their_original_input() {
         ),
         ("generate-from-text", "https://example.com", "https://example.com", true),
     ] {
-        let id = registry.command_id("qrcode", command);
+        let id = registry.read().unwrap().command_id("qrcode", command);
         assert!(matches!(
-            commands.start(&registry, id, query.into(), &ctx),
+            commands.start(&registry.read().unwrap(), id, query.into(), &ctx),
             Some(PanelMode::Detached)
         ));
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            commands.show_windows(ctx, &registry);
+            commands.show_windows(ctx, &registry, &|| {});
         });
-        let qr = commands.detached.last().unwrap();
-        assert_eq!(qr.ui.editor_text(), Some(source));
-        assert_eq!(qr.ui.can_submit(), has_preview);
+        commands.detached.last().unwrap().with_open(|qr| {
+            assert_eq!(qr.ui.editor_text(), Some(source));
+            assert_eq!(qr.ui.can_submit(), has_preview);
+        });
     }
+
+    commands.attach(&ctx, Ok(Attachment::Text("https://example.com/clip".into())));
+    let qr_clip_id = registry.read().unwrap().command_id("qrcode", "generate-clipboard");
+    assert!(matches!(
+        commands.start(&registry.read().unwrap(), qr_clip_id, String::new(), &ctx),
+        Some(PanelMode::Detached)
+    ));
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        commands.show_windows(ctx, &registry, &|| {});
+    });
+    commands.detached.last().unwrap().with_open(|qr_clip| {
+        assert_eq!(qr_clip.ui.editor_text(), Some("https://example.com/clip"));
+        assert!(qr_clip.ui.can_submit());
+    });
+    assert!(commands.pop_attachment());
 
     for (command, query, clipboard) in [
         ("translate", "中".repeat(101), None),
@@ -79,13 +99,14 @@ fn detached_commands_open_with_their_original_input() {
         if let Some(text) = clipboard {
             commands.attach(&ctx, Ok(Attachment::Text(text.into())));
         }
-        let id = registry.command_id("translation", command);
+        let id = registry.read().unwrap().command_id("translation", command);
         assert!(matches!(
-            commands.start(&registry, id, query.clone(), &ctx),
+            commands.start(&registry.read().unwrap(), id, query.clone(), &ctx),
             Some(PanelMode::Detached)
         ));
-        let translation = commands.detached.last().unwrap();
-        assert_eq!(translation.ui.editor_text(), Some(clipboard.unwrap_or(&query)));
+        commands.detached.last().unwrap().with_open(|translation| {
+            assert_eq!(translation.ui.editor_text(), Some(clipboard.unwrap_or(&query)));
+        });
     }
 }
 
@@ -93,14 +114,14 @@ fn detached_commands_open_with_their_original_input() {
 fn moving_a_session_preserves_identity_and_only_closing_cancels_its_task() {
     let ctx = Context::default();
     ctx.set_embed_viewports(true);
-    let registry = Registry::default();
+    let registry = Arc::new(RwLock::new(Registry::default()));
     let lifecycle = Arc::new(Mutex::new(Vec::new()));
     let directive = Arc::new(Mutex::new(UiDirective::None));
     let (task, sender) = RpcTask::channel("initial".into(), ctx.clone());
     let cancellation = sender.cancellation();
     let mut session = Session::new(
         CommandTarget {
-            id: registry.command_id("probe", "run"),
+            id: registry.read().unwrap().command_id("probe", "run"),
             query: "original".into(),
             attachments: vec![],
             window: None,
@@ -114,29 +135,34 @@ fn moving_a_session_preserves_identity_and_only_closing_cancels_its_task() {
         0,
     );
     let id = session.id.clone();
-    session.open(&registry, &ctx);
+    session.open(&registry.read().unwrap(), &ctx);
     let mut commands = Commands {
         embedded: Some(session),
         ..Commands::default()
     };
-    commands.input_changed(&registry, &ctx, "new query");
-    commands.input_changed(&registry, &ctx, "new query");
+    commands.input_changed(&registry.read().unwrap(), &ctx, "new query");
+    commands.input_changed(&registry.read().unwrap(), &ctx, "new query");
     let draw_embedded = |commands: &mut Commands| {
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                commands.draw_task(ui, &registry, FrameInput::ACTIVE)
+                commands.draw_task(ui, &registry.read().unwrap(), FrameInput::ACTIVE)
             });
         });
     };
     *directive.lock().unwrap() = UiDirective::Detach;
     draw_embedded(&mut commands);
     assert!(commands.embedded.is_none());
-    assert_eq!(commands.detached[0].id, id);
+    commands.detached[0].with_open(|detached| assert_eq!(detached.id, id));
     assert!(!cancellation.load(Ordering::Relaxed));
+    let woke = Arc::new(AtomicBool::new(false));
     *directive.lock().unwrap() = UiDirective::Reattach;
     let _ = ctx.run(egui::RawInput::default(), |ctx| {
-        commands.show_windows(ctx, &registry);
+        let wake_flag = Arc::clone(&woke);
+        commands.show_windows(ctx, &registry, &move || {
+            wake_flag.store(true, Ordering::Relaxed);
+        });
     });
+    assert!(woke.load(Ordering::Relaxed));
     assert_eq!(commands.embedded.as_ref().unwrap().id, id);
     assert!(commands.detached.is_empty());
     assert_eq!(*lifecycle.lock().unwrap(), ["open", "input"]);
