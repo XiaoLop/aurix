@@ -15,16 +15,16 @@ use windows::{
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
-                CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch, IPersistFile,
-                IServiceProvider, STGM_READ,
+                CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IDispatch,
+                IPersistFile, IServiceProvider, STGM_READ,
             },
             Variant::VARIANT,
         },
         UI::Shell::{
-            IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellItemImageFactory,
-            IShellLinkW, IShellWindows, SHCreateItemFromParsingName, SID_STopLevelBrowser,
-            SIIGBF_ICONONLY, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellLink,
-            ShellWindows,
+            CLSID_InternetShortcut, IShellBrowser, IShellDispatch2, IShellFolderViewDual,
+            IShellItemImageFactory, IShellLinkW, IShellWindows, IUniformResourceLocatorW,
+            SHCreateItemFromParsingName, SID_STopLevelBrowser, SIIGBF_ICONONLY, SVGIO_BACKGROUND,
+            SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellLink, ShellWindows,
         },
     },
     core::{BSTR, Interface, PCWSTR},
@@ -377,14 +377,29 @@ fn shortcut_target(link: &IShellLinkW) -> Option<PathBuf> {
     (end != 0).then(|| PathBuf::from(OsString::from_wide(&file[..end])))
 }
 
-pub(super) fn shortcut_executable(path: &Path) -> bool {
-    load_shortcut(&wide_path(path))
-        .and_then(|link| shortcut_target(&link))
-        .is_some_and(|target| {
-            target
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        })
+pub(super) fn indexed_shortcut_target(path: &Path) -> Option<PathBuf> {
+    let link = load_shortcut(&wide_path(path))?;
+    // Shell links to virtual items can be launched even without a filesystem target.
+    Some(shortcut_target(&link).unwrap_or_else(|| path.to_path_buf()))
+}
+
+pub(super) fn internet_shortcut_url(path: &Path) -> Option<String> {
+    let path = wide_path(path);
+    unsafe {
+        let link: IUniformResourceLocatorW =
+            CoCreateInstance(&CLSID_InternetShortcut, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>()
+            .ok()?
+            .Load(PCWSTR(path.as_ptr()), STGM_READ)
+            .ok()?;
+        let url = link.GetURL().ok()?;
+        if url.is_null() {
+            return None;
+        }
+        let result = url.to_string().ok();
+        CoTaskMemFree(Some(url.0.cast()));
+        result
+    }
 }
 
 pub fn resolve_shortcut(path: &Path) -> Option<PathBuf> {
@@ -590,7 +605,10 @@ mod tests {
                 .Save(PCWSTR(wide_path(&shortcut).as_ptr()), false)
                 .unwrap();
         }
-        assert!(shortcut_executable(&shortcut));
+        assert_eq!(
+            indexed_shortcut_target(&shortcut).as_deref(),
+            Some(explorer.as_path())
+        );
         let (resource, index) = shortcut_icon_location(&wide_path(&shortcut)).unwrap();
         assert_eq!(resource, wide_path(&explorer));
         assert_eq!(index, 0);

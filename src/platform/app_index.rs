@@ -1,15 +1,9 @@
 use std::{
     collections::HashSet,
-    ffi::OsString,
-    fs,
-    os::windows::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::MetadataExt,
-        process::CommandExt,
-    },
+    os::windows::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
@@ -19,15 +13,13 @@ use windows::{
     Win32::{
         System::Com::CoTaskMemFree,
         UI::Shell::{
-            BHID_EnumItems, CSIDL_COMMON_PROGRAMS, CSIDL_PROGRAMS, IEnumShellItems, IShellItem,
-            SHCreateItemFromParsingName, SHGetFolderPathW, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING,
-            SIGDN_NORMALDISPLAY,
+            BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, SIGDN,
+            SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
         },
     },
     core::w,
 };
 use windows_sys::Win32::{
-    Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
     System::Threading::CREATE_NO_WINDOW,
     UI::{
         Input::KeyboardAndMouse::GetActiveWindow,
@@ -38,18 +30,20 @@ use windows_sys::Win32::{
 use crate::search::pinyin_forms;
 
 use super::{
-    shell::{
-        ComGuard, LaunchError, launch_app, launch_shell_entry, launch_system_tool,
-        shortcut_executable,
-    },
+    shell::{ComGuard, LaunchError, launch_app, launch_shell_entry, launch_system_tool},
     windows_entries::{SETTINGS, TOOLS},
 };
 
+mod shortcuts;
+use shortcuts::{ShortcutFile, ShortcutSource, read_shortcuts, shortcut_files, windows_sources};
+
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const SHORTCUT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SearchTarget {
     Shortcut(PathBuf),
+    AppProtocol { shortcut: PathBuf, uri: String },
     Shell(String),
     Tool(PathBuf, Option<&'static str>),
     Power(PowerAction),
@@ -70,7 +64,9 @@ impl SearchTarget {
         }
 
         match self {
-            Self::Shortcut(path) => format!("app:shortcut:{}", path_key(path)),
+            Self::Shortcut(path) | Self::AppProtocol { shortcut: path, .. } => {
+                format!("app:shortcut:{}", path_key(path))
+            }
             Self::Shell(uri) => format!("app:shell:{uri}"),
             Self::Tool(path, args) => {
                 let path = path_key(path);
@@ -88,6 +84,7 @@ impl SearchTarget {
     pub fn launch(&self) -> Result<bool, LaunchError> {
         match self {
             Self::Shortcut(path) => launch_app(path).map(|_| true),
+            Self::AppProtocol { uri, .. } => launch_shell_entry(uri).map(|_| true),
             Self::Shell(uri) => launch_shell_entry(uri).map(|_| true),
             Self::Tool(path, args) => launch_system_tool(path, *args).map(|_| true),
             Self::Power(action) => action.confirm_and_execute(),
@@ -96,7 +93,9 @@ impl SearchTarget {
 
     pub fn icon(&self) -> Option<eframe::egui::ColorImage> {
         match self {
-            Self::Shortcut(path) | Self::Tool(path, _) => super::shell::app_icon_at_size(path, 48),
+            Self::Shortcut(path)
+            | Self::AppProtocol { shortcut: path, .. }
+            | Self::Tool(path, _) => super::shell::app_icon_at_size(path, 48),
             Self::Shell(uri) if uri.starts_with("shell:") => {
                 super::shell::shell_entry_icon(uri, 48)
             }
@@ -202,9 +201,9 @@ impl IndexedApp {
             abbreviations,
             pinyin,
             description: match &target {
-                SearchTarget::Shortcut(path) | SearchTarget::Tool(path, _) => {
-                    path.display().to_string()
-                }
+                SearchTarget::Shortcut(path)
+                | SearchTarget::AppProtocol { shortcut: path, .. }
+                | SearchTarget::Tool(path, _) => path.display().to_string(),
                 SearchTarget::Shell(uri) => uri.clone(),
                 SearchTarget::Power(_) => "确认后执行 Windows 电源操作".into(),
             },
@@ -219,40 +218,48 @@ impl IndexedApp {
 #[derive(Default)]
 pub struct AppIndex {
     apps: Vec<IndexedApp>,
-    pending: Option<Receiver<Vec<IndexedApp>>>,
+    worker: Option<IndexWorker>,
     last_refresh: Option<Instant>,
+}
+
+struct IndexWorker {
+    refresh: SyncSender<()>,
+    updates: Receiver<Vec<IndexedApp>>,
 }
 
 impl AppIndex {
     pub fn refresh(&mut self, ctx: &Context) {
-        self.refresh_with(ctx, Instant::now(), scan_windows_entries);
+        self.refresh_with(ctx, Instant::now(), windows_sources);
     }
 
     fn refresh_with(
         &mut self,
         ctx: &Context,
         now: Instant,
-        scan: impl FnOnce() -> Vec<IndexedApp> + Send + 'static,
+        sources: impl Fn() -> Vec<ShortcutSource> + Send + 'static,
     ) {
         self.collect();
-        if self.pending.is_some()
-            || self
-                .last_refresh
-                .is_some_and(|last| now.duration_since(last) < REFRESH_INTERVAL)
+        if self
+            .last_refresh
+            .is_some_and(|last| now.duration_since(last) < REFRESH_INTERVAL)
         {
             return;
         }
-        let (tx, rx) = mpsc::channel();
+        if let Some(worker) = &self.worker {
+            if worker.refresh.try_send(()).is_ok() {
+                self.last_refresh = Some(now);
+            }
+            return;
+        }
+        let (refresh, requests) = mpsc::sync_channel(1);
+        let (results, updates) = mpsc::channel();
         let ctx = ctx.clone();
         match thread::Builder::new()
-            .name("start-menu-index".into())
-            .spawn(move || {
-                let apps = scan();
-                let _ = tx.send(apps);
-                ctx.request_repaint();
-            }) {
+            .name("windows-app-index".into())
+            .spawn(move || watch_app_sources(sources, requests, results, ctx))
+        {
             Ok(_) => {
-                self.pending = Some(rx);
+                self.worker = Some(IndexWorker { refresh, updates });
                 self.last_refresh = Some(now);
             }
             Err(error) => eprintln!("[应用索引] 无法启动扫描线程：{error}"),
@@ -265,19 +272,47 @@ impl AppIndex {
     }
 
     fn collect(&mut self) {
-        if let Some(pending) = &self.pending {
-            match pending.try_recv() {
-                Ok(apps) => {
-                    self.apps = apps;
-                    self.pending = None;
-                }
+        while let Some(worker) = &self.worker {
+            match worker.updates.try_recv() {
+                Ok(apps) => self.apps = apps,
                 Err(TryRecvError::Disconnected) => {
-                    self.pending = None;
+                    self.worker = None;
                     self.last_refresh = None;
                 }
-                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Empty) => break,
             }
         }
+    }
+}
+
+fn watch_app_sources(
+    sources: impl Fn() -> Vec<ShortcutSource>,
+    requests: Receiver<()>,
+    results: mpsc::Sender<Vec<IndexedApp>>,
+    ctx: Context,
+) {
+    let _com = ComGuard::enter();
+    let mut directories = sources();
+    let mut indexed_files = Vec::new();
+    let mut refresh_requested = true;
+    loop {
+        // Poll shortcut metadata without keeping directory handles open or reopening unchanged links.
+        let files = shortcut_files(&directories);
+        if refresh_requested || files != indexed_files {
+            if results.send(scan_windows_entries(&files)).is_err() {
+                break;
+            }
+            indexed_files = files;
+            ctx.request_repaint();
+        }
+        refresh_requested = match requests.recv_timeout(SHORTCUT_POLL_INTERVAL) {
+            Ok(()) => {
+                directories = sources();
+                true
+            }
+            Err(RecvTimeoutError::Timeout) => false,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
     }
 }
 
@@ -356,7 +391,12 @@ pub fn matching_apps<'a>(
     matches
         .into_iter()
         .map(|(_, _, _, app)| app)
-        .filter(|app| names.insert(app.search_name.as_str()))
+        .filter(|app| {
+            matches!(
+                app.target,
+                SearchTarget::Shortcut(_) | SearchTarget::AppProtocol { .. }
+            ) || names.insert(app.search_name.as_str())
+        })
         .collect()
 }
 
@@ -394,19 +434,10 @@ fn match_rank(name: &str, query: &str, base: u8) -> Option<(u8, usize)> {
     Some((base + offset, position))
 }
 
-fn scan_windows_entries() -> Vec<IndexedApp> {
-    let _com = ComGuard::enter();
+fn scan_windows_entries(files: &[ShortcutFile]) -> Vec<IndexedApp> {
     let mut apps = system_entries();
     append_packaged_apps(&mut apps);
-    for folder in [CSIDL_PROGRAMS, CSIDL_COMMON_PROGRAMS] {
-        let mut path = [0; 260];
-        if unsafe { SHGetFolderPathW(None, folder as i32, None, 0, &mut path) }.is_ok()
-            && let Some(end) = path.iter().position(|&unit| unit == 0)
-            && end > 0
-        {
-            scan_directory(Path::new(&OsString::from_wide(&path[..end])), &mut apps);
-        }
-    }
+    apps.extend(read_shortcuts(files));
     apps.sort_unstable_by(|a, b| (&a.target, &a.search_name).cmp(&(&b.target, &b.search_name)));
     apps.dedup_by(|a, b| a.target == b.target && a.search_name == b.search_name);
     apps
@@ -534,36 +565,10 @@ fn display_name(item: &IShellItem, kind: SIGDN) -> Option<String> {
     result
 }
 
-fn scan_directory(directory: &Path, apps: &mut Vec<IndexedApp>) {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            continue;
-        }
-        let kind = metadata.file_type();
-        let path = entry.path();
-        if kind.is_dir() {
-            scan_directory(&path, apps);
-        } else if kind.is_file()
-            && path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
-            && shortcut_executable(&path)
-            && let Some(name) = path.file_stem()
-        {
-            apps.push(IndexedApp::new(name.to_string_lossy().into_owned(), path));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
+        fs,
         os::windows::ffi::OsStrExt,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
@@ -610,33 +615,46 @@ mod tests {
     }
 
     #[test]
-    fn cooldown_reuses_cached_results_and_applies_added_and_removed_apps() {
+    fn index_refreshes_when_desktop_shortcuts_are_added_renamed_and_removed() {
+        let _com = ComGuard::enter();
+        let desktop = test_directory("watcher");
+        let initial = desktop.join("Old app.lnk");
+        let added = desktop.join("New app.lnk");
+        let renamed = desktop.join("Renamed app.lnk");
+        let explorer = windows_directory().join("explorer.exe");
+        save_shortcut(&initial, &explorer, &desktop, "");
         let ctx = Context::default();
-        let now = Instant::now();
         let mut index = AppIndex::default();
-        let wait_for = |index: &mut AppIndex, name: &str| {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while matching_apps(index.apps(), name).is_empty() {
-                assert!(Instant::now() < deadline, "missing {name}");
+        let wait_for = |index: &mut AppIndex, query: &str, expected: bool| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while (!matching_apps(index.apps(), query).is_empty()) != expected {
+                assert!(Instant::now() < deadline, "unexpected results for {query}");
                 thread::sleep(Duration::from_millis(5));
             }
         };
-        index.refresh_with(&ctx, now, || {
-            vec![IndexedApp::new("Old app".into(), "old.lnk".into())]
+        let source = desktop.clone();
+        index.refresh_with(&ctx, Instant::now(), move || {
+            vec![ShortcutSource {
+                path: source.clone(),
+                recursive: false,
+            }]
         });
-        wait_for(&mut index, "old");
-        index.refresh_with(&ctx, now + Duration::from_secs(1), Vec::new);
-        assert!(index.pending.is_none());
-        assert_eq!(matching_apps(index.apps(), "old").len(), 1);
-        index.refresh_with(&ctx, now + REFRESH_INTERVAL, || {
-            vec![IndexedApp::new("New app".into(), "new.lnk".into())]
-        });
-        wait_for(&mut index, "new");
-        assert!(matching_apps(index.apps(), "old").is_empty());
+        wait_for(&mut index, "old app", true);
+        save_shortcut(&added, &explorer, &desktop, "");
+        wait_for(&mut index, "new app", true);
+        fs::rename(&added, &renamed).unwrap();
+        wait_for(&mut index, "renamed app", true);
+        wait_for(&mut index, "new app", false);
+        fs::remove_file(&renamed).unwrap();
+        fs::remove_file(&initial).unwrap();
+        wait_for(&mut index, "renamed app", false);
+        wait_for(&mut index, "old app", false);
+        drop(index);
+        fs::remove_dir(desktop).unwrap();
     }
 
     #[test]
-    fn search_shows_one_result_for_each_display_name() {
+    fn search_keeps_distinct_shortcuts_and_prefers_builtin_system_entries() {
         let apps = [
             IndexedApp::new("Visual Studio Code".into(), "Users/Code.lnk".into()),
             IndexedApp::new("Visual  Studio Code".into(), "All Users/Code.lnk".into()),
@@ -664,8 +682,8 @@ mod tests {
             ),
         ];
         let matching = matching_apps(&apps, "vs");
-        assert_eq!(matching.len(), 2);
-        assert_eq!(matching[1].name, "Visual Studio Code - Insiders");
+        assert_eq!(matching.len(), 3);
+        assert_eq!(matching[2].name, "Visual Studio Code - Insiders");
 
         let matching = matching_apps(&apps, "设置");
         assert_eq!(matching.len(), 2);
@@ -795,15 +813,117 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "launches a Windows process to verify Shell shortcut arguments and working directory"]
-    fn scanned_shortcut_launches_with_its_saved_arguments() {
-        let _com = ComGuard::enter();
+    fn test_directory(label: &str) -> PathBuf {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("aurix-app-index-{unique}"));
+        let root = std::env::temp_dir().join(format!("aurix-app-index-{label}-{unique}"));
+        fs::create_dir(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn scans_desktop_top_level_and_deduplicates_shortcuts_by_name_and_target() {
+        let _com = ComGuard::enter();
+        let root = test_directory("sources");
+        let programs = root.join("Start Menu/Programs");
+        let docs = programs.join("Docs");
+        let desktop = root.join("Desktop");
+        let nested = desktop.join("Projects");
+        fs::create_dir_all(&docs).unwrap();
+        fs::create_dir_all(&nested).unwrap();
+        let explorer = windows_directory().join("explorer.exe");
+        let cmd = windows_directory().join("System32/cmd.exe");
+        let desktop_only = desktop.join("HexHub.lnk");
+        let start_link = programs.join("Example.lnk");
+        let same_app = desktop.join("example.lnk");
+        let same_name = desktop.join("Example.url");
+        let different_name = programs.join("Other name.lnk");
+        let skipped_dir = docs.join("In docs.lnk");
+        let skipped_name = desktop.join("Uninstall Example.lnk");
+        let skipped_nested = nested.join("Nested app.lnk");
+        let website = desktop.join("Search site.url");
+        for (shortcut, target) in [
+            (&desktop_only, &explorer),
+            (&start_link, &explorer),
+            (&same_app, &explorer),
+            (&different_name, &explorer),
+            (&skipped_dir, &cmd),
+            (&skipped_name, &cmd),
+            (&skipped_nested, &cmd),
+        ] {
+            save_shortcut(shortcut, target, &root, "");
+        }
+        fs::write(
+            &same_name,
+            "[InternetShortcut]\r\nURL=steam://rungameid/123\r\n",
+        )
+        .unwrap();
+        fs::write(
+            &website,
+            "[InternetShortcut]\r\nURL=https://example.com/\r\n",
+        )
+        .unwrap();
+
+        let apps = read_shortcuts(&shortcut_files(&[
+            ShortcutSource {
+                path: root.join("Start Menu"),
+                recursive: true,
+            },
+            ShortcutSource {
+                path: desktop.clone(),
+                recursive: false,
+            },
+        ]));
+        let hexhub = matching_apps(&apps, "hexhub");
+        assert_eq!(
+            hexhub[0].target,
+            SearchTarget::Shortcut(desktop_only.clone())
+        );
+        assert_eq!(matching_apps(&apps, "Example").len(), 2);
+        assert!(
+            apps.iter()
+                .any(|app| app.target == SearchTarget::Shortcut(start_link.clone()))
+        );
+        assert!(apps.iter().any(|app| app.target
+            == SearchTarget::AppProtocol {
+                shortcut: same_name.clone(),
+                uri: "steam://rungameid/123".into(),
+            }));
+        assert_eq!(matching_apps(&apps, "other name").len(), 1);
+        assert_eq!(apps.len(), 4);
+
+        for file in [
+            desktop_only,
+            start_link,
+            same_app,
+            same_name,
+            different_name,
+            skipped_dir,
+            skipped_name,
+            skipped_nested,
+            website,
+        ] {
+            fs::remove_file(file).unwrap();
+        }
+        for directory in [
+            docs,
+            nested,
+            desktop,
+            programs,
+            root.join("Start Menu"),
+            root,
+        ] {
+            fs::remove_dir(directory).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "launches a Windows process to verify Shell shortcut arguments and working directory"]
+    fn scanned_shortcut_launches_with_its_saved_arguments() {
+        let _com = ComGuard::enter();
+        let root = test_directory("launch");
         let programs = root.join("Programs");
         fs::create_dir_all(&programs).unwrap();
         let text = root.join("notes.txt");
@@ -814,10 +934,12 @@ mod tests {
         let cmd = PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("System32/cmd.exe");
         save_shortcut(&app_link, &cmd, &root, "/d /c echo launched>marker.txt");
 
-        let mut apps = Vec::new();
-        scan_directory(&root, &mut apps);
+        let apps = read_shortcuts(&shortcut_files(&[ShortcutSource {
+            path: root.clone(),
+            recursive: true,
+        }]));
         let matches = matching_apps(&apps, "test app");
-        assert_eq!(apps.len(), 1);
+        assert_eq!(apps.len(), 2);
         assert_eq!(matches[0].target, SearchTarget::Shortcut(app_link.clone()));
         matches[0].target.launch().unwrap();
         let marker = root.join("marker.txt");
