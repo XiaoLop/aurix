@@ -1,14 +1,306 @@
 use std::hash::Hash;
 
 use eframe::egui::{
-    self, Color32, Context, CornerRadius, CursorIcon, PointerButton, Rect, Sense, Stroke,
-    StrokeKind, Ui, Vec2, ViewportCommand, pos2, vec2,
+    self, Align, Color32, Context, CornerRadius, CursorIcon, Layout, PointerButton, Rect,
+    RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand,
+    pos2, vec2,
 };
 use eframe::egui::viewport::ResizeDirection;
 
-use super::{CORAL, ISLAND_BG, ISLAND_HOVER, ISLAND_SURFACE, MINT, MUTED, RIM, RIM_SOFT, TEXT};
+use super::{
+    CORAL, ISLAND_BG, ISLAND_HOVER, ISLAND_SURFACE, MINT, MUTED, RIM, RIM_SOFT, TEXT,
+    widgets::{Icon, icon},
+};
 
 pub(super) const CAPSULE_SIZE: Vec2 = vec2(102.0, 28.0);
+
+#[derive(Clone, Copy)]
+pub(super) struct WindowFrameState {
+    pub is_maximized: bool,
+    pub drag_enabled: bool,
+}
+
+pub(super) struct WindowOutcome<R> {
+    pub close_requested: bool,
+    pub body: Option<R>,
+}
+
+pub(super) struct WindowLayout {
+    drag_id: egui::Id,
+    header_height: f32,
+    header_padding_x: f32,
+    title_top_margin: f32,
+    title_bottom_margin: f32,
+    title_right_gap: f32,
+    capsule_top: Option<f32>,
+    capsule_right_margin: f32,
+    body_padding: Vec2,
+    header_layout: Layout,
+}
+
+impl WindowLayout {
+    pub(super) fn new(drag_id: impl Hash) -> Self {
+        Self {
+            drag_id: egui::Id::new(drag_id),
+            header_height: 48.0,
+            header_padding_x: 16.0,
+            title_top_margin: 0.0,
+            title_bottom_margin: 0.0,
+            title_right_gap: 8.0,
+            capsule_top: None,
+            capsule_right_margin: 16.0,
+            body_padding: vec2(16.0, 16.0),
+            header_layout: Layout::left_to_right(Align::Center),
+        }
+    }
+
+    pub(super) fn header_height(mut self, height: f32) -> Self {
+        self.header_height = height;
+        self
+    }
+
+    pub(super) fn header_padding_x(mut self, padding: f32) -> Self {
+        self.header_padding_x = padding;
+        self
+    }
+
+    pub(super) fn title_margins(mut self, top: f32, bottom: f32, right_gap: f32) -> Self {
+        self.title_top_margin = top;
+        self.title_bottom_margin = bottom;
+        self.title_right_gap = right_gap;
+        self
+    }
+
+    pub(super) fn capsule_inset(mut self, top: Option<f32>, right_margin: f32) -> Self {
+        self.capsule_top = top;
+        self.capsule_right_margin = right_margin;
+        self
+    }
+
+    pub(super) fn body_padding(mut self, padding: Vec2) -> Self {
+        self.body_padding = padding;
+        self
+    }
+
+    pub(super) fn header_layout(mut self, layout: Layout) -> Self {
+        self.header_layout = layout;
+        self
+    }
+
+    /// Renders a borderless window with an icon badge, title, top-right control capsule, and body.
+    pub(super) fn show_titled<R>(
+        self,
+        ctx: &Context,
+        badge_icon: Icon,
+        title: &str,
+        draw_body: impl FnOnce(&mut Ui) -> R,
+    ) -> WindowOutcome<R> {
+        self.show(
+            ctx,
+            |ui| draw_title_badge(ui, badge_icon, title),
+            draw_body,
+        )
+    }
+
+    /// Renders a borderless window with a custom header, top-right control capsule, and body.
+    pub(super) fn show<R>(
+        self,
+        ctx: &Context,
+        draw_header: impl FnOnce(&mut Ui),
+        draw_body: impl FnOnce(&mut Ui) -> R,
+    ) -> WindowOutcome<R> {
+        self.show_inner(
+            ctx,
+            None::<(f32, Vec2, fn(&mut Ui, WindowFrameState))>,
+            |ui, _| draw_header(ui),
+            |ui, _| draw_body(ui),
+        )
+    }
+
+    /// Renders a borderless window with a left sidebar, custom header, top-right capsule, and body.
+    pub(super) fn show_with_sidebar<S, R>(
+        self,
+        ctx: &Context,
+        sidebar_width: f32,
+        sidebar_padding: Vec2,
+        draw_sidebar: impl FnOnce(&mut Ui, WindowFrameState) -> S,
+        draw_header: impl FnOnce(&mut Ui, &S),
+        draw_body: impl FnOnce(&mut Ui, &S) -> R,
+    ) -> WindowOutcome<R> {
+        self.show_inner(
+            ctx,
+            Some((sidebar_width, sidebar_padding, draw_sidebar)),
+            |ui, state| draw_header(ui, state.expect("sidebar state")),
+            |ui, state| draw_body(ui, state.expect("sidebar state")),
+        )
+    }
+
+    fn show_inner<S, R>(
+        self,
+        ctx: &Context,
+        sidebar: Option<(f32, Vec2, impl FnOnce(&mut Ui, WindowFrameState) -> S)>,
+        draw_header: impl FnOnce(&mut Ui, Option<&S>),
+        draw_body: impl FnOnce(&mut Ui, Option<&S>) -> R,
+    ) -> WindowOutcome<R> {
+        let is_maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
+            .show(ctx, |ui| {
+                let shell = draw_window_shell(ui, ui.max_rect(), is_maximized);
+                let resizing = handle_window_resize(ctx, shell, is_maximized);
+                let state = WindowFrameState {
+                    is_maximized,
+                    drag_enabled: !resizing,
+                };
+
+                let (content_rect, sidebar_state) =
+                    if let Some((sidebar_width, sidebar_padding, draw_sidebar)) = sidebar {
+                        let sidebar_rect = Rect::from_min_max(
+                            shell.min,
+                            pos2((shell.left() + sidebar_width).min(shell.right()), shell.bottom()),
+                        );
+                        let content_rect =
+                            Rect::from_min_max(pos2(sidebar_rect.right(), shell.top()), shell.max);
+                        ui.painter().vline(
+                            sidebar_rect.right(),
+                            shell.y_range(),
+                            Stroke::new(1.0_f32, RIM_SOFT),
+                        );
+                        let sidebar_inner = sidebar_rect.shrink2(sidebar_padding);
+                        let sidebar_state = ui
+                            .scope_builder(UiBuilder::new().max_rect(sidebar_inner), |ui| {
+                                ui.set_clip_rect(ui.clip_rect().intersect(sidebar_inner));
+                                draw_sidebar(ui, state)
+                            })
+                            .inner;
+                        (content_rect, Some(sidebar_state))
+                    } else {
+                        (shell, None)
+                    };
+
+                let header_rect = Rect::from_min_max(
+                    content_rect.min,
+                    pos2(
+                        content_rect.right(),
+                        (content_rect.top() + self.header_height).min(content_rect.bottom()),
+                    ),
+                );
+                let body_rect = Rect::from_min_max(
+                    pos2(content_rect.left(), header_rect.bottom()),
+                    content_rect.max,
+                );
+                let divider = header_rect.shrink2(vec2(self.header_padding_x, 0.0));
+                if divider.width() > 0.0 {
+                    ui.painter().hline(
+                        divider.x_range(),
+                        header_rect.bottom(),
+                        Stroke::new(1.0_f32, RIM_SOFT),
+                    );
+                }
+
+                let capsule_y = match self.capsule_top {
+                    Some(offset) => header_rect.top() + offset,
+                    None => header_rect.top() + (self.header_height - CAPSULE_SIZE.y) * 0.5,
+                };
+                let capsule_rect = Rect::from_min_size(
+                    pos2(
+                        header_rect.right() - self.capsule_right_margin - CAPSULE_SIZE.x,
+                        capsule_y,
+                    ),
+                    CAPSULE_SIZE,
+                );
+                match draw_window_controls(ui, capsule_rect, is_maximized) {
+                    Some(WindowControl::Minimize) => {
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                    }
+                    Some(WindowControl::ToggleFullscreen) => {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+                    }
+                    Some(WindowControl::Close) => {
+                        return WindowOutcome {
+                            close_requested: true,
+                            body: None,
+                        };
+                    }
+                    None => {}
+                }
+
+                let controls_left = (capsule_rect.left() - 8.0).max(header_rect.left());
+                let title_left = header_rect.left() + self.header_padding_x;
+                let title_top = header_rect.top() + self.title_top_margin;
+                let title_rect = Rect::from_min_max(
+                    pos2(title_left, title_top),
+                    pos2(
+                        (capsule_rect.left() - self.title_right_gap).max(title_left),
+                        (header_rect.bottom() - self.title_bottom_margin).max(title_top),
+                    ),
+                );
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .max_rect(title_rect)
+                        .layout(self.header_layout),
+                    |ui| {
+                        ui.set_clip_rect(ui.clip_rect().intersect(title_rect));
+                        draw_header(ui, sidebar_state.as_ref());
+                    },
+                );
+
+                let drag_rect = Rect::from_min_max(
+                    header_rect.min,
+                    pos2(controls_left, header_rect.bottom()),
+                );
+                handle_window_drag(
+                    ctx,
+                    ui,
+                    drag_rect,
+                    self.drag_id,
+                    is_maximized,
+                    state.drag_enabled,
+                );
+
+                let body_inner = body_rect.shrink2(self.body_padding);
+                let body = ui
+                    .scope_builder(UiBuilder::new().max_rect(body_inner), |ui| {
+                        ui.set_clip_rect(ui.clip_rect().intersect(body_inner));
+                        draw_body(ui, sidebar_state.as_ref())
+                    })
+                    .inner;
+                WindowOutcome {
+                    close_requested: false,
+                    body: Some(body),
+                }
+            })
+            .inner
+    }
+}
+
+pub(super) fn borderless_viewport(title: &str, size: Vec2, min_size: Vec2) -> ViewportBuilder {
+    ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size(size)
+        .with_min_inner_size(min_size)
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_drag_and_drop(false)
+}
+
+pub(super) fn draw_title_badge(ui: &mut Ui, badge_icon: Icon, title: &str) {
+    ui.spacing_mut().item_spacing.x = 8.0;
+    let (badge_rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+    ui.painter().rect(
+        badge_rect,
+        6,
+        MINT.gamma_multiply(0.14),
+        Stroke::new(1.0_f32, MINT.gamma_multiply(0.35)),
+        StrokeKind::Inside,
+    );
+    icon(ui.painter(), badge_icon, badge_rect.center(), 12.5, MINT);
+    ui.add(
+        egui::Label::new(RichText::new(title).size(14.5).strong().color(TEXT))
+            .selectable(false)
+            .truncate(),
+    );
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum WindowControl {
@@ -241,4 +533,111 @@ pub(super) fn draw_window_controls(
     }
 
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titled_layout_renders_body_and_handles_capsule_close() {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(560.0, 420.0));
+        let mut raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+
+        let mut outcome = None;
+        let _ = ctx.run(raw.clone(), |ctx| {
+            outcome = Some(WindowLayout::new("test-titled").show_titled(
+                ctx,
+                Icon::Terminal,
+                "测试面板",
+                |ui| {
+                    assert!(ui.max_rect().width() > 400.0);
+                    assert!(ui.max_rect().height() > 300.0);
+                    42usize
+                },
+            ));
+        });
+        let outcome = outcome.unwrap();
+        assert!(!outcome.close_requested);
+        assert_eq!(outcome.body, Some(42));
+
+        // Click the close slot (rightmost third of the capsule at top-right).
+        let close_pos = pos2(560.0 - 1.5 - 16.0 - 16.0, 1.5 + 24.0);
+        raw.events.push(egui::Event::PointerMoved(close_pos));
+        raw.events.push(egui::Event::PointerButton {
+            pos: close_pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = ctx.run(raw.clone(), |ctx| {
+            let _ = WindowLayout::new("test-titled").show_titled(
+                ctx,
+                Icon::Terminal,
+                "测试面板",
+                |_| {},
+            );
+        });
+
+        raw.events.clear();
+        raw.events.push(egui::Event::PointerButton {
+            pos: close_pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut closed_outcome = None;
+        let _ = ctx.run(raw, |ctx| {
+            closed_outcome = Some(WindowLayout::new("test-titled").show_titled(
+                ctx,
+                Icon::Terminal,
+                "测试面板",
+                |_| unreachable!("body should not run when closing"),
+            ));
+        });
+        let closed_outcome = closed_outcome.unwrap();
+        assert!(closed_outcome.close_requested);
+        assert_eq!(closed_outcome.body, None);
+    }
+
+    #[test]
+    fn sidebar_layout_propagates_sidebar_state_to_header_and_body() {
+        let ctx = Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(760.0, 560.0))),
+            ..Default::default()
+        };
+        let mut outcome = None;
+        let _ = ctx.run(raw, |ctx| {
+            outcome = Some(
+                WindowLayout::new("test-sidebar")
+                    .header_height(72.0)
+                    .show_with_sidebar(
+                        ctx,
+                        192.0,
+                        vec2(14.0, 18.0),
+                        |ui, _| {
+                            assert!((ui.max_rect().width() - (192.0 - 28.0)).abs() < 1.0);
+                            "plugins"
+                        },
+                        |ui, section| {
+                            assert_eq!(*section, "plugins");
+                            assert!(ui.max_rect().width() > 300.0);
+                        },
+                        |ui, section| {
+                            assert_eq!(*section, "plugins");
+                            assert!(ui.max_rect().height() > 400.0);
+                            *section
+                        },
+                    ),
+            );
+        });
+        let outcome = outcome.unwrap();
+        assert!(!outcome.close_requested);
+        assert_eq!(outcome.body, Some("plugins"));
+    }
 }

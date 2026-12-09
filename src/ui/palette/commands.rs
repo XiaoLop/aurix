@@ -8,20 +8,16 @@ use aurix_plugin_sdk::{
     UiDirective,
 };
 use eframe::egui::{
-    self, Align, Color32, Context, Key, Layout, Modifiers, Rect, RichText, Stroke, TextureHandle,
-    Ui, UiBuilder, Vec2, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId, pos2, vec2,
+    self, Context, Key, Modifiers, TextureHandle, Ui, Vec2, ViewportClass, ViewportCommand,
+    ViewportId,
 };
 
 use crate::{
     platform::{WindowContext, WorkArea},
     plugins::{Attachment, CommandId, FrontendMode, Registry, Task, TaskEvent},
     ui::{
-        MINT, RIM_SOFT, TEXT,
-        chrome::{
-            CAPSULE_SIZE, WindowControl, draw_window_controls, draw_window_shell,
-            handle_window_drag, handle_window_resize,
-        },
-        widgets::{Icon, icon},
+        chrome::{WindowLayout, borderless_viewport},
+        widgets::Icon,
     },
 };
 
@@ -718,13 +714,7 @@ impl Commands {
             let size = entry.window_size;
             let min_size = egui::vec2(420.0, 300.0).min(size);
             let can_reattach = self.embedded.is_none() && self.task.is_none();
-            let window = ViewportBuilder::default()
-                .with_title(&title)
-                .with_inner_size(size)
-                .with_min_inner_size(min_size)
-                .with_decorations(false)
-                .with_transparent(true)
-                .with_drag_and_drop(false);
+            let window = borderless_viewport(&title, size, min_size);
             let placed = entry.is_placed();
             let duplicate_title = !placed && placed_titles.iter().any(|item| item == &title);
             if !placed && !duplicate_title {
@@ -903,129 +893,39 @@ fn draw_detached_viewport(
         return;
     }
 
-    let mut close_now = false;
-    let mut directive = egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
-        .show(ctx, |ui| {
-            let shell = draw_window_shell(ui, ui.max_rect(), is_maximized);
-            let resizing = handle_window_resize(ctx, shell, is_maximized);
-
-            let header_height = 48.0;
-            let header_rect = Rect::from_min_max(
-                shell.min,
-                pos2(
-                    shell.right(),
-                    (shell.top() + header_height).min(shell.bottom()),
-                ),
-            );
-            let body_rect = Rect::from_min_max(
-                pos2(shell.left(), header_rect.bottom()),
-                shell.max,
-            );
-            let divider = header_rect.shrink2(vec2(16.0, 0.0));
-            if divider.width() > 0.0 {
-                ui.painter().hline(
-                    divider.x_range(),
-                    header_rect.bottom(),
-                    Stroke::new(1.0_f32, RIM_SOFT),
-                );
+    let badge_icon = match session.target.id.plugin() {
+        "translation" => Icon::Document,
+        "qrcode" => Icon::Code,
+        _ => Icon::Terminal,
+    };
+    let outcome = WindowLayout::new((&session.id, "header-drag")).show_titled(
+        ctx,
+        badge_icon,
+        title,
+        |ui| {
+            let directive = {
+                let registry = registry.read().unwrap();
+                session.draw(
+                    ui,
+                    &registry,
+                    PanelMode::Detached,
+                    FrameInput::ACTIVE,
+                    false,
+                )
+            };
+            if let UiDirective::CopyAndClose(text) = &directive {
+                ui.ctx().copy_text(text.clone());
             }
+            directive
+        },
+    );
 
-            let capsule_rect = Rect::from_min_size(
-                pos2(
-                    header_rect.right() - 16.0 - CAPSULE_SIZE.x,
-                    header_rect.top() + (header_height - CAPSULE_SIZE.y) * 0.5,
-                ),
-                CAPSULE_SIZE,
-            );
-            match draw_window_controls(ui, capsule_rect, is_maximized) {
-                Some(WindowControl::Minimize) => {
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                }
-                Some(WindowControl::ToggleFullscreen) => {
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
-                }
-                Some(WindowControl::Close) => {
-                    close_now = true;
-                    return UiDirective::ClosePanel;
-                }
-                None => {}
-            }
-
-            let controls_left = (capsule_rect.left() - 8.0).max(header_rect.left());
-            let title_rect = Rect::from_min_max(
-                pos2(header_rect.left() + 16.0, header_rect.top()),
-                pos2(
-                    controls_left.max(header_rect.left() + 16.0),
-                    header_rect.bottom(),
-                ),
-            );
-            ui.scope_builder(
-                UiBuilder::new()
-                    .max_rect(title_rect)
-                    .layout(Layout::left_to_right(Align::Center)),
-                |ui| {
-                    ui.set_clip_rect(ui.clip_rect().intersect(title_rect));
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let (badge_rect, _) =
-                        ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
-                    ui.painter().rect(
-                        badge_rect,
-                        6,
-                        MINT.gamma_multiply(0.14),
-                        Stroke::new(1.0_f32, MINT.gamma_multiply(0.35)),
-                        egui::StrokeKind::Inside,
-                    );
-                    let badge_icon = match session.target.id.plugin() {
-                        "translation" => Icon::Document,
-                        "qrcode" => Icon::Code,
-                        _ => Icon::Terminal,
-                    };
-                    icon(ui.painter(), badge_icon, badge_rect.center(), 12.5, MINT);
-                    ui.add(
-                        egui::Label::new(RichText::new(title).size(14.5).strong().color(TEXT))
-                            .selectable(false)
-                            .truncate(),
-                    );
-                },
-            );
-
-            let drag_rect = Rect::from_min_max(
-                header_rect.min,
-                pos2(controls_left, header_rect.bottom()),
-            );
-            handle_window_drag(
-                ctx,
-                ui,
-                drag_rect,
-                (&session.id, "header-drag"),
-                is_maximized,
-                !resizing,
-            );
-
-            let body_inner = body_rect.shrink(16.0);
-            ui.scope_builder(UiBuilder::new().max_rect(body_inner), |ui| {
-                ui.set_clip_rect(ui.clip_rect().intersect(body_inner));
-                let directive = {
-                    let registry = registry.read().unwrap();
-                    session.draw(
-                        ui,
-                        &registry,
-                        PanelMode::Detached,
-                        FrameInput::ACTIVE,
-                        false,
-                    )
-                };
-                if let UiDirective::CopyAndClose(text) = &directive {
-                    ui.ctx().copy_text(text.clone());
-                }
-                directive
-            })
-            .inner
-        })
-        .inner;
-
-    if !close_now
+    let mut directive = if outcome.close_requested {
+        UiDirective::ClosePanel
+    } else {
+        outcome.body.unwrap_or_default()
+    };
+    if !outcome.close_requested
         && directive == UiDirective::None
         && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
     {

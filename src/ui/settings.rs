@@ -1,7 +1,6 @@
 use eframe::egui::{
-    self, Align, Color32, Context, CornerRadius, Key, Layout, Margin, Modifiers,
-    Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, ViewportBuilder,
-    ViewportCommand, ViewportId, pos2, vec2,
+    self, Align, Context, CornerRadius, Key, Layout, Margin, Modifiers, Rect, RichText, Sense,
+    Stroke, StrokeKind, Ui, ViewportCommand, ViewportId, pos2, vec2,
 };
 
 use crate::{
@@ -12,10 +11,7 @@ use crate::{
 use super::{
     CORAL, CYAN, DIM, ISLAND_ACTIVE, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT, MUTED, RIM,
     RIM_SOFT, TEXT,
-    chrome::{
-        CAPSULE_SIZE, WindowControl, draw_window_controls, draw_window_shell, handle_window_drag,
-        handle_window_resize,
-    },
+    chrome::{WindowLayout, borderless_viewport, handle_window_drag},
     widgets::{Icon, icon},
 };
 
@@ -103,13 +99,7 @@ impl SettingsCenter {
         }
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("aurix-settings"),
-            ViewportBuilder::default()
-                .with_title(TITLE)
-                .with_inner_size(WINDOW_SIZE)
-                .with_min_inner_size(MIN_WINDOW_SIZE)
-                .with_decorations(false)
-                .with_transparent(true)
-                .with_drag_and_drop(false),
+            borderless_viewport(TITLE, WINDOW_SIZE, MIN_WINDOW_SIZE),
             |ctx, _| {
                 let is_maximized =
                     ctx.input(|input| input.viewport().maximized.unwrap_or(false));
@@ -142,105 +132,33 @@ impl SettingsCenter {
                     return;
                 }
 
-                let mut close_requested = false;
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
-                    .show(ctx, |ui| {
-                        let shell = draw_window_shell(ui, ui.max_rect(), is_maximized);
-
-                        let resizing = handle_window_resize(ctx, shell, is_maximized);
-
-                        let sidebar_rect = Rect::from_min_max(
-                            shell.min,
-                            pos2(
-                                (shell.left() + SIDEBAR_WIDTH).min(shell.right()),
-                                shell.bottom(),
-                            ),
-                        );
-                        let content_rect = Rect::from_min_max(
-                            pos2(sidebar_rect.right(), shell.top()),
-                            shell.max,
-                        );
-                        ui.painter().vline(
-                            sidebar_rect.right(),
-                            shell.y_range(),
-                            Stroke::new(1.0_f32, RIM_SOFT),
-                        );
-
-                        let sidebar_inner = sidebar_rect.shrink2(vec2(14.0, 18.0));
-                        ui.scope_builder(
-                            UiBuilder::new().max_rect(sidebar_inner),
-                            |ui| {
-                                ui.set_clip_rect(ui.clip_rect().intersect(sidebar_inner));
-                                apply_settings_style(ui);
-                                draw_sidebar(
-                                    ctx,
-                                    ui,
-                                    &mut self.section,
-                                    is_maximized,
-                                    !resizing,
-                                );
-                            },
-                        );
-
-                        let header_height = 72.0;
-                        let header_rect = Rect::from_min_max(
-                            content_rect.min,
-                            pos2(
-                                content_rect.right(),
-                                (content_rect.top() + header_height).min(content_rect.bottom()),
-                            ),
-                        );
-                        let body_rect = Rect::from_min_max(
-                            pos2(content_rect.left(), header_rect.bottom()),
-                            content_rect.max,
-                        );
-                        let header_divider = header_rect.shrink2(vec2(24.0, 0.0));
-                        if header_divider.width() > 0.0 {
-                            ui.painter().hline(
-                                header_divider.x_range(),
-                                header_rect.bottom(),
-                                Stroke::new(1.0_f32, RIM_SOFT),
+                let mut next_section = self.section;
+                let outcome = WindowLayout::new("aurix-settings-header-drag")
+                    .header_height(72.0)
+                    .header_padding_x(24.0)
+                    .title_margins(16.0, 8.0, 12.0)
+                    .capsule_inset(Some(14.0), 20.0)
+                    .body_padding(vec2(24.0, 16.0))
+                    .header_layout(Layout::top_down(Align::Min))
+                    .show_with_sidebar(
+                        ctx,
+                        SIDEBAR_WIDTH,
+                        vec2(14.0, 18.0),
+                        |ui, state| {
+                            apply_settings_style(ui);
+                            draw_sidebar(
+                                ctx,
+                                ui,
+                                &mut next_section,
+                                state.is_maximized,
+                                state.drag_enabled,
                             );
-                        }
-
-                        let capsule_rect = Rect::from_min_size(
-                            pos2(
-                                header_rect.right() - 20.0 - CAPSULE_SIZE.x,
-                                header_rect.top() + 14.0,
-                            ),
-                            CAPSULE_SIZE,
-                        );
-                        let window_action = draw_window_controls(ui, capsule_rect, is_maximized);
-
-                        let drag_rect = Rect::from_min_max(
-                            header_rect.min,
-                            pos2(
-                                (capsule_rect.left() - 8.0).max(header_rect.left()),
-                                header_rect.bottom(),
-                            ),
-                        );
-                        handle_window_drag(
-                            ctx,
-                            ui,
-                            drag_rect,
-                            "aurix-settings-header-drag",
-                            is_maximized,
-                            !resizing,
-                        );
-
-                        let title_rect = Rect::from_min_max(
-                            pos2(header_rect.left() + 24.0, header_rect.top() + 16.0),
-                            pos2(
-                                (capsule_rect.left() - 12.0).max(header_rect.left() + 24.0),
-                                (header_rect.bottom() - 8.0).max(header_rect.top() + 16.0),
-                            ),
-                        );
-                        ui.scope_builder(UiBuilder::new().max_rect(title_rect), |ui| {
-                            ui.set_clip_rect(ui.clip_rect().intersect(title_rect));
+                            next_section
+                        },
+                        |ui, section| {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(self.section.title())
+                                    RichText::new(section.title())
                                         .size(18.0)
                                         .strong()
                                         .color(TEXT),
@@ -251,44 +169,25 @@ impl SettingsCenter {
                             ui.add_space(3.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(self.section.subtitle())
+                                    RichText::new(section.subtitle())
                                         .size(12.5)
                                         .color(MUTED),
                                 )
                                 .selectable(false)
                                 .truncate(),
                             );
-                        });
+                        },
+                        |ui, section| {
+                            apply_settings_style(ui);
+                            egui::ScrollArea::vertical()
+                                .id_salt(("aurix-settings-scroll", *section as u8))
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| draw(ui, *section));
+                        },
+                    );
+                self.section = next_section;
 
-                        match window_action {
-                            Some(WindowControl::Minimize) => {
-                                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                            }
-                            Some(WindowControl::ToggleFullscreen) => {
-                                ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
-                            }
-                            Some(WindowControl::Close) => {
-                                close_requested = true;
-                                return;
-                            }
-                            None => {}
-                        }
-
-                        let body_inner = body_rect.shrink2(vec2(24.0, 16.0));
-                        ui.scope_builder(
-                            UiBuilder::new().max_rect(body_inner),
-                            |ui| {
-                                ui.set_clip_rect(ui.clip_rect().intersect(body_inner));
-                                apply_settings_style(ui);
-                                egui::ScrollArea::vertical()
-                                    .id_salt(("aurix-settings-scroll", self.section as u8))
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| draw(ui, self.section));
-                            },
-                        );
-                    });
-
-                if close_requested {
+                if outcome.close_requested {
                     self.close(ctx);
                 }
             },
