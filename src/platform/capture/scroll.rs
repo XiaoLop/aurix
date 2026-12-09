@@ -60,6 +60,8 @@ const HOTKEY_CANCEL: i32 = 102;
 const HOTKEY_UNDO: i32 = 103;
 
 const FRAME_PAD: i32 = 4;
+const NO_OVERLAP_ACCENT_TICKS: u8 = 4;
+const SCROLLED_BACK_ACCENT_TICKS: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ButtonId {
@@ -236,16 +238,19 @@ impl ScrollCapture {
 
         let fonts = UiFonts::new(placement.dpi);
 
+        let initial_progress = Progress::Ready(height as usize);
         let state = Box::new(Session {
             area,
             launcher,
             ctx,
             bitmap,
             stitcher: RefCell::new(Some(stitcher)),
-            progress: Cell::new(Progress::Ready(height as usize)),
+            progress: Cell::new(initial_progress),
+            frame_accent_state: Cell::new(FrameAccentState::new(initial_progress)),
             outcome: RefCell::new(None),
             finish_mode: Cell::new(CaptureMode::Scroll),
-            exclude_from_capture: Cell::new(true),
+            panel_excluded: Cell::new(true),
+            frame_excluded: Cell::new(true),
             placement: Cell::new(placement),
             frame_window: Cell::new(ptr::null_mut()),
             frame_rect,
@@ -309,9 +314,6 @@ impl ScrollCapture {
             return Err(io::Error::last_os_error());
         }
 
-        let excluded = exclude_from_capture(panel_window) && exclude_from_capture(frame_window);
-        state.exclude_from_capture.set(excluded);
-
         let capture = Self {
             panel_window,
             frame_window,
@@ -319,6 +321,17 @@ impl ScrollCapture {
         };
         capture.state.paint_frame(frame_window)?;
         capture.state.paint_panel(panel_window)?;
+
+        // Present the layered surfaces before setting display affinity so both windows already
+        // have backing surfaces attached.
+        capture
+            .state
+            .panel_excluded
+            .set(exclude_from_capture(panel_window));
+        capture
+            .state
+            .frame_excluded
+            .set(exclude_from_capture(frame_window));
 
         if unsafe { SetTimer(panel_window, TIMER_SAMPLE, SAMPLE_INTERVAL_MS, None) } == 0 {
             return Err(io::Error::last_os_error());
@@ -373,6 +386,62 @@ struct DragState {
     window_start: POINT,
 }
 
+#[derive(Clone, Copy)]
+struct FrameAccentState {
+    displayed: [u8; 3],
+    pending: Option<([u8; 3], u8)>,
+}
+
+impl FrameAccentState {
+    fn new(initial: Progress) -> Self {
+        Self {
+            displayed: Session::frame_accent(initial),
+            pending: None,
+        }
+    }
+
+    fn update(&mut self, progress: Progress) -> bool {
+        let target = Session::frame_accent(progress);
+        let required_ticks = match progress {
+            Progress::Ready(_) | Progress::Limit => 1,
+            Progress::ScrolledBack(_) => SCROLLED_BACK_ACCENT_TICKS,
+            Progress::NoOverlap => NO_OVERLAP_ACCENT_TICKS,
+        };
+        if target == self.displayed {
+            self.pending = None;
+            return false;
+        }
+        if required_ticks <= 1 {
+            self.displayed = target;
+            self.pending = None;
+            return true;
+        }
+        let streak = match self.pending {
+            Some((accent, count)) if accent == target => count.saturating_add(1),
+            _ => 1,
+        };
+        if streak >= required_ticks {
+            self.displayed = target;
+            self.pending = None;
+            true
+        } else {
+            self.pending = Some((target, streak));
+            false
+        }
+    }
+
+    fn reset(&mut self, progress: Progress) -> bool {
+        let target = Session::frame_accent(progress);
+        self.pending = None;
+        if target != self.displayed {
+            self.displayed = target;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 struct Session {
     area: RECT,
     launcher: HWND,
@@ -380,9 +449,11 @@ struct Session {
     bitmap: Bitmap,
     stitcher: RefCell<Option<Stitcher>>,
     progress: Cell<Progress>,
+    frame_accent_state: Cell<FrameAccentState>,
     outcome: RefCell<Option<io::Result<bool>>>,
     finish_mode: Cell<CaptureMode>,
-    exclude_from_capture: Cell<bool>,
+    panel_excluded: Cell<bool>,
+    frame_excluded: Cell<bool>,
     placement: Cell<PanelPlacement>,
     frame_window: Cell<HWND>,
     frame_rect: RECT,
@@ -409,8 +480,23 @@ impl Session {
         }
     }
 
-    fn should_hide_during_capture(&self) -> bool {
-        !self.exclude_from_capture.get() && self.panel_overlaps_area()
+    fn should_hide_panel_during_capture(&self) -> bool {
+        !self.panel_excluded.get() && self.panel_overlaps_area()
+    }
+
+    fn should_hide_frame_during_capture(&self) -> bool {
+        !self.frame_excluded.get() && self.frame_overlaps_area()
+    }
+
+    fn frame_overlaps_area(&self) -> bool {
+        let scale = self.placement.get().scale(1).max(1);
+        let stroke = (2 * scale).max(2);
+        let w = self.frame_rect.right - self.frame_rect.left;
+        let h = self.frame_rect.bottom - self.frame_rect.top;
+        self.frame_inner.left < stroke
+            || self.frame_inner.top < stroke
+            || self.frame_inner.right + stroke > w
+            || self.frame_inner.bottom + stroke > h
     }
 
     fn panel_overlaps_area(&self) -> bool {
@@ -432,8 +518,8 @@ impl Session {
         if self.progress.get() == Progress::Limit {
             return Ok(());
         }
-        let hide_panel = self.should_hide_during_capture();
-        let hide_frame = !self.exclude_from_capture.get();
+        let hide_panel = self.should_hide_panel_during_capture();
+        let hide_frame = self.should_hide_frame_during_capture();
         if hide_panel || hide_frame {
             unsafe {
                 if hide_panel {
@@ -486,11 +572,19 @@ impl Session {
             self.preview_scroll_from_bottom.set(0);
         }
         let previous_progress = self.progress.replace(progress);
-        if repaint_ui && (previous_progress != progress || height_grew) {
-            if Self::frame_accent(previous_progress) != Self::frame_accent(progress) {
+        let frame_changed = {
+            let mut accent = self.frame_accent_state.get();
+            let changed = accent.update(progress);
+            self.frame_accent_state.set(accent);
+            changed
+        };
+        if repaint_ui {
+            if frame_changed {
                 self.paint_frame(self.frame_window.get())?;
             }
-            self.paint_panel(window)?;
+            if previous_progress != progress || height_grew {
+                self.paint_panel(window)?;
+            }
         }
         Ok(())
     }
@@ -503,9 +597,15 @@ impl Session {
             guard.as_mut().and_then(Stitcher::undo)
         };
         if let Some(progress) = undone {
-            let previous_progress = self.progress.replace(progress);
+            self.progress.set(progress);
             self.preview_scroll_from_bottom.set(0);
-            if Self::frame_accent(previous_progress) != Self::frame_accent(progress) {
+            let frame_changed = {
+                let mut accent = self.frame_accent_state.get();
+                let changed = accent.reset(progress);
+                self.frame_accent_state.set(accent);
+                changed
+            };
+            if frame_changed {
                 let _ = self.paint_frame(self.frame_window.get());
             }
             let _ = self.paint_panel(window);
@@ -571,7 +671,7 @@ impl Session {
         let Ok(mut surface) = self.frame_surface.try_borrow_mut() else {
             return Ok(());
         };
-        let accent = Self::frame_accent(self.progress.get());
+        let accent = self.frame_accent_state.get().displayed;
         let scale = self.placement.get().scale(1).max(1);
         draw_selection_frame(&mut surface, self.frame_inner, accent, scale);
         let pos = POINT {
@@ -1457,9 +1557,11 @@ mod tests {
             bitmap,
             stitcher: RefCell::new(Some(stitcher)),
             progress: Cell::new(Progress::Ready(110)),
+            frame_accent_state: Cell::new(FrameAccentState::new(Progress::Ready(110))),
             outcome: RefCell::new(None),
             finish_mode: Cell::new(CaptureMode::Scroll),
-            exclude_from_capture: Cell::new(true),
+            panel_excluded: Cell::new(true),
+            frame_excluded: Cell::new(true),
             placement: Cell::new(placement),
             frame_window: Cell::new(ptr::null_mut()),
             frame_rect,
@@ -1523,6 +1625,118 @@ mod tests {
         session.finish_with(panel_window.0, CaptureMode::Pin, Ok(true));
         assert!(session.finish_mode.get() == CaptureMode::Pin);
         assert!(matches!(*session.outcome.borrow(), Some(Ok(true))));
+    }
+
+    #[test]
+    fn frame_accent_debounces_transient_warnings_and_recovers_immediately() {
+        let mut state = FrameAccentState::new(Progress::Ready(100));
+        assert_eq!(state.displayed, surface::MINT);
+
+        // Brief NoOverlap bursts (< NO_OVERLAP_ACCENT_TICKS) must not flash the frame amber.
+        for _ in 1..NO_OVERLAP_ACCENT_TICKS {
+            assert!(!state.update(Progress::NoOverlap));
+            assert_eq!(state.displayed, surface::MINT);
+        }
+        assert!(!state.update(Progress::Ready(100)));
+        assert_eq!(state.displayed, surface::MINT);
+
+        // Sustained NoOverlap transitions to amber on the threshold tick.
+        for _ in 1..NO_OVERLAP_ACCENT_TICKS {
+            assert!(!state.update(Progress::NoOverlap));
+        }
+        assert!(state.update(Progress::NoOverlap));
+        assert_eq!(state.displayed, surface::AMBER);
+        assert!(!state.update(Progress::NoOverlap));
+
+        // Returning to Ready clears the warning immediately.
+        assert!(state.update(Progress::Ready(120)));
+        assert_eq!(state.displayed, surface::MINT);
+
+        // Brief ScrolledBack (< SCROLLED_BACK_ACCENT_TICKS) does not flash cyan; sustained does.
+        for _ in 1..SCROLLED_BACK_ACCENT_TICKS {
+            assert!(!state.update(Progress::ScrolledBack(120)));
+            assert_eq!(state.displayed, surface::MINT);
+        }
+        assert!(state.update(Progress::ScrolledBack(120)));
+        assert_eq!(state.displayed, surface::CYAN);
+
+        // Single-tick NoOverlap noise while ScrolledBack does not flash amber.
+        assert!(!state.update(Progress::NoOverlap));
+        assert_eq!(state.displayed, surface::CYAN);
+
+        // Undo reset syncs immediately.
+        assert!(state.reset(Progress::Ready(100)));
+        assert_eq!(state.displayed, surface::MINT);
+        assert!(state.update(Progress::Limit));
+        assert_eq!(state.displayed, surface::CYAN);
+    }
+
+    #[test]
+    fn frame_only_hides_in_fallback_when_border_overlaps_capture_area() {
+        let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        let make_session = |area: RECT| {
+            let placement = PanelPlacement::choose(area).unwrap();
+            let (frame_rect, frame_inner) =
+                compute_frame_geometry(area, placement.scale(FRAME_PAD));
+            let bitmap = Bitmap::new(24, 48).unwrap();
+            let stitcher = Stitcher::new(24, 48, bitmap.pixels());
+            let frame_surface = TopDownSurface::new(
+                (frame_rect.right - frame_rect.left) as u32,
+                (frame_rect.bottom - frame_rect.top) as u32,
+            )
+            .unwrap();
+            let panel_surface =
+                TopDownSurface::new(placement.width as u32, placement.height as u32).unwrap();
+            Session {
+                area,
+                launcher: ptr::null_mut(),
+                ctx: Context::default(),
+                bitmap,
+                stitcher: RefCell::new(Some(stitcher)),
+                progress: Cell::new(Progress::Ready(48)),
+                frame_accent_state: Cell::new(FrameAccentState::new(Progress::Ready(48))),
+                outcome: RefCell::new(None),
+                finish_mode: Cell::new(CaptureMode::Scroll),
+                panel_excluded: Cell::new(false),
+                frame_excluded: Cell::new(false),
+                placement: Cell::new(placement),
+                frame_window: Cell::new(ptr::null_mut()),
+                frame_rect,
+                frame_inner,
+                frame_surface: RefCell::new(frame_surface),
+                panel_surface: RefCell::new(panel_surface),
+                fonts: UiFonts::new(placement.dpi),
+                buttons: RefCell::new(Vec::new()),
+                hovered_button: Cell::new(None),
+                pressed_button: Cell::new(None),
+                tracking_leave: Cell::new(false),
+                drag_state: Cell::new(None),
+                preview_rect: Cell::new(RECT::default()),
+                preview_scroll_from_bottom: Cell::new(0),
+                preview_max_scroll: Cell::new(0),
+            }
+        };
+
+        let interior = make_session(RECT {
+            left: vx + 40,
+            top: vy + 40,
+            right: vx + 240,
+            bottom: vy + 240,
+        });
+        assert!(!interior.frame_overlaps_area());
+        assert!(!interior.should_hide_frame_during_capture());
+
+        let edge = make_session(RECT {
+            left: vx,
+            top: vy + 40,
+            right: vx + 200,
+            bottom: vy + 240,
+        });
+        assert!(edge.frame_overlaps_area());
+        assert!(edge.should_hide_frame_during_capture());
+        edge.frame_excluded.set(true);
+        assert!(!edge.should_hide_frame_during_capture());
     }
 
     #[test]
@@ -1652,11 +1866,13 @@ mod tests {
         assert!(capture.result().is_none());
 
         // Exercise the fallback for Windows builds without toolbar/frame exclusion.
-        if capture.state.exclude_from_capture.replace(false) {
+        if capture.state.panel_excluded.replace(false) {
             assert_ne!(
                 unsafe { SetWindowDisplayAffinity(capture.panel_window, WDA_NONE) },
                 0
             );
+        }
+        if capture.state.frame_excluded.replace(false) {
             assert_ne!(
                 unsafe { SetWindowDisplayAffinity(capture.frame_window, WDA_NONE) },
                 0
