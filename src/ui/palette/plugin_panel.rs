@@ -6,7 +6,7 @@ use std::{
 };
 
 use aurix_plugin_sdk::{
-    HostContext, PanelMode, PluginUi, UiDirective,
+    DEFAULT_WINDOW_SIZE, HostContext, PanelMode, PluginUi, UiDirective,
     theme::{card, code_block, draw_select},
 };
 use eframe::egui::{self, Context, RichText, Ui, ViewportId, vec2};
@@ -155,8 +155,8 @@ impl PluginUi for DeclarativePanelUi {
 
     fn window_size(&self) -> egui::Vec2 {
         vec2(
-            f32::from(self.view.width.unwrap_or(560)),
-            f32::from(self.view.height.unwrap_or(480)),
+            self.view.width.map_or(DEFAULT_WINDOW_SIZE.x, f32::from),
+            self.view.height.map_or(DEFAULT_WINDOW_SIZE.y, f32::from),
         )
         .clamp(vec2(360.0, 280.0), vec2(1000.0, 820.0))
     }
@@ -706,6 +706,7 @@ mod tests {
             .unwrap()
         };
         let mut panel = DeclarativePanelUi::new(view("initial"), task, String::new());
+        assert_eq!(panel.window_size(), DEFAULT_WINDOW_SIZE);
         worker.send(TaskEvent::Result(String::new()));
         panel.poll();
         let (action_tx, action_rx) = std::sync::mpsc::channel();

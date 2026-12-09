@@ -63,7 +63,8 @@ impl DetachedSession {
     fn new(mut session: Session) -> Self {
         let viewport = session.viewport();
         let title = session.ui.title().to_owned();
-        let window_size = session.ui.window_size();
+        let area = WorkArea::for_cursor(std::ptr::null_mut()).logical().size();
+        let window_size = session.ui.window_size().min(area * 0.9);
         session.focus_on_open = true;
         session.placed = false;
         session.themed = false;
@@ -712,7 +713,7 @@ impl Commands {
             let id = entry.viewport;
             let title = entry.title.clone();
             let size = entry.window_size;
-            let min_size = egui::vec2(420.0, 300.0).min(size);
+            let min_size = sdk::MIN_WINDOW_SIZE.min(size);
             let can_reattach = self.embedded.is_none() && self.task.is_none();
             let window = borderless_viewport(&title, size, min_size);
             let placed = entry.is_placed();

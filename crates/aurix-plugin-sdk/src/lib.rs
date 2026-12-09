@@ -199,6 +199,9 @@ impl HostContext<'_> {
     }
 }
 
+pub const DEFAULT_WINDOW_SIZE: Vec2 = egui::vec2(720.0, 460.0);
+pub const MIN_WINDOW_SIZE: Vec2 = egui::vec2(480.0, 320.0);
+
 pub trait PluginUi: Send {
     fn on_open(&mut self, _launch: LaunchContext, _host: &mut HostContext<'_>) {}
     /// Chooses the initial layout after `on_open` when the manifest allows both modes.
@@ -217,7 +220,7 @@ pub trait PluginUi: Send {
         330.0
     }
     fn window_size(&self) -> Vec2 {
-        egui::vec2(560.0, 480.0)
+        DEFAULT_WINDOW_SIZE
     }
     fn title(&self) -> &str {
         "插件"

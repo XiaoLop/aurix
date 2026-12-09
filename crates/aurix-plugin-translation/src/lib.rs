@@ -652,9 +652,6 @@ impl PluginUi for TranslationUi {
     fn desired_height(&self) -> f32 {
         HEIGHT
     }
-    fn window_size(&self) -> egui::Vec2 {
-        egui::vec2(680.0, 390.0)
-    }
     fn title(&self) -> &str {
         "翻译"
     }
@@ -844,7 +841,7 @@ mod tests {
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(648.0, 310.0),
+                    egui::vec2(688.0, 380.0),
                 )),
                 ..Default::default()
             },
@@ -890,18 +887,19 @@ mod tests {
         }
         let cards: Vec<egui::Rect> = rects
             .into_iter()
-            .filter(|rect| (280.0..400.0).contains(&rect.width()) && rect.height() > 200.0)
+            .filter(|rect| (280.0..400.0).contains(&rect.width()) && rect.height() > 300.0)
             .collect();
         assert_eq!(cards.len(), 2, "expected two side-by-side cards: {cards:?}");
         assert!((cards[0].top() - cards[1].top()).abs() < 0.5);
         assert!((cards[0].bottom() - cards[1].bottom()).abs() < 0.5);
         assert!(cards[0].right() < cards[1].left());
-        assert!(cards[1].right() <= 648.5, "right overflow: {:?}", cards[1]);
+        assert!(cards[1].right() <= 688.5, "right overflow: {:?}", cards[1]);
         for rect in &cards {
             assert!(
-                rect.bottom() <= 310.5,
+                rect.bottom() <= 380.5,
                 "detached translation card overflowed vertically: {rect:?}"
             );
         }
+        assert_eq!(plugin.window_size(), aurix_plugin_sdk::DEFAULT_WINDOW_SIZE);
     }
 }

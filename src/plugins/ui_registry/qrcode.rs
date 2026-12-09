@@ -371,10 +371,6 @@ impl PluginUi for QrPanel {
         }
     }
 
-    fn window_size(&self) -> egui::Vec2 {
-        egui::vec2(620.0, 390.0)
-    }
-
     fn title(&self) -> &str {
         "生成二维码"
     }
@@ -512,7 +508,7 @@ mod tests {
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    vec2(588.0, 310.0),
+                    vec2(688.0, 380.0),
                 )),
                 ..Default::default()
             },
@@ -544,17 +540,18 @@ mod tests {
         }
         let cards: Vec<egui::Rect> = rects
             .into_iter()
-            .filter(|rect| (250.0..400.0).contains(&rect.width()) && rect.height() > 250.0)
+            .filter(|rect| (280.0..400.0).contains(&rect.width()) && rect.height() > 350.0)
             .collect();
         assert_eq!(cards.len(), 2, "expected two cards: {cards:?}");
         assert!((cards[0].top() - cards[1].top()).abs() < 0.5);
         assert!((cards[0].bottom() - cards[1].bottom()).abs() < 0.5);
-        assert!(cards[1].right() <= 588.5, "right overflow: {:?}", cards[1]);
+        assert!(cards[1].right() <= 688.5, "right overflow: {:?}", cards[1]);
         for rect in &cards {
             assert!(
-                rect.bottom() <= 310.5,
+                rect.bottom() <= 380.5,
                 "detached QR card overflowed vertically: {rect:?}"
             );
         }
+        assert_eq!(panel.window_size(), aurix_plugin_sdk::DEFAULT_WINDOW_SIZE);
     }
 }
