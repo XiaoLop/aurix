@@ -47,7 +47,6 @@ mod shell;
 mod shortcuts;
 mod single_instance;
 mod startup;
-mod system_usage;
 mod tray;
 mod windows_entries;
 use app_drop::AppDropTarget;
@@ -69,7 +68,6 @@ pub use shortcuts::{Shortcut, ShortcutAction};
 pub use single_instance::SingleInstance;
 use single_instance::{ACTIVATE_MESSAGE, ActivationListener};
 pub use startup::{STARTUP_ARGUMENT, set_startup_enabled, startup_enabled};
-pub use system_usage::{USAGE_SAMPLE_INTERVAL, UsageMonitor};
 pub use tray::TrayAction;
 use tray::{TRAY_COMMAND, Tray};
 

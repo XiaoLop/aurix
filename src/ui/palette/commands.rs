@@ -533,6 +533,41 @@ impl Commands {
         false
     }
 
+    pub fn open_tool(&mut self, registry: &Registry, key: &str, ctx: &Context) -> bool {
+        let Some((plugin, command)) = key.split_once('/') else {
+            return false;
+        };
+        let id = registry.command_id(plugin, command);
+        if registry.tool_key(&id).as_deref() != Some(key) {
+            return false;
+        }
+        let Some((factory, _)) = registry.frontend(&id) else {
+            return false;
+        };
+        let target = CommandTarget {
+            id,
+            query: String::new(),
+            attachments: Vec::new(),
+            window: None,
+        };
+        let session = Session::new(target, FrontendMode::Detached, factory(), 0);
+        self.detached.push(DetachedSession::new(session));
+        ctx.request_repaint();
+        true
+    }
+
+    #[cfg(test)]
+    pub fn check_empty_tool(&self) {
+        self.detached.last().unwrap().with_open(|s| {
+            assert!(
+                s.target.query.is_empty()
+                    && s.target.attachments.is_empty()
+                    && s.target.window.is_none()
+            );
+            assert!(s.display == FrontendMode::Detached);
+        });
+    }
+
     pub fn start(
         &mut self,
         registry: &Registry,

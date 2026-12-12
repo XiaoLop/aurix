@@ -13,9 +13,14 @@ use eframe::egui::{
     self, Align2, Color32, Context, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke,
     StrokeKind, UiBuilder, Vec2, pos2, vec2,
 };
-use std::{borrow::Cow, cmp::Reverse, path::Path, sync::{Arc, RwLock}};
+use std::{
+    borrow::Cow,
+    cmp::Reverse,
+    path::Path,
+    sync::{Arc, RwLock},
+};
 
-#[cfg(test)]
+use crate::files::{Entry, Op};
 use std::path::PathBuf;
 
 use crate::{
@@ -50,6 +55,7 @@ const COMMAND_ICON: Icon = Icon::Terminal;
 
 #[derive(Hash, PartialEq, Eq)]
 enum ResultKey {
+    File(PathBuf, Op),
     App(SearchTarget, String),
     Command(CommandId),
     Capture(CaptureMode),
@@ -71,6 +77,7 @@ struct SlashGuide {
 }
 
 enum Candidate<'a> {
+    File(Entry, Op),
     App(&'a IndexedApp),
     Command(Command<'a>),
     Responsive(Command<'a>, Result<String, String>),
@@ -84,8 +91,33 @@ enum Candidate<'a> {
 }
 
 impl Candidate<'_> {
+    fn payload(&self, registry: &Registry) -> Option<crate::drag::Payload> {
+        use crate::drag::Payload;
+        match self {
+            Self::App(app)
+                if !matches!(app.target, SearchTarget::Power(_) | SearchTarget::Shell(_)) =>
+            {
+                Some(Payload::App(app.target.clone(), app.name.clone()))
+            }
+            Self::File(f, Op::Result) => Some(Payload::File(f.path.clone(), f.folder)),
+            Self::Command(c) | Self::Responsive(c, _) => registry
+                .tool_key(&c.id)
+                .map(|key| Payload::Plugin(key, c.title.into())),
+            Self::SlashGuide(g) => registry
+                .slash_commands()
+                .into_iter()
+                .find(|c| format!("cmd:{}", c.id.usage_key()) == g.key)
+                .and_then(|c| {
+                    registry
+                        .tool_key(&c.id)
+                        .map(|key| Payload::Plugin(key, c.title.into()))
+                }),
+            _ => None,
+        }
+    }
     fn key(&self) -> ResultKey {
         match self {
+            Self::File(f, op) => ResultKey::File(f.path.clone(), *op),
             Self::App(app) => ResultKey::App(app.target.clone(), app.name.clone()),
             Self::Command(command) | Self::Responsive(command, _) => {
                 ResultKey::Command(command.id.clone())
@@ -102,6 +134,7 @@ impl Candidate<'_> {
 
     fn has_key(&self, key: &ResultKey) -> bool {
         match (self, key) {
+            (Self::File(f, op), ResultKey::File(p, o)) => op == o && &f.path == p,
             (Self::App(app), ResultKey::App(target, name)) => {
                 &app.target == target && &app.name == name
             }
@@ -130,6 +163,7 @@ impl Candidate<'_> {
 
     fn action(&self, query: &str) -> Option<Action> {
         match self {
+            Self::File(f, op) => Some(Action::File(f.path.clone(), *op)),
             Self::App(app) => Some(Action::OpenIndexedApp(app.target.clone(), app.name.clone())),
             Self::Command(command) => {
                 Some(Action::RunCommand(command.id.clone(), query.to_owned()))
@@ -151,6 +185,27 @@ impl Candidate<'_> {
 
     fn row(&self) -> (&str, &str, Icon, &str, Color32) {
         match self {
+            Self::File(f, op) => (
+                if *op == Op::Result {
+                    &f.name
+                } else {
+                    op.title()
+                },
+                &f.detail,
+                if f.folder {
+                    Icon::Folder
+                } else {
+                    Icon::Document
+                },
+                if *op != Op::Result {
+                    "操作"
+                } else if f.folder {
+                    "文件夹"
+                } else {
+                    "文件"
+                },
+                MINT,
+            ),
             Self::App(app) => (
                 &app.name,
                 &app.description,
@@ -227,6 +282,11 @@ impl Candidate<'_> {
 
 #[derive(Default)]
 pub struct Palette {
+    pub files: crate::files::Index,
+    pub drag: Option<crate::drag::Payload>,
+    pub drop_hover: bool,
+    draft: Option<String>,
+    pending_file: Option<PathBuf>,
     query: String,
     select_query: bool,
     selected: usize,
@@ -262,6 +322,35 @@ impl Palette {
         self.commands.set_notice(message);
     }
 
+    pub fn cancel_context(&mut self) -> bool {
+        if self.pending_file.take().is_some() {
+            return true;
+        }
+        if let Some(q) = self.draft.take() {
+            self.commands.pop_attachment();
+            self.query = q;
+            self.selected_key = None;
+            return true;
+        }
+        false
+    }
+    pub fn tool(&mut self, registry: &Registry, key: &str, ctx: &Context) -> bool {
+        self.commands.open_tool(registry, key, ctx)
+    }
+    pub fn notice(&mut self, message: String) {
+        self.commands.set_notice(message);
+    }
+    pub fn receive_file(&mut self, ctx: &Context, path: PathBuf) {
+        if !self.commands.attachments().is_empty() {
+            self.pending_file = Some(path);
+            return;
+        }
+        self.draft
+            .get_or_insert_with(|| std::mem::take(&mut self.query));
+        self.query.clear();
+        self.set_attachment(ctx, Attachment::File(path));
+        ctx.request_repaint();
+    }
     pub fn load_search_templates(&mut self, directory: &Path) {
         match SearchTemplates::load(directory) {
             Ok(templates) => self.search_templates = templates,
@@ -294,6 +383,7 @@ impl Palette {
         self.commands.set_window_context(window);
     }
 
+    #[cfg(test)]
     pub fn window_search_open(&self) -> bool {
         !self.commands.has_panel() && self.active_window_query().is_some()
     }
@@ -310,6 +400,7 @@ impl Palette {
     }
 
     pub fn finish_command(&mut self, registry: &Registry, ctx: &Context) {
+        self.draft = None;
         self.commands.finish(registry, ctx);
         self.query.clear();
         self.select_query = false;
@@ -387,6 +478,19 @@ impl Palette {
         clipboard: Vec<Result<Attachment, String>>,
     ) -> bool {
         let mut changed = false;
+        if self.query.is_empty()
+            && self.commands.attachments().is_empty()
+            && !self.commands.has_panel()
+        {
+            let text=ctx.input_mut(|input|{
+                let index=input.events.iter().position(|e|matches!(e,egui::Event::Paste(s) if crate::files::english(s)||crate::files::web_url(s).is_some()))?;
+                match input.events.remove(index){egui::Event::Paste(s)=>Some(s),_=>None}
+            });
+            if let Some(text) = text {
+                self.set_attachment(ctx, Attachment::Text(text));
+                changed = true;
+            }
+        }
         if let Some(attachment) = clipboard.into_iter().next() {
             changed |= self.commands.attach(ctx, attachment);
         }
@@ -627,6 +731,27 @@ impl Palette {
             ctx,
         );
         self.editing_preview &= self.responsive.pending();
+        if self.pending_file.is_some() {
+            egui::Window::new("替换现有附件？")
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("替换").clicked() {
+                            while self.commands.pop_attachment() {}
+                            let file = self.pending_file.take().unwrap();
+                            self.receive_file(ctx, file);
+                        }
+                        if ui.button("取消").clicked() {
+                            self.pending_file = None;
+                        }
+                    });
+                });
+        }
+        if self.draft.is_some() && self.commands.attachments().is_empty() {
+            self.query = self.draft.take().unwrap();
+        }
+        let enabled = enabled && self.pending_file.is_none();
         let mut action = None;
         let action = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -696,6 +821,7 @@ impl Palette {
                     StrokeKind::Inside,
                 );
 
+                if self.drop_hover{painter.rect_stroke(island.shrink(3.),radius,Stroke::new(2_f32,MINT),StrokeKind::Inside);}
                 // Subtle top specular highlight inside the Dynamic Island capsule.
                 let sheen_w = (island.width() * 0.45).max(80.0);
                 painter.line_segment(
@@ -707,6 +833,21 @@ impl Palette {
                 );
 
                 let input_id = Id::new(SEARCH_INPUT_ID);
+                if enabled && let Some(Candidate::File(f, Op::Result)) = results.get(self.selected) {
+                    let selection = egui::TextEdit::load_state(ctx, input_id)
+                        .and_then(|s| s.cursor.char_range())
+                        .is_some_and(|r| !r.is_empty());
+                    if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Enter)) {
+                        action = Some(Action::File(f.path.clone(), Op::Locate));
+                    }
+                    if !selection && ctx.input_mut(|i| {
+                        let n = i.events.len();
+                        i.events.retain(|e| !matches!(e, egui::Event::Copy));
+                        n != i.events.len()
+                    }) {
+                        action = Some(Action::File(f.path.clone(), Op::Path));
+                    }
+                }
                 let copy_enter = enabled
                     && self.commands.can_submit()
                     && !ime_blocks_navigation
@@ -943,7 +1084,7 @@ impl Palette {
                             } else if has_attachments {
                                 egui::RichText::new("搜索").color(DIM)
                             } else {
-                                egui::RichText::new("搜索应用或输入命令…").color(DIM)
+                                egui::RichText::new("搜索应用、文件或命令…").color(DIM)
                             };
 
                             if enabled && std::mem::take(&mut self.select_query) {
@@ -1151,6 +1292,19 @@ impl Palette {
                                                             .on_hover_text(description.as_ref())
                                                         })
                                                         .inner;
+                                                    if response.drag_started_by(egui::PointerButton::Primary) {
+                                                        self.drag = result.payload(registry);
+                                                    }
+                                                    if let Candidate::File(f, Op::Result) = result {
+                                                        response.context_menu(|ui| {
+                                                            for op in Op::BASIC.into_iter().chain([Op::Send]) {
+                                                                if ui.button(op.title()).clicked() {
+                                                                    action = Some(Action::File(f.path.clone(), op));
+                                                                    ui.close();
+                                                                }
+                                                            }
+                                                        });
+                                                    }
                                                     if response.clicked() {
                                                         self.selected = index;
                                                         self.selected_key = Some(result.key());
@@ -1362,7 +1516,8 @@ impl Palette {
         {
             return self.slash_guides(registry, filter);
         }
-        let mut commands = registry.matching(&self.query, &attachments, self.commands.window_context());
+        let mut commands =
+            registry.matching(&self.query, &attachments, self.commands.window_context());
         if self.query.trim_start().starts_with('/')
             || commands
                 .iter()
@@ -1427,6 +1582,56 @@ impl Palette {
                     .map(Candidate::Image),
             );
         }
+        if self.draft.is_some()
+            && let [Attachment::File(path)] = attachments.as_slice()
+        {
+            let file = Entry::new(path.clone(), false, false);
+            for op in Op::BASIC {
+                if op.title().contains(self.query.trim()) {
+                    results.push(Candidate::File(file.clone(), op));
+                }
+            }
+        }
+        if normalized_query.is_empty()
+            && let [Attachment::Text(text)] = attachments.as_slice()
+        {
+            let link = crate::files::web_url(text);
+            if link.is_some() || crate::files::english(text) {
+                let mut qr = None;
+                for mut c in commands {
+                    if c.id == registry.command_id("translation", "translate-clipboard")
+                        && link.is_none()
+                    {
+                        results.push(Candidate::Command(c));
+                    } else if c.id == registry.command_id("qrcode", "generate-clipboard") {
+                        if link.is_some() {
+                            c.title = "二维码";
+                        }
+                        qr = Some(Candidate::Command(c));
+                    }
+                }
+                if let Some(url) = link {
+                    results.push(Candidate::SearchTemplate(SearchMatch {
+                        prefix: "open".into(),
+                        title: "打开".into(),
+                        url,
+                    }));
+                } else if let Some(mut m) =
+                    self.search_templates.matching(&format!("/search {text}"))
+                {
+                    m.title = "搜索".into();
+                    results.push(Candidate::SearchTemplate(m));
+                }
+                results.extend(qr);
+                return results;
+            }
+        }
+        let show_files = attachments.is_empty()
+            && !normalized_query.is_empty()
+            && !normalized_query.starts_with('/')
+            && !commands
+                .iter()
+                .any(|c| c.trigger == Trigger::Responsive || c.uses_keyword);
         let mut fallback = Vec::new();
         for command in commands {
             let candidates = if command.is_fallback {
@@ -1444,6 +1649,14 @@ impl Palette {
             }
         }
         results.extend(apps.into_iter().map(Candidate::App));
+        if show_files {
+            results.extend(
+                self.files
+                    .search(&normalized_query)
+                    .into_iter()
+                    .map(|f| Candidate::File(f, Op::Result)),
+            );
+        }
         results.extend(fallback);
         results
     }
@@ -2927,7 +3140,11 @@ mod tests {
                     .iter()
                     .map(|result| result.row().0)
                     .collect::<Vec<_>>(),
-                ["翻译", "生成二维码"]
+                if crate::files::english(&source) {
+                    vec!["翻译", "搜索", "生成二维码"]
+                } else {
+                    vec!["翻译", "生成二维码"]
+                }
             );
             palette.query = "@edge".into();
             assert!(!palette.window_search_open());
@@ -2962,8 +3179,11 @@ mod tests {
         palette.prefill_clipboard(&ctx, || Some(Attachment::Text("https://example.com".into())));
         let results = palette.results(&registry, &[]);
         assert_eq!(
-            results.iter().map(|result| result.row().0).collect::<Vec<_>>(),
-            ["翻译", "生成二维码"]
+            results
+                .iter()
+                .map(|result| result.row().0)
+                .collect::<Vec<_>>(),
+            ["打开", "二维码"]
         );
         let Some(Action::RunCommand(id, query)) = results[1].action(&palette.query) else {
             panic!("expected a text attachment qrcode command");
@@ -3140,5 +3360,84 @@ mod tests {
         assert!(palette.results(&registry, &[]).is_empty());
         let expected_viewport = COMPACT_HEIGHT + 20.0;
         assert_eq!(palette.viewport_height(), expected_viewport);
+    }
+
+    #[test]
+    fn manual_paste_recommends_and_preserves_editing() {
+        let ctx = Context::default();
+        let mut p = Palette::default();
+        let r = registry();
+        frame(
+            &ctx,
+            &mut p,
+            &r,
+            egui::RawInput {
+                events: vec![egui::Event::Paste("hello & world".into())],
+                ..Default::default()
+            },
+        );
+        let results = p.results(&r, &[]);
+        assert_eq!(
+            results.iter().map(|c| c.row().0).collect::<Vec<_>>(),
+            ["翻译", "搜索", "生成二维码"]
+        );
+        assert!(
+            matches!(results[1].action(""),Some(Action::OpenSearchUrl(url)) if url.contains("hello%20%26%20world"))
+        );
+        p.remove_attachment();
+        p.query = "draft".into();
+        frame(
+            &ctx,
+            &mut p,
+            &r,
+            egui::RawInput {
+                events: vec![egui::Event::Paste("hello".into())],
+                ..Default::default()
+            },
+        );
+        assert!(p.commands.attachments().is_empty());
+    }
+    #[test]
+    fn file_context_filters_and_restores_draft() {
+        let ctx = Context::default();
+        let r = registry();
+        let mut p = Palette {
+            query: "draft".into(),
+            ..Default::default()
+        };
+        p.receive_file(&ctx, "sample.txt".into());
+        assert_eq!(
+            p.results(&r, &[])
+                .iter()
+                .map(|c| c.row().0)
+                .collect::<Vec<_>>(),
+            ["打开", "打开所在目录", "复制路径", "复制文件"]
+        );
+        p.query = "复制".into();
+        assert_eq!(p.results(&r, &[]).len(), 2);
+        assert!(p.cancel_context());
+        assert_eq!(p.query, "draft");
+        assert!(p.commands.attachments().is_empty());
+    }
+    #[test]
+    fn standalone_tools_preserve_draft_and_attachments() {
+        let r = registry();
+        let ctx = Context::default();
+        let mut p = Palette::default();
+        p.set_attachment(&ctx, Attachment::Text("hello".into()));
+        p.query = "draft".into();
+        assert_eq!(r.tools().len(), 2);
+        for key in ["translation/translate", "qrcode/generate"] {
+            assert!(p.tool(&r, key, &ctx));
+            assert_eq!(p.query, "draft");
+            assert_eq!(p.commands.attachments().len(), 1);
+            p.commands.check_empty_tool();
+        }
+        assert!(!p.tool(&r, "translation/translate-clipboard", &ctx));
+        assert_eq!(
+            r.tool_key(&r.command_id("translation", "translate-clipboard"))
+                .as_deref(),
+            Some("translation/translate")
+        );
     }
 }

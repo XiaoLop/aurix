@@ -20,19 +20,21 @@ use super::{
 };
 
 mod path_status;
-mod system_usage;
+mod tools;
 use path_status::PathStatus;
-use system_usage::UsageGauges;
 
-const PANEL_TITLE: &str = "AURIX · 资料";
+const PANEL_TITLE: &str = "AURIX · 功能面板";
 const PANEL_RADIUS: u8 = 18;
 const FILE_ROW_HEIGHT: f32 = 40.0;
 const FOLDER_CARD_WIDTH: f32 = 86.0;
 const FOLDER_CARD_HEIGHT: f32 = 68.0;
 
 pub struct Shelf {
-    usage_gauges: Option<UsageGauges>,
-    usage_enabled: bool,
+    pub tools: tools::Tools,
+    pub drag: Option<PathBuf>,
+    pub file_rows: Vec<Rect>,
+    pub folder_rows: Vec<Rect>,
+    pub insert: Option<(bool, usize)>,
     path_status: PathStatus,
     locate: Option<ShelfItemId>,
     highlighted: Option<ShelfItemId>,
@@ -46,8 +48,11 @@ pub struct Shelf {
 impl Default for Shelf {
     fn default() -> Self {
         Self {
-            usage_gauges: None,
-            usage_enabled: true,
+            tools: Default::default(),
+            drag: None,
+            file_rows: vec![],
+            folder_rows: vec![],
+            insert: None,
             path_status: PathStatus::default(),
             locate: None,
             highlighted: None,
@@ -172,6 +177,7 @@ impl Shelf {
     ) {
         match catalog.import(paths) {
             Ok(mut report) => {
+                self.locate = report.last_existing;
                 self.highlighted = report.last_existing;
                 let failures = report.rejected.len() + unsupported;
                 if unsupported != 0 {
@@ -213,19 +219,13 @@ impl Shelf {
         })
     }
 
+    pub fn cancel_drag(&mut self) {
+        self.dragging = None;
+        self.drag = None;
+        self.tools.cancel();
+    }
     pub fn is_dragging(&self) -> bool {
         self.dragging.is_some()
-    }
-
-    pub fn stop_usage_monitor(&mut self) {
-        self.usage_gauges = None;
-    }
-
-    pub fn set_usage_enabled(&mut self, enabled: bool) {
-        self.usage_enabled = enabled;
-        if !enabled {
-            self.stop_usage_monitor();
-        }
     }
 
     pub fn draw(
@@ -233,7 +233,7 @@ impl Shelf {
         ctx: &Context,
         catalog: &mut ShelfCatalog,
         enabled: bool,
-        reduce_motion: bool,
+        _reduce_motion: bool,
         alpha: bool,
         mut drops: AppDrops,
     ) -> Option<Action> {
@@ -257,16 +257,8 @@ impl Shelf {
             }
 
             self.path_status.refresh(ctx, catalog.items(), enabled);
-            if self.usage_enabled && enabled && self.usage_gauges.is_none() {
-                self.usage_gauges = Some(UsageGauges::default());
-            }
-            let usage_bottom = self
-                .usage_gauges
-                .as_mut()
-                .map_or(bounds.top() + 8.0, |gauges| {
-                    gauges.draw(ui, bounds, enabled, reduce_motion)
-                });
-            self.draw_contents(ui, catalog, enabled, bounds, usage_bottom, &mut action);
+            let tools_bottom = self.tools.draw(ui, bounds, enabled, &mut action);
+            self.draw_contents(ui, catalog, enabled, bounds, tools_bottom, &mut action);
             action
         })
     }
@@ -277,7 +269,7 @@ impl Shelf {
         catalog: &mut ShelfCatalog,
         enabled: bool,
         bounds: Rect,
-        usage_bottom: f32,
+        tools_bottom: f32,
         action: &mut Option<Action>,
     ) {
         let painter = ui.painter().clone();
@@ -293,10 +285,12 @@ impl Shelf {
         let mut drop_on_folders = None;
         let mut drop_on_files = None;
 
+        self.file_rows.clear();
+        self.folder_rows.clear();
         let folders = catalog.folders();
         let files = catalog.files();
 
-        let folder_header_y = usage_bottom + 14.0;
+        let folder_header_y = tools_bottom + 14.0;
         label(
             &painter,
             pos2(bounds.left() + 18.0, folder_header_y),
@@ -429,6 +423,7 @@ impl Shelf {
                         );
                         let card_rect = slot;
                         folder_slots.push(card_rect);
+                        self.folder_rows.push(card_rect);
 
                         let response = ui.interact(
                             card_rect,
@@ -616,6 +611,7 @@ impl Shelf {
                         vec2(slot.width(), FILE_ROW_HEIGHT - 4.0),
                     );
                     file_rows.push(row);
+                    self.file_rows.push(row);
 
                     let response = ui.interact(
                         row,
@@ -629,6 +625,7 @@ impl Shelf {
 
                     if enabled && response.drag_started_by(PointerButton::Primary) {
                         self.dragging = Some(file.id);
+                        self.drag = Some(file.path.clone());
                         self.highlighted = None;
                     }
                     if enabled
@@ -689,6 +686,26 @@ impl Shelf {
                 }
             });
 
+        if let Some((folder, i)) = self.insert {
+            let stroke = Stroke::new(2_f32, MINT);
+            if folder {
+                let x = self
+                    .folder_rows
+                    .get(i)
+                    .map(|r| r.left())
+                    .or_else(|| self.folder_rows.last().map(|r| r.right()))
+                    .unwrap_or(bounds.left() + 14.);
+                painter.vline(x, folders_rect.y_range(), stroke);
+            } else {
+                let y = self
+                    .file_rows
+                    .get(i)
+                    .map(|r| r.top())
+                    .or_else(|| self.file_rows.last().map(|r| r.bottom()))
+                    .unwrap_or(files_rect.top());
+                painter.hline(files_rect.x_range(), y, stroke);
+            }
+        }
         // 4. Bottom Remove Area when Dragging
         let remove_rect = Rect::from_min_size(
             pos2(bounds.left() + 16.0, bounds.bottom() - 44.0),
@@ -1022,7 +1039,7 @@ impl Shelf {
         let mut keep_open = true;
         let mut action = None;
         let panel_size = match &panel {
-            Panel::Manage(_) => vec2(280.0, 210.0),
+            Panel::Manage(_) => vec2(280.0, 360.0),
             Panel::Edit(_) => vec2(320.0, 240.0),
             Panel::Notice { .. } => vec2(320.0, 220.0),
         };
@@ -1081,19 +1098,26 @@ impl Shelf {
                         });
                         ui.add_space(8.0);
 
-                        // File: Open containing folder
                         if item.kind == ShelfItemKind::File {
-                            if panel_btn(ui, "manage-open-folder", Icon::Folder, CYAN, "打开所在文件夹", false).clicked() {
-                                if let Some(parent) = item.path.parent() {
-                                    if let Err(error) = platform::open_path(parent) {
-                                        self.set_notice("无法打开所在文件夹", error.to_string());
-                                    }
+                            for op in crate::files::Op::BASIC
+                                .into_iter()
+                                .chain([crate::files::Op::Send])
+                            {
+                                if panel_btn(
+                                    ui,
+                                    op.title(),
+                                    Icon::Document,
+                                    CYAN,
+                                    op.title(),
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    action = Some(Action::File(item.path.clone(), op));
+                                    keep_open = false;
                                 }
-                                keep_open = false;
                             }
-                            ui.add_space(4.0);
                         }
-
                         // Rename & Edit path
                         if panel_btn(ui, "manage-edit", Icon::Terminal, AMBER, "重命名与修改路径", false).clicked() {
                             self.panel = Self::edit(catalog, item.id);

@@ -92,7 +92,7 @@ pub(super) fn pill_button(
 ) -> Response {
     let id = ui.id().with(name);
     let sense = if enabled {
-        Sense::click()
+        Sense::click_and_drag()
     } else {
         Sense::hover()
     };
@@ -156,6 +156,13 @@ pub(super) fn label(
 
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
+    Grid,
+    Crop,
+    Scan,
+    Pin,
+    Dropper,
+    Languages,
+    Qr,
     Search,
     Plus,
     Close,
@@ -199,6 +206,67 @@ pub(super) fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color
         );
     };
     match icon {
+        Icon::Grid | Icon::Qr => {
+            for (x, y) in [(3., 3.), (14., 3.), (3., 14.)] {
+                rectangle(x, y, x + 7., y + 7.);
+            }
+            if matches!(icon, Icon::Grid) {
+                rectangle(14., 14., 21., 21.);
+            } else {
+                line(&[(14., 17.), (14., 14.), (17., 14.)]);
+                line(&[(17., 21.), (21., 21.), (21., 17.)]);
+            }
+        }
+        Icon::Crop => {
+            line(&[(6., 2.), (6., 18.), (22., 18.)]);
+            line(&[(2., 6.), (18., 6.), (18., 22.)]);
+        }
+        Icon::Scan => {
+            for (x, y) in [(1., 1.), (-1., 1.), (1., -1.), (-1., -1.)] {
+                line(&[
+                    (12. + 5. * x, 12. + 9. * y),
+                    (12. + 9. * x, 12. + 9. * y),
+                    (12. + 9. * x, 12. + 5. * y),
+                ]);
+            }
+            line(&[(8., 8.), (16., 8.)]);
+            line(&[(12., 8.), (12., 16.)]);
+        }
+        Icon::Pin => {
+            line(&[
+                (14., 3.),
+                (21., 10.),
+                (18., 10.),
+                (14., 14.),
+                (14., 18.),
+                (6., 10.),
+                (10., 10.),
+                (14., 6.),
+                (14., 3.),
+            ]);
+            line(&[(10., 14.), (3., 21.)]);
+        }
+        Icon::Dropper => {
+            line(&[(10., 7.), (17., 14.)]);
+            line(&[
+                (12., 9.),
+                (18., 3.),
+                (21., 6.),
+                (15., 12.),
+                (7., 20.),
+                (3., 21.),
+                (4., 17.),
+                (12., 9.),
+            ]);
+        }
+        Icon::Languages => {
+            line(&[(2., 6.), (14., 6.)]);
+            line(&[(8., 3.), (8., 6.)]);
+            line(&[(12., 6.), (9., 12.), (3., 17.)]);
+            line(&[(5., 9.), (10., 15.)]);
+            line(&[(12., 21.), (17., 10.), (22., 21.)]);
+            line(&[(14., 17.), (20., 17.)]);
+        }
         Icon::Search => {
             painter.circle_stroke(point(10.0, 10.0), 6.1 * unit, stroke);
             line(&[(14.5, 14.5), (20.0, 20.0)]);

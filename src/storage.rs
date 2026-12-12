@@ -77,7 +77,8 @@ impl Settings {
                 "CREATE TABLE IF NOT EXISTS settings (
                      key TEXT PRIMARY KEY,
                      value TEXT NOT NULL
-                 ) STRICT;",
+                 ) STRICT;
+                 DELETE FROM settings WHERE key = 'appearance.system_usage';",
             )
             .map_err(|error| database_error("初始化设置", &path, error))?;
         Ok(Self { path, connection })

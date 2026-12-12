@@ -70,6 +70,8 @@ pub fn configure(ctx: &Context) {
 }
 
 pub enum Action {
+    File(std::path::PathBuf, crate::files::Op),
+    Tool(String),
     OpenApp(crate::catalog::AppId),
     OpenShelfItem(crate::shelf::ShelfItemId),
     OpenIndexedApp(crate::platform::SearchTarget, String),
@@ -79,8 +81,10 @@ pub enum Action {
     CopyCommandResult(Option<crate::plugins::CommandId>, String),
     SwitchWindow(crate::platform::WindowTarget),
     Capture(CaptureMode),
+    ToolCapture(CaptureMode),
     Image(ImageAction),
     OpenSettings,
+    ManageTools,
     Hide,
     Quit,
 }

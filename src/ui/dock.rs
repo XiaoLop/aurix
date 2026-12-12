@@ -39,6 +39,10 @@ const PANEL_RADIUS: u8 = 18;
 type LoadedPreviewIcon = (PathBuf, u32, Option<egui::ColorImage>);
 
 pub struct Dock {
+    running: HashMap<AppId, platform::WindowTarget>,
+    active: Option<platform::WindowTarget>,
+    pub target: Option<AppId>,
+    pub insert: Option<usize>,
     icons: HashMap<AppId, CachedIcon>,
     fixed_app_icon: Option<TextureHandle>,
     locate: Option<AppId>,
@@ -63,6 +67,10 @@ impl Default for Dock {
     fn default() -> Self {
         let (preview_icon_tx, preview_icon_rx) = mpsc::channel();
         Self {
+            running: HashMap::new(),
+            active: None,
+            target: None,
+            insert: None,
             icons: HashMap::new(),
             fixed_app_icon: None,
             locate: None,
@@ -157,6 +165,38 @@ struct Edit {
 impl Dock {
     pub const MIN_HEIGHT: f32 = 56.0;
 
+    pub fn refresh(
+        &mut self,
+        catalog: &Catalog,
+        windows: &[platform::RunningWindow],
+        active: Option<platform::WindowTarget>,
+    ) {
+        self.active = active;
+        self.running.clear();
+        for item in catalog.items() {
+            let Some(path) = item.target.path() else {
+                continue;
+            };
+            let exe = platform::resolve_shortcut(path).unwrap_or_else(|| path.to_owned());
+            if let Some(w) = windows.iter().find(|w| {
+                w.context
+                    .executable()
+                    .is_some_and(|p| platform::same_path(p, &exe))
+            }) {
+                self.running.insert(item.id, w.target);
+            }
+        }
+    }
+    #[cfg(test)]
+    pub fn test_centers(&mut self, centers: Vec<f32>) {
+        self.row_centers = centers;
+    }
+    pub fn boundary(&self, y: f32) -> usize {
+        self.row_centers.partition_point(|c| *c < y)
+    }
+    pub fn hit(&self, y: f32) -> Option<usize> {
+        self.row_centers.iter().position(|c| (*c - y).abs() <= 22.5)
+    }
     pub fn is_dragging(&self) -> bool {
         self.dragging.is_some()
     }
@@ -399,7 +439,7 @@ impl Dock {
         })
     }
 
-    fn import(
+    pub fn import(
         &mut self,
         catalog: &mut Catalog,
         paths: Vec<PathBuf>,
@@ -716,9 +756,35 @@ impl Dock {
                             any_animating = true;
                         }
                     }
-                    if enabled && response.clicked() {
+                    if self.target == Some(item.id) {
+                        ui.painter().rect_stroke(
+                            row,
+                            12,
+                            Stroke::new(2_f32, MINT),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    if let Some(w) = self.running.get(&item.id) {
+                        let pos = visual_row.right_center() - vec2(2., 0.);
+                        if Some(*w) == self.active {
+                            ui.painter().rect_filled(
+                                Rect::from_center_size(pos, vec2(3., 14.)),
+                                2,
+                                MINT,
+                            );
+                        } else {
+                            ui.painter().circle_filled(pos, 2.4, MINT);
+                        }
+                    }
+                    if enabled && (response.clicked() || response.middle_clicked()) {
                         self.highlighted = None;
-                        *action = Some(Action::OpenApp(item.id));
+                        if response.middle_clicked()
+                            || !self.running.get(&item.id).is_some_and(|w| w.activate())
+                        {
+                            *action = Some(Action::OpenApp(item.id));
+                        } else {
+                            *action = Some(Action::Hide);
+                        }
                     } else if enabled && response.secondary_clicked() {
                         self.highlighted = None;
                         self.open_panel(ui, Panel::Manage(item.id), row.top() - bounds.top());
@@ -763,6 +829,15 @@ impl Dock {
             *action = Some(Action::OpenSettings);
         }
 
+        if let Some(i) = self.insert {
+            let y = rows
+                .get(i)
+                .map(|r| r.top())
+                .or_else(|| rows.last().map(|r| r.bottom()))
+                .unwrap_or(bounds.top() + 16.);
+            ui.painter()
+                .hline(bounds.x_range().shrink(10.), y, Stroke::new(2_f32, MINT));
+        }
         self.row_centers.clear();
         self.row_centers
             .extend(rows.iter().map(|row| row.center().y));

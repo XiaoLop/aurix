@@ -127,6 +127,9 @@ impl WindowContext {
         }
     }
 
+    pub fn executable(&self) -> Option<&std::path::Path> {
+        self.executable.as_deref()
+    }
     fn executable_name(&self) -> Option<&str> {
         self.executable.as_deref()?.file_name()?.to_str()
     }
@@ -231,7 +234,7 @@ impl WindowList {
             {
                 self.pending = Some(recv);
             }
-            self.refresh_at = Some(now + Duration::from_secs(3));
+            self.refresh_at = Some(now + Duration::from_secs(1));
         }
         if let Some(due) = self.refresh_at
             && due > now

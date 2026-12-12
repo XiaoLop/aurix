@@ -28,14 +28,16 @@ pub enum SettingsSection {
     #[default]
     General,
     Shortcuts,
+    Tools,
     Plugins,
     Diagnostics,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::General,
         Self::Shortcuts,
+        Self::Tools,
         Self::Plugins,
         Self::Diagnostics,
     ];
@@ -44,6 +46,7 @@ impl SettingsSection {
         match self {
             Self::General => "外观与启动",
             Self::Shortcuts => "全局快捷键",
+            Self::Tools => "快捷工具",
             Self::Plugins => "插件与密钥",
             Self::Diagnostics => "数据与诊断",
         }
@@ -53,6 +56,7 @@ impl SettingsSection {
         match self {
             Self::General => "控制悬浮资源架显示、动画功耗以及开机自动启动。",
             Self::Shortcuts => "配置随时呼出 AURIX 命令面板的系统级全局热键。",
+            Self::Tools => "选择功能面板中的快捷工具，拖动图标调整顺序。",
             Self::Plugins => "管理已加载的扩展插件并配置翻译服务密钥。",
             Self::Diagnostics => "查看本地配置目录以及插件运行时的最近诊断日志。",
         }
@@ -62,6 +66,7 @@ impl SettingsSection {
         match self {
             Self::General => Icon::Settings,
             Self::Shortcuts => Icon::Terminal,
+            Self::Tools => Icon::Grid,
             Self::Plugins => Icon::Code,
             Self::Diagnostics => Icon::Document,
         }
@@ -81,6 +86,10 @@ pub struct SettingsCenter {
 impl SettingsCenter {
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub fn select_tools(&mut self) {
+        self.section = SettingsSection::Tools;
     }
 
     pub fn open(&mut self, area: WorkArea) {
@@ -707,7 +716,6 @@ fn save_shortcut(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Appearance {
     pub shelf: bool,
-    pub system_usage: bool,
     pub power_saving: bool,
 }
 
@@ -715,7 +723,6 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             shelf: true,
-            system_usage: true,
             power_saving: false,
         }
     }
@@ -732,7 +739,6 @@ impl Appearance {
         };
         Ok(Self {
             shelf: read("appearance.shelf", defaults.shelf)?,
-            system_usage: read("appearance.system_usage", defaults.system_usage)?,
             power_saving: read("appearance.power_saving", defaults.power_saving)?,
         })
     }
@@ -740,10 +746,6 @@ impl Appearance {
     fn save(self, settings: &mut Settings) -> std::io::Result<()> {
         settings.save(&[
             ("appearance.shelf", self.shelf.to_string().as_str()),
-            (
-                "appearance.system_usage",
-                self.system_usage.to_string().as_str(),
-            ),
             (
                 "appearance.power_saving",
                 self.power_saving.to_string().as_str(),
@@ -791,21 +793,11 @@ impl AppearanceSettings {
             |ui| {
                 setting_row(
                     ui,
-                    "显示资源架",
-                    Some("在屏幕侧边显示可快速拖拽文件和应用的悬浮资料架。"),
+                    "显示功能面板",
+                    Some("在右侧显示快捷工具、常用文件夹和常用文件。"),
                     52.0,
                     |ui| {
                         toggle_switch(ui, &mut next.shelf, editable);
-                    },
-                );
-                row_divider(ui);
-                setting_row(
-                    ui,
-                    "在资源架显示系统监控",
-                    Some("实时显示当前设备的 CPU 与内存使用情况。"),
-                    52.0,
-                    |ui| {
-                        toggle_switch(ui, &mut next.system_usage, editable);
                     },
                 );
                 row_divider(ui);
@@ -889,7 +881,6 @@ fn appearance_defaults_and_all_toggles_round_trip() {
     assert_eq!(Appearance::load(&settings).unwrap(), Appearance::default());
     let changed = Appearance {
         shelf: false,
-        system_usage: false,
         power_saving: true,
     };
     changed.save(&mut settings).unwrap();

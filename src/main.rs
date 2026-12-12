@@ -4,6 +4,7 @@
 compile_error!("The Windows installer requires an x86_64 Windows build.");
 
 mod catalog;
+mod drag;
 mod files;
 mod platform;
 mod plugins;
@@ -165,6 +166,7 @@ fn window(title: &str, size: Vec2) -> ViewportBuilder {
 }
 
 struct Launcher {
+    drag: Option<drag::Payload>,
     hotkey: platform::Hotkey,
     motion: Motion,
     work_area: platform::WorkArea,
@@ -183,6 +185,7 @@ struct Launcher {
     palette_window: platform::LayeredWindow,
     dock_window: platform::SideWindow,
     shelf_window: platform::SideWindow,
+    standalone_capture: bool,
     pending_capture: Option<ui::CaptureMode>,
     capture: Option<platform::Capture>,
     capture_result: Option<ui::CaptureResult>,
@@ -212,6 +215,7 @@ impl Launcher {
         hotkey.watch_outside_clicks(open_at_start);
         let shortcut_settings = ui::ShortcutSettings::load(settings.as_ref().ok(), &mut hotkey);
         let mut palette = ui::Palette::default();
+        palette.files.load(settings.as_ref().ok());
         let appearance_settings = ui::AppearanceSettings::load(settings.as_ref().ok());
         palette.set_window_context(invocation_target.and_then(platform::WindowTarget::context));
         let palette_window = hotkey.layered_window();
@@ -235,14 +239,14 @@ impl Launcher {
             dock.set_notice("无法读取应用列表", error);
         }
         let mut shelf = ui::Shelf::default();
-        let appearance = appearance_settings.appearance;
-        shelf.set_usage_enabled(appearance.shelf && appearance.system_usage);
+        shelf.tools.load(settings.as_ref().ok());
         if let Some(error) = shelf_error {
             shelf.set_notice("无法读取资源架数据", error);
         }
         let mut app_index = platform::AppIndex::default();
         app_index.refresh(&cc.egui_ctx);
         Ok(Self {
+            drag: None,
             hotkey,
             motion: Motion::new(
                 now,
@@ -265,6 +269,7 @@ impl Launcher {
             palette_window,
             dock_window: platform::SideWindow::new(DOCK_TITLE),
             shelf_window: platform::SideWindow::new(SHELF_TITLE),
+            standalone_capture: false,
             pending_capture: None,
             capture: None,
             capture_result: None,
@@ -290,6 +295,9 @@ impl Launcher {
         } else {
             self.focus_palette_frames = 0;
             self.set_invocation_target(None);
+        }
+        if !open {
+            self.cancel_drag();
         }
         if open != self.motion.open {
             self.hotkey.watch_outside_clicks(open);
@@ -331,8 +339,15 @@ impl Launcher {
         self.change_visibility(false, now);
     }
 
-    fn request_capture(&mut self, mode: ui::CaptureMode, now: Instant, ctx: &Context) {
+    fn request_capture(
+        &mut self,
+        standalone: bool,
+        mode: ui::CaptureMode,
+        now: Instant,
+        ctx: &Context,
+    ) {
         if self.capture.is_none() {
+            self.standalone_capture = standalone;
             self.pending_capture = Some(mode);
             self.change_visibility(false, now);
             ctx.request_repaint();
@@ -348,7 +363,11 @@ impl Launcher {
             Ok(Some(platform::CaptureOutput::Image(selection))) => Some(selection),
             Ok(Some(platform::CaptureOutput::Color(text))) => {
                 match platform::copy_command_result(text) {
-                    Ok(()) => self.finish_command(ctx, now),
+                    Ok(()) => {
+                        if !self.standalone_capture {
+                            self.finish_command(ctx, now);
+                        }
+                    }
                     Err(error) => platform::show_error(&format!("无法复制颜色：{error}")),
                 }
                 return;
@@ -361,8 +380,13 @@ impl Launcher {
         };
         if let Some(selection) = selection {
             let image = Arc::new(selection.image);
-            if matches!(selection.mode, ui::CaptureMode::Ocr | ui::CaptureMode::Translate) {
-                self.finish_command(ctx, now);
+            if matches!(
+                selection.mode,
+                ui::CaptureMode::Ocr | ui::CaptureMode::Translate
+            ) {
+                if !self.standalone_capture {
+                    self.finish_command(ctx, now);
+                };
                 self.capture_result = Some(ui::CaptureResult::new(
                     ctx,
                     image,
@@ -379,12 +403,15 @@ impl Launcher {
                 {
                     Ok(pin) => {
                         self.pinned_captures.push(pin);
-                        self.finish_command(ctx, now);
+                        if !self.standalone_capture {
+                            self.finish_command(ctx, now);
+                        };
                     }
                     Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
                 }
-            } else {
-                self.palette.finish_command(&self.plugins.read().unwrap(), ctx);
+            } else if !self.standalone_capture {
+                self.palette
+                    .finish_command(&self.plugins.read().unwrap(), ctx);
                 self.palette
                     .set_attachment(ctx, plugins::Attachment::Image(image));
                 self.change_visibility(true, now);
@@ -468,6 +495,7 @@ impl eframe::App for Launcher {
         }
         let toggle = self.hotkey.take_toggle();
         if outside_release
+            && self.drag.is_none()
             && toggle.is_none()
             && !matches!(
                 tray_action,
@@ -505,7 +533,10 @@ impl eframe::App for Launcher {
                 self.quit(ctx);
                 return;
             }
-            Some(ui::Action::Hide) => self.change_visibility(false, now),
+            Some(ui::Action::Hide) if self.drag.is_some() => self.cancel_drag(),
+            Some(ui::Action::Hide) if !self.palette.cancel_context() => {
+                self.change_visibility(false, now)
+            }
             _ => {}
         }
 
@@ -540,7 +571,8 @@ impl eframe::App for Launcher {
         }
         let (drop_hovering, hovered_paths, has_dropped_paths) = self.dock_window.peek_app_drops();
         let (shelf_drop_hovering, _, _) = self.shelf_window.peek_app_drops();
-        let dragging = drop_hovering
+        let dragging = self.drag.is_some()
+            || drop_hovering
             || shelf_drop_hovering
             || self.dock.is_dragging()
             || self.shelf.is_dragging()
@@ -591,12 +623,14 @@ impl eframe::App for Launcher {
             self.focus_palette_frames = FOCUS_ATTEMPTS;
             ctx.request_repaint();
         }
-        if let Some(windows) = self
-            .window_list
-            .update(ctx, self.motion.open && self.palette.window_search_open())
-        {
+        if let Some(windows) = self.window_list.update(ctx, self.motion.open) {
+            self.dock
+                .refresh(&self.catalog, &windows, self.invocation_target);
             self.palette.set_running_windows(windows);
         }
+        self.palette
+            .files
+            .update(ctx, &self.shelf_catalog, self.motion.open);
         let mut action = self.palette.draw(
             ctx,
             &self.plugins.read().unwrap(),
@@ -625,9 +659,7 @@ impl eframe::App for Launcher {
         let shelf_slide = self.motion.slide(0.06);
         let shelf_position = layout.shelf + vec2((1.0 - shelf_slide) * SHELF.x, 0.0);
         let shelf_visible = active && appearance.shelf;
-        if !shelf_visible {
-            self.shelf.stop_usage_monitor();
-        }
+        self.shelf.tools.sync(&self.plugins.read().unwrap());
 
         // Keep both native viewports available so the next wake can reuse their GL surfaces.
         let dock_action = ctx.show_viewport_immediate(
@@ -695,6 +727,15 @@ impl eframe::App for Launcher {
                 )
             },
         );
+        let dragged = self.update_drag(
+            ctx,
+            Rect::from_min_size(dock_position, vec2(DOCK_WIDTH, dock_height)),
+            Rect::from_min_size(palette_position, vec2(PALETTE.x, palette_height)),
+            shelf_visible.then(|| Rect::from_min_size(shelf_position, SHELF)),
+        );
+        if let Err(err) = self.shelf.tools.save(self.settings.as_mut().ok()) {
+            self.shelf.set_notice("快捷工具保存失败", err);
+        }
         let panel_action = self.dock.draw_panel(
             ctx,
             &mut self.catalog,
@@ -710,12 +751,32 @@ impl eframe::App for Launcher {
             self.motion.open && appearance.shelf,
         );
         let settings_from_palette = matches!(action, Some(ui::Action::OpenSettings));
-        action = panel_action
+        action = dragged
+            .or(panel_action)
             .or(shelf_panel_action)
             .or(dock_action)
             .or(shelf_action)
             .or(action);
         match action {
+            Some(ui::Action::Tool(key)) => {
+                let opened = self.palette.tool(&self.plugins.read().unwrap(), &key, ctx);
+                if opened {
+                    self.change_visibility(false, now);
+                } else {
+                    self.shelf.set_notice("快捷工具不可用", key);
+                }
+            }
+            Some(ui::Action::File(path, op)) => {
+                if op == files::Op::Send {
+                    self.palette.receive_file(ctx, path);
+                    self.focus_palette_frames = FOCUS_ATTEMPTS;
+                } else {
+                    match files::execute(&path, op) {
+                        Ok(()) => self.finish_command(ctx, now),
+                        Err(e) => self.palette.notice(format!("文件操作失败：{e}")),
+                    }
+                }
+            }
             Some(ui::Action::RunCommand(id, query)) => {
                 let detached =
                     self.palette
@@ -740,9 +801,13 @@ impl eframe::App for Launcher {
                 }
                 ctx.request_repaint();
             }
-            Some(ui::Action::Capture(mode)) => self.request_capture(mode, now, ctx),
+            Some(ui::Action::Capture(mode)) => self.request_capture(false, mode, now, ctx),
+            Some(ui::Action::ToolCapture(mode)) => self.request_capture(true, mode, now, ctx),
             Some(ui::Action::Image(action)) => self.run_image_action(action, ctx, now),
-            Some(ui::Action::OpenSettings) => {
+            Some(ui::Action::OpenSettings | ui::Action::ManageTools) => {
+                if matches!(action, Some(ui::Action::ManageTools)) {
+                    self.settings_center.select_tools();
+                }
                 self.appearance_settings.refresh_startup();
                 if !self.settings_center.is_open() {
                     self.plugin_settings.opened();
@@ -792,12 +857,16 @@ impl eframe::App for Launcher {
         let mut plugin_action = None;
         self.settings_center.show(ctx, |ui, section| match section {
             ui::SettingsSection::General => {
+                self.palette.files.settings(ui, self.settings.as_mut().ok());
                 self.appearance_settings
                     .draw(ui, self.settings.as_mut().ok());
             }
             ui::SettingsSection::Shortcuts => {
                 self.shortcut_settings
                     .draw(ui, self.settings.as_mut().ok(), &mut self.hotkey);
+            }
+            ui::SettingsSection::Tools => {
+                self.shelf.tools.settings(ui, self.settings.as_mut().ok());
             }
             ui::SettingsSection::Plugins => {
                 plugin_action = self
@@ -835,8 +904,7 @@ impl eframe::App for Launcher {
         let updated = self.appearance_settings.appearance;
         if appearance != updated {
             self.motion.power_saving = updated.power_saving;
-            self.shelf
-                .set_usage_enabled(updated.shelf && updated.system_usage);
+
             ctx.request_repaint();
         }
         if active {

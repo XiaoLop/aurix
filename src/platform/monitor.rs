@@ -71,6 +71,15 @@ impl WorkArea {
         )
     }
 
+    pub fn cursor(self) -> Option<Pos2> {
+        let mut p = POINT::default();
+        (unsafe { GetCursorPos(&mut p) } != 0).then(|| {
+            Pos2::new(
+                (p.x - self.bounds.left) as f32 / self.scale,
+                (p.y - self.bounds.top) as f32 / self.scale,
+            )
+        })
+    }
     pub(super) fn physical(self, position: Pos2) -> (i32, i32) {
         (
             self.bounds.left + (position.x * self.scale).round() as i32,
