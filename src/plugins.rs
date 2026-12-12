@@ -198,6 +198,8 @@ pub enum Trigger {
 
 #[derive(Deserialize, PartialEq, Eq)]
 struct Declaration {
+    #[serde(rename = "quickTool")]
+    quick_tool: Option<String>,
     id: String,
     title: String,
     #[serde(default)]
@@ -255,6 +257,9 @@ enum QueryLanguage {
     En,
 }
 
+pub fn english_text(text: &str) -> bool {
+    matches!(QueryLanguage::detect(text), Some(QueryLanguage::En))
+}
 impl QueryLanguage {
     fn detect(query: &str) -> Option<Self> {
         let mut has_latin = false;
@@ -448,6 +453,34 @@ impl Registry {
             .unwrap_or(self.all_workers_revision)
     }
 
+    // Only explicitly opted-in native editors can launch without command input.
+    pub fn tool_key(&self, id: &CommandId) -> Option<String> {
+        let (_, declaration) = self.command(id).ok()?;
+        let entry = declaration.quick_tool.as_deref()?;
+        let target = self.command_id(id.plugin(), entry);
+        let (_, command) = self.command(&target).ok()?;
+        let (_, mode) = self.frontend(&target)?;
+        (command.quick_tool.as_deref() == Some(entry)
+            && command.rules.attachments.min == 0
+            && command.trigger == Trigger::Invoke
+            && mode != FrontendMode::Embedded)
+            .then(|| format!("{}/{entry}", id.plugin()))
+    }
+
+    pub fn tools(&self) -> Vec<(String, String, String)> {
+        self.plugins
+            .iter()
+            .flat_map(|p| {
+                p.manifest.commands.iter().filter_map(move |c| {
+                    if c.quick_tool.as_ref() != Some(&c.id) {
+                        return None;
+                    }
+                    let key = self.tool_key(&self.command_id(&p.manifest.id, &c.id))?;
+                    Some((key, c.title.clone(), c.description.clone()))
+                })
+            })
+            .collect()
+    }
     pub fn slash_commands(&self) -> Vec<SlashCommand<'_>> {
         self.plugins
             .iter()

@@ -4,6 +4,7 @@
   "commands": [
     {
       "id": "translate",
+      "quickTool": "translate",
       "title": "翻译",
       "description": "自动识别原文语种，中文译成英文，其他语言译成中文",
       "match": {
@@ -18,6 +19,7 @@
     },
     {
       "id": "translate-clipboard",
+      "quickTool": "translate",
       "title": "翻译",
       "description": "翻译剪贴板文本",
       "match": {
