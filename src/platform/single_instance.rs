@@ -25,21 +25,28 @@ pub struct SingleInstance {
 }
 
 impl SingleInstance {
-    pub fn acquire() -> io::Result<Option<Self>> {
+    pub fn acquire(activate_existing: bool) -> io::Result<Option<Self>> {
         Self::acquire_named(
             w!("Local\\AURIX_SingleInstance"),
             w!("Local\\AURIX_Activate"),
+            activate_existing,
         )
     }
 
-    fn acquire_named(mutex_name: *const u16, event_name: *const u16) -> io::Result<Option<Self>> {
+    fn acquire_named(
+        mutex_name: *const u16,
+        event_name: *const u16,
+        activate_existing: bool,
+    ) -> io::Result<Option<Self>> {
         // Keep the event alive before publishing the mutex so activation works during startup.
         let activation = event(event_name)?;
         let mutex = unsafe { CreateMutexW(ptr::null(), 0, mutex_name) };
         let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         let mutex = owned(mutex)?;
         if existed {
-            signal(&activation)?;
+            if activate_existing {
+                signal(&activation)?;
+            }
             return Ok(None);
         }
         Ok(Some(Self {
@@ -117,6 +124,7 @@ fn signal(event: &OwnedHandle) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::{sync::mpsc, time::Duration};
+    use windows_sys::Win32::{Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject};
 
     #[test]
     fn repeat_activation_is_delivered_even_before_listener_and_guard_releases() {
@@ -128,16 +136,23 @@ mod tests {
         };
         let mutex = name("mutex");
         let event = name("event");
-        let acquire = || SingleInstance::acquire_named(mutex.as_ptr(), event.as_ptr()).unwrap();
-        let first = acquire().unwrap();
-        assert!(acquire().is_none());
+        let acquire = |activate| {
+            SingleInstance::acquire_named(mutex.as_ptr(), event.as_ptr(), activate).unwrap()
+        };
+        let first = acquire(false).unwrap();
+        assert!(acquire(false).is_none());
+        assert_eq!(
+            unsafe { WaitForSingleObject(first.activation.as_raw_handle(), 0) },
+            WAIT_TIMEOUT
+        );
+        assert!(acquire(true).is_none());
         let (send, receive) = mpsc::channel();
         let listener = first.listen_with(move || send.send(()).unwrap()).unwrap();
         receive.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(acquire().is_none());
+        assert!(acquire(true).is_none());
         receive.recv_timeout(Duration::from_secs(2)).unwrap();
         drop(listener);
         drop(first);
-        assert!(acquire().is_some());
+        assert!(acquire(true).is_some());
     }
 }
