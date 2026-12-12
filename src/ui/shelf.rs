@@ -217,10 +217,14 @@ impl Shelf {
         self.dragging.is_some()
     }
 
+    pub fn stop_usage_monitor(&mut self) {
+        self.usage_gauges = None;
+    }
+
     pub fn set_usage_enabled(&mut self, enabled: bool) {
         self.usage_enabled = enabled;
         if !enabled {
-            self.usage_gauges = None;
+            self.stop_usage_monitor();
         }
     }
 

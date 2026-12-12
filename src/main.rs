@@ -32,6 +32,7 @@ const SIDE_INSET: u8 = 2;
 const FOCUS_ATTEMPTS: u8 = 12;
 const INTERACTIVE_REPAINT: Duration = Duration::from_millis(16);
 const IDLE_REPAINT: Duration = Duration::from_millis(60);
+const ANIMATION_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy)]
 enum Edge {
@@ -240,6 +241,7 @@ impl Launcher {
             }
             self.motion.advance(now);
             self.motion.open = open;
+            self.motion.last_activity = now;
             self.motion.reduce_motion = platform::reduce_motion();
         }
     }
@@ -444,6 +446,9 @@ impl eframe::App for Launcher {
         }
 
         self.motion.advance(now);
+        if ctx.input(|input| !input.events.is_empty()) {
+            self.motion.last_activity = now;
+        }
         let active = self.motion.open || self.motion.progress > 0.0;
         let paint_palette = active || self.windows_visible;
         if self.windows_visible != active {
@@ -551,6 +556,9 @@ impl eframe::App for Launcher {
         let shelf_slide = self.motion.slide(0.06);
         let shelf_position = layout.shelf + vec2((1.0 - shelf_slide) * SHELF.x, 0.0);
         let shelf_visible = active && appearance.shelf;
+        if !shelf_visible {
+            self.shelf.stop_usage_monitor();
+        }
 
         // Keep both native viewports available so the next wake can reuse their GL surfaces.
         let dock_action = ctx.show_viewport_immediate(
@@ -853,6 +861,7 @@ struct Motion {
     reduce_motion: bool,
     power_saving: bool,
     last_frame: Instant,
+    last_activity: Instant,
 }
 
 impl Motion {
@@ -863,6 +872,7 @@ impl Motion {
             reduce_motion: platform::reduce_motion(),
             power_saving,
             last_frame: now,
+            last_activity: now,
         }
     }
 
@@ -879,7 +889,9 @@ impl Motion {
     }
 
     fn micro_animations(&self) -> bool {
-        !self.reduce_motion && !self.power_saving
+        !self.reduce_motion
+            && !self.power_saving
+            && self.last_frame.saturating_duration_since(self.last_activity) < ANIMATION_TIMEOUT
     }
 
     fn repaint_delay(&self, active: bool, dragging: bool) -> Option<Duration> {
@@ -930,6 +942,11 @@ fn repaint_slows_only_while_settled() {
     motion.reduce_motion = false;
     assert_eq!(motion.repaint_delay(true, false), Some(INTERACTIVE_REPAINT));
     motion.progress = 1.0;
+    assert_eq!(motion.repaint_delay(true, false), Some(IDLE_REPAINT));
+    motion.advance(motion.last_activity + ANIMATION_TIMEOUT);
+    assert_eq!(motion.repaint_delay(true, false), None);
+    assert_eq!(motion.repaint_delay(true, true), Some(INTERACTIVE_REPAINT));
+    motion.last_activity = motion.last_frame;
     assert_eq!(motion.repaint_delay(true, false), Some(IDLE_REPAINT));
     assert_eq!(motion.repaint_delay(true, true), Some(INTERACTIVE_REPAINT));
     motion.power_saving = true;
