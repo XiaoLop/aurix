@@ -204,6 +204,7 @@ pub struct Hotkey {
     events: Rc<HotkeyEvents>,
     shortcuts: ShortcutBindings,
     outside_click: outside_click::OutsideClick,
+    startup_visibility: Option<startup::StartupVisibility>,
     _activation: ActivationListener,
     _tray: Option<Tray>,
 }
@@ -213,12 +214,16 @@ impl Hotkey {
         cc: &eframe::CreationContext<'_>,
         events: Rc<HotkeyEvents>,
         instance: &SingleInstance,
+        start_hidden: bool,
     ) -> io::Result<Self> {
         let handle = cc.window_handle().map_err(io::Error::other)?;
         let RawWindowHandle::Win32(handle) = handle.as_raw() else {
             return Err(io::Error::other("AURIX requires a Win32 window"));
         };
         let window = handle.hwnd.get() as HWND;
+        let startup_visibility = start_hidden
+            .then(|| startup::StartupVisibility::keep_hidden(window))
+            .transpose()?;
         let activation = instance.listen(window)?;
         events.target.replace(Some((window, cc.egui_ctx.clone())));
         if unsafe { AddClipboardFormatListener(window) } == 0 {
@@ -232,9 +237,14 @@ impl Hotkey {
             events,
             shortcuts: ShortcutBindings::default(),
             outside_click: outside_click::OutsideClick::default(),
+            startup_visibility,
             _activation: activation,
             _tray: tray,
         })
+    }
+
+    pub fn allow_initial_show(&mut self) {
+        drop(self.startup_visibility.take());
     }
 
     pub fn rebind(

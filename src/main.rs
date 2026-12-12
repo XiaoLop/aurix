@@ -59,7 +59,10 @@ fn install_panic_log() {
 
 fn main() {
     install_panic_log();
-    let instance = match platform::SingleInstance::acquire() {
+    let open_at_start = !std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == platform::STARTUP_ARGUMENT);
+    let instance = match platform::SingleInstance::acquire(open_at_start) {
         Ok(Some(instance)) => instance,
         Ok(None) => return,
         Err(error) => {
@@ -67,9 +70,6 @@ fn main() {
             return;
         }
     };
-    let open_at_start = !std::env::args_os()
-        .skip(1)
-        .any(|arg| arg == platform::STARTUP_ARGUMENT);
     let invocation_target = platform::WindowTarget::current_external();
     let events = Rc::new(platform::HotkeyEvents::default());
     let hook_events = Rc::clone(&events);
@@ -120,7 +120,7 @@ struct Launcher {
     shelf_catalog: shelf::Shelf,
     dock: ui::Dock,
     shelf: ui::Shelf,
-    windows_visible: bool,
+    windows_visible: Option<bool>,
     focus_palette_frames: u8,
     quitting: bool,
     palette_window: platform::LayeredWindow,
@@ -151,7 +151,7 @@ impl Launcher {
         let settings = storage::database_path()
             .ok_or_else(|| std::io::Error::other("无法定位数据目录"))
             .and_then(storage::Settings::open);
-        let mut hotkey = platform::Hotkey::register(cc, events, instance)?;
+        let mut hotkey = platform::Hotkey::register(cc, events, instance, !open_at_start)?;
         hotkey.watch_outside_clicks(open_at_start);
         let shortcut_settings = ui::ShortcutSettings::load(settings.as_ref().ok(), &mut hotkey);
         let mut palette = ui::Palette::default();
@@ -202,7 +202,7 @@ impl Launcher {
             shelf_catalog,
             dock,
             shelf,
-            windows_visible: open_at_start,
+            windows_visible: open_at_start.then_some(true),
             focus_palette_frames: if open_at_start { FOCUS_ATTEMPTS } else { 0 },
             quitting: false,
             palette_window,
@@ -450,10 +450,15 @@ impl eframe::App for Launcher {
             self.motion.last_activity = now;
         }
         let active = self.motion.open || self.motion.progress > 0.0;
-        let paint_palette = active || self.windows_visible;
-        if self.windows_visible != active {
+        let paint_palette = active || self.windows_visible == Some(true);
+        if self.windows_visible != Some(active) {
+            if active {
+                self.hotkey.allow_initial_show();
+            }
+            // Reset winit's visibility after eframe's first-paint show request so
+            // the next request to show the background-started window takes effect.
             ctx.send_viewport_cmd(WindowCommand::Visible(active));
-            self.windows_visible = active;
+            self.windows_visible = Some(active);
             if active && !self.pinned_captures.is_empty() {
                 // Process the launcher z-order again after the viewport becomes visible.
                 ctx.request_repaint();
