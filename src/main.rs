@@ -4,6 +4,7 @@
 compile_error!("The Windows installer requires an x86_64 Windows build.");
 
 mod catalog;
+mod files;
 mod platform;
 mod plugins;
 mod search;

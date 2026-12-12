@@ -62,7 +62,7 @@ pub use monitor::WorkArea;
 pub(super) use ocr::Ocr;
 pub use shell::{
     BuiltinApp, LaunchError, LaunchOutcome, app_icon, builtin_icon, launch_app, launch_builtin,
-    open_path, resolve_shortcut, same_path,
+    open_path, open_with, pin_path, resolve_shortcut, same_path,
 };
 use shortcuts::ShortcutBindings;
 pub use shortcuts::{Shortcut, ShortcutAction};
@@ -83,6 +83,12 @@ static COMMAND_COPY: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn copy_command_result(text: String) -> Result<(), arboard::Error> {
     arboard::Clipboard::new()?.set_text(text)?;
+    COMMAND_COPY.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Relaxed);
+    Ok(())
+}
+
+pub fn copy_file(path: &std::path::Path) -> Result<(), arboard::Error> {
+    arboard::Clipboard::new()?.set().file_list(&[path])?;
     COMMAND_COPY.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Relaxed);
     Ok(())
 }

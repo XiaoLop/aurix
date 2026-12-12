@@ -402,6 +402,99 @@ pub(super) fn internet_shortcut_url(path: &Path) -> Option<String> {
     }
 }
 
+pub fn pin_path(target: &super::SearchTarget) -> io::Result<PathBuf> {
+    use super::SearchTarget::*;
+    match target {
+        Shortcut(p) | AppProtocol { shortcut: p, .. } | Tool(p, None) => Ok(p.clone()),
+        Tool(p, Some(args)) => {
+            let dir = super::data_dir()
+                .ok_or_else(|| io::Error::other("数据目录不可用"))?
+                .join("dock-links");
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join(format!(
+                "{}-{}.lnk",
+                p.file_stem().unwrap_or_default().to_string_lossy(),
+                args.bytes().map(|c| format!("{c:02x}")).collect::<String>()
+            ));
+            let _com = ComGuard::enter();
+            unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                link.SetPath(PCWSTR(wide_path(p).as_ptr()))?;
+                link.SetArguments(PCWSTR(wide_str(args).as_ptr()))?;
+                link.cast::<IPersistFile>()?
+                    .Save(PCWSTR(wide_path(&path).as_ptr()), false)?;
+            }
+            Ok(path)
+        }
+        _ => Err(io::Error::other("该系统入口不能固定")),
+    }
+}
+pub fn open_with(app: &Path, file: &Path) -> io::Result<()> {
+    if !file.is_file() || !file.is_absolute() {
+        return Err(io::Error::other("文件不可用"));
+    }
+    let mut args = OsString::new();
+    let mut directory = None;
+    let executable = if app
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("lnk"))
+    {
+        let _com = ComGuard::enter();
+        let link =
+            load_shortcut(&wide_path(app)).ok_or_else(|| io::Error::other("快捷方式不可用"))?;
+        let mut buf = vec![0u16; 32768];
+        let value = |buf: &[u16]| {
+            OsString::from_wide(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())])
+        };
+        unsafe {
+            link.GetArguments(&mut buf)?;
+            args = value(&buf);
+            if link.GetWorkingDirectory(&mut buf).is_ok() && buf[0] != 0 {
+                directory = Some(PathBuf::from(value(&buf)));
+            }
+        }
+        shortcut_target(&link).ok_or_else(|| io::Error::other("无法解析应用目标"))?
+    } else {
+        app.to_owned()
+    };
+    if !executable
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+        || !executable.is_file()
+    {
+        return Err(io::Error::other("该应用不支持文件参数"));
+    }
+    if [
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "mshta.exe",
+    ]
+    .iter()
+    .any(|name| {
+        executable
+            .file_name()
+            .is_some_and(|f| f.eq_ignore_ascii_case(name))
+    }) {
+        return Err(io::Error::other("不支持将文件拖入脚本解释器"));
+    }
+    use std::os::windows::process::CommandExt;
+    let mut command = std::process::Command::new(&executable);
+    if !args.is_empty() {
+        command.raw_arg(args);
+    }
+    if let Some(dir) = directory
+        .as_deref()
+        .filter(|p| p.is_dir())
+        .or_else(|| executable.parent())
+    {
+        command.current_dir(dir);
+    }
+    command.arg(file).spawn().map(|_| ())
+}
+
 pub fn resolve_shortcut(path: &Path) -> Option<PathBuf> {
     if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
         let _com = ComGuard::enter();
