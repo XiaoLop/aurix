@@ -39,6 +39,8 @@ mod app_drop;
 mod app_index;
 mod capture;
 mod foreground;
+mod thumbnail;
+pub(crate) use thumbnail::DockPreview;
 mod layered_window;
 mod monitor;
 mod ocr;

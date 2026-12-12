@@ -88,6 +88,11 @@ impl WindowTarget {
         WindowContext::new(title, executable, aumid)
     }
 
+    pub(super) fn preview_handle(self) -> Option<HWND> {
+        let handle = self.handle as HWND;
+        (Self::from_handle(handle) == Some(self) && visible(handle)).then_some(handle)
+    }
+
     pub(crate) fn activate(self) -> bool {
         let handle = self.handle as HWND;
         if Self::from_handle(handle) != Some(self) || !visible(handle) {

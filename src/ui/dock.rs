@@ -39,6 +39,8 @@ const PANEL_RADIUS: u8 = 18;
 type LoadedPreviewIcon = (PathBuf, u32, Option<egui::ColorImage>);
 
 pub struct Dock {
+    pub preview: platform::DockPreview,
+    pub hovered_window: Option<(platform::WindowTarget, f32)>,
     running: HashMap<AppId, platform::WindowTarget>,
     active: Option<platform::WindowTarget>,
     pub target: Option<AppId>,
@@ -67,6 +69,8 @@ impl Default for Dock {
     fn default() -> Self {
         let (preview_icon_tx, preview_icon_rx) = mpsc::channel();
         Self {
+            preview: Default::default(),
+            hovered_window: None,
             running: HashMap::new(),
             active: None,
             target: None,
@@ -374,6 +378,7 @@ impl Dock {
         alpha: bool,
         mut drops: platform::AppDrops,
     ) -> Option<Action> {
+        self.hovered_window = None;
         if self.drain_preview_icons(ctx) {
             ctx.request_repaint_of(ViewportId::ROOT);
         }
@@ -738,6 +743,13 @@ impl Dock {
                             Target::Separator => None,
                         });
                         let hovered = enabled && self.dragging.is_none() && response.hovered();
+                        if hovered
+                            && self.panel.is_none()
+                            && !ui.input(|i| i.pointer.any_down())
+                            && let Some(&target) = self.running.get(&item.id)
+                        {
+                            self.hovered_window = Some((target, visual_row.center().y));
+                        }
                         let fallback = match item.target {
                             Target::Builtin(BuiltinApp::ThisPc) => Icon::Computer,
                             _ => Icon::Terminal,
@@ -789,7 +801,10 @@ impl Dock {
                         self.highlighted = None;
                         self.open_panel(ui, Panel::Manage(item.id), row.top() - bounds.top());
                     }
-                    response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if !self.running.contains_key(&item.id) || self.preview.failed() {
+                        response.on_hover_text(&item.name);
+                    }
                 }
 
                 if drop_boundary == catalog.items().len() {

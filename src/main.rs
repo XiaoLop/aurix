@@ -297,6 +297,7 @@ impl Launcher {
             self.set_invocation_target(None);
         }
         if !open {
+            self.dock.preview.clear();
             self.cancel_drag();
         }
         if open != self.motion.open {
@@ -692,6 +693,17 @@ impl eframe::App for Launcher {
                 )
             },
         );
+        let hover = self
+            .dock
+            .hovered_window
+            .filter(|_| {
+                self.motion.open
+                    && !dragging
+                    && dock_action.is_none()
+                    && !self.dock.has_menu_panel()
+            })
+            .map(|(target, y)| (target, dock_position + vec2(DOCK_WIDTH + 10., y)));
+        self.dock.preview.update(ctx, self.work_area, hover);
         let shelf_action = ctx.show_viewport_immediate(
             ViewportId::from_hash_of("aurix-shelf"),
             window(SHELF_TITLE, SHELF)
