@@ -325,6 +325,11 @@ impl Launcher {
         self.change_visibility(true, now);
     }
 
+    fn finish_command(&mut self, ctx: &Context, now: Instant) {
+        self.palette.finish_command(&self.plugins.read().unwrap(), ctx);
+        self.change_visibility(false, now);
+    }
+
     fn request_capture(&mut self, mode: ui::CaptureMode, now: Instant, ctx: &Context) {
         if self.capture.is_none() {
             self.pending_capture = Some(mode);
@@ -341,10 +346,9 @@ impl Launcher {
         let selection = match result {
             Ok(Some(platform::CaptureOutput::Image(selection))) => Some(selection),
             Ok(Some(platform::CaptureOutput::Color(text))) => {
-                if let Err(error) =
-                    arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text))
-                {
-                    platform::show_error(&format!("无法复制颜色：{error}"));
+                match platform::copy_command_result(text) {
+                    Ok(()) => self.finish_command(ctx, now),
+                    Err(error) => platform::show_error(&format!("无法复制颜色：{error}")),
                 }
                 return;
             }
@@ -357,6 +361,7 @@ impl Launcher {
         if let Some(selection) = selection {
             let image = Arc::new(selection.image);
             if matches!(selection.mode, ui::CaptureMode::Ocr | ui::CaptureMode::Translate) {
+                self.finish_command(ctx, now);
                 self.capture_result = Some(ui::CaptureResult::new(
                     ctx,
                     image,
@@ -371,10 +376,14 @@ impl Launcher {
                     .hotkey
                     .pin_capture(ctx, image, Some(selection.position))
                 {
-                    Ok(pin) => self.pinned_captures.push(pin),
+                    Ok(pin) => {
+                        self.pinned_captures.push(pin);
+                        self.finish_command(ctx, now);
+                    }
                     Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
                 }
             } else {
+                self.palette.finish_command(&self.plugins.read().unwrap(), ctx);
                 self.palette
                     .set_attachment(ctx, plugins::Attachment::Image(image));
                 self.change_visibility(true, now);
@@ -390,8 +399,7 @@ impl Launcher {
             ui::ImageAction::Pin => match self.hotkey.pin_capture(ctx, image, None) {
                 Ok(pin) => {
                     self.pinned_captures.push(pin);
-                    self.palette.remove_attachment();
-                    self.change_visibility(false, now);
+                    self.finish_command(ctx, now);
                 }
                 Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
             },
@@ -402,8 +410,7 @@ impl Launcher {
                     ui::CaptureMode::Ocr,
                     self.hotkey.work_area(),
                 ));
-                self.palette.remove_attachment();
-                self.change_visibility(false, now);
+                self.finish_command(ctx, now);
             }
             ui::ImageAction::SaveAttachment => match self.hotkey.save_capture(&image) {
                 Ok(Some(path)) => self
@@ -701,6 +708,7 @@ impl eframe::App for Launcher {
             self.work_area,
             self.motion.open && appearance.shelf,
         );
+        let settings_from_palette = matches!(action, Some(ui::Action::OpenSettings));
         action = panel_action
             .or(shelf_panel_action)
             .or(dock_action)
@@ -715,15 +723,17 @@ impl eframe::App for Launcher {
                     self.change_visibility(false, now);
                 }
             }
-            Some(ui::Action::CopyCommandResult(text)) => ctx.copy_text(text),
-            Some(ui::Action::CopyResponsiveResult(id, text)) => {
-                ctx.copy_text(text);
-                self.palette.record_command_use(&id);
+            Some(ui::Action::CompleteCommand) => self.finish_command(ctx, now),
+            Some(ui::Action::CopyCommandResult(id, text)) => {
+                if self.palette.copied(id, platform::copy_command_result(text)) {
+                    self.finish_command(ctx, now);
+                } else {
+                    ctx.request_repaint();
+                }
             }
             Some(ui::Action::SwitchWindow(target)) => {
                 if target.activate() {
-                    self.palette.clear_window_search();
-                    self.change_visibility(false, now);
+                    self.finish_command(ctx, now);
                 } else {
                     self.palette.show_window_switch_error();
                 }
@@ -737,10 +747,13 @@ impl eframe::App for Launcher {
                     self.plugin_settings.opened();
                 }
                 self.settings_center.open(self.work_area);
+                if settings_from_palette {
+                    self.finish_command(ctx, now);
+                }
             }
             Some(ui::Action::OpenSearchUrl(url)) => {
                 match platform::SearchTarget::Shell(url).launch() {
-                    Ok(_) => self.change_visibility(false, now),
+                    Ok(_) => self.finish_command(ctx, now),
                     Err(error) => self.palette.show_search_launch_error(&error),
                 }
                 ctx.request_repaint();
@@ -749,7 +762,7 @@ impl eframe::App for Launcher {
                 match target.launch() {
                     Ok(true) => {
                         self.palette.record_app_launch(&target);
-                        self.change_visibility(false, now);
+                        self.finish_command(ctx, now);
                     }
                     Ok(false) => {}
                     Err(error) => self.palette.show_app_launch_error(&name, &error),

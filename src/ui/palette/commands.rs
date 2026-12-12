@@ -101,6 +101,7 @@ struct Session {
     focus_on_open: bool,
     placed: bool,
     themed: bool,
+    copy_error: Option<String>,
     input_query: String,
     attachment_revision: u64,
 }
@@ -133,6 +134,7 @@ impl Session {
             focus_on_open: false,
             placed: false,
             themed: false,
+            copy_error: None,
             input_query,
             attachment_revision,
         }
@@ -240,6 +242,9 @@ impl Session {
             ViewportId::ROOT
         };
         self.ui.set_viewport(viewport);
+        if let Some(error) = &self.copy_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
         let can_detach =
             mode == PanelMode::Embedded && self.display == FrontendMode::EmbeddedOrDetached;
         self.with_host(
@@ -317,6 +322,23 @@ impl Commands {
         self.window_context.as_ref()
     }
 
+    pub(super) fn finish(&mut self, registry: &Registry, ctx: &Context) {
+        if let Some(session) = self.embedded.take() {
+            session.close(registry, ctx);
+        }
+        self.invalidate_result();
+        self.notice = None;
+        self.attachments.clear();
+        self.attachment_revision += 1;
+    }
+
+    // Each invocation owns a separate receiver. Dropping it cancels the old task
+    // and prevents late results from applying even if the same text is typed again.
+    pub(super) fn invalidate_result(&mut self) {
+        self.task = None;
+        self.status = None;
+    }
+
     pub(super) fn set_notice(&mut self, text: String) {
         self.notice = Some(text);
     }
@@ -353,6 +375,7 @@ impl Commands {
 
     pub fn remove_attachment(&mut self, index: usize) -> bool {
         if index < self.attachments.len() {
+            self.invalidate_result();
             self.attachments.remove(index);
             self.attachment_revision += 1;
             true
@@ -390,6 +413,7 @@ impl Commands {
 
     pub fn has_panel(&self) -> bool {
         self.embedded.is_some()
+            || matches!(self.status, Some(Status::Running(_) | Status::Result(_)))
     }
 
     pub(super) fn query_editor(&self) -> Option<QueryEditor> {
@@ -401,6 +425,9 @@ impl Commands {
     }
 
     pub(super) fn can_submit(&self) -> bool {
+        if matches!(self.status, Some(Status::Result(_))) {
+            return true;
+        }
         self.embedded
             .as_ref()
             .is_some_and(|session| session.ui.can_submit())
@@ -453,6 +480,7 @@ impl Commands {
         };
         self.notice = None;
         self.attachments.clear();
+        self.invalidate_result();
         self.attachments.push(Preview {
             attachment,
             pending: None,
@@ -564,15 +592,19 @@ impl Commands {
         self.task.as_ref().map(|_| PanelMode::Embedded)
     }
 
-    pub fn poll(&mut self, registry: &Registry, ctx: &Context) {
+    pub fn poll(&mut self, registry: &Registry, ctx: &Context) -> bool {
         for session in self.closing.drain(..) {
             session.close(registry, ctx);
         }
         let Some(running) = self.task.as_ref() else {
-            return;
+            return false;
         };
         loop {
-            let status = match running.task.events.try_recv() {
+            let event = running.task.events.try_recv();
+            if !matches!(event, Err(std::sync::mpsc::TryRecvError::Empty)) {
+                ctx.request_repaint();
+            }
+            let status = match event {
                 Ok(TaskEvent::Progress(message)) => {
                     self.status = Some(Status::Running(message));
                     continue;
@@ -592,19 +624,23 @@ impl Commands {
                     );
                     session.open(registry, ctx);
                     self.embedded = Some(session);
-                    return;
+                    return false;
                 }
                 Ok(TaskEvent::Result(text)) => Status::Result(text),
                 Ok(TaskEvent::Error(message)) => Status::Error(message),
                 Ok(TaskEvent::Cancelled) => Status::Notice("任务已取消。".into()),
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     Status::Error("命令执行已意外停止。".into())
                 }
             };
             self.task = None;
+            if matches!(&status, Status::Result(text) if text.is_empty()) {
+                self.status = None;
+                return true;
+            }
             self.status = Some(status);
-            return;
+            return false;
         }
     }
 
@@ -622,9 +658,7 @@ impl Commands {
                     self.detached.push(DetachedSession::new(session));
                     ui.ctx().request_repaint();
                 }
-                UiDirective::ClosePanel
-                | UiDirective::ClosePalette
-                | UiDirective::CopyAndClose(_) => {
+                UiDirective::ClosePanel => {
                     self.embedded.take().unwrap().close(registry, ui.ctx());
                     ui.ctx().request_repaint();
                 }
@@ -637,6 +671,7 @@ impl Commands {
             return UiDirective::None;
         };
         let mut dismiss = false;
+        let mut directive = UiDirective::None;
         ui.horizontal(|ui| {
             match status {
                 Status::Running(_) => {
@@ -650,8 +685,9 @@ impl Commands {
                 }
                 Status::Result(text) => {
                     ui.label("执行结果");
-                    if ui.small_button("复制结果").clicked() {
-                        ui.ctx().copy_text(text.clone());
+                    let copy = ui.add_enabled(input.enabled, egui::Button::new("复制结果").small());
+                    if input.enter || copy.clicked() {
+                        directive = UiDirective::CopyAndClose(text.clone());
                     }
                 }
                 Status::Notice(_) => {
@@ -680,15 +716,17 @@ impl Commands {
         if dismiss {
             self.status = None;
         }
-        UiDirective::None
+        directive
     }
 
     pub fn show_windows(
         &mut self,
         ctx: &Context,
         registry: &Arc<RwLock<Registry>>,
+        query_empty: bool,
         wake_launcher: &(impl Fn() + Send + Sync + Clone + 'static),
     ) -> (bool, bool) {
+        let idle = query_empty && self.attachments.is_empty() && self.status.is_none();
         let mut reattached = false;
         let mut close_palette = false;
         let mut changed = false;
@@ -702,8 +740,7 @@ impl Commands {
         for entry in sessions {
             if self.consume_finished_detached(
                 &entry,
-                registry,
-                ctx,
+                idle,
                 &mut reattached,
                 &mut close_palette,
             ) {
@@ -714,7 +751,7 @@ impl Commands {
             let title = entry.title.clone();
             let size = entry.window_size;
             let min_size = sdk::MIN_WINDOW_SIZE.min(size);
-            let can_reattach = self.embedded.is_none() && self.task.is_none();
+            let can_reattach = idle && self.embedded.is_none() && self.task.is_none();
             let window = borderless_viewport(&title, size, min_size);
             let placed = entry.is_placed();
             let duplicate_title = !placed && placed_titles.iter().any(|item| item == &title);
@@ -741,8 +778,7 @@ impl Commands {
             });
             if self.consume_finished_detached(
                 &entry,
-                registry,
-                ctx,
+                idle,
                 &mut reattached,
                 &mut close_palette,
             ) {
@@ -760,8 +796,7 @@ impl Commands {
     fn consume_finished_detached(
         &mut self,
         entry: &DetachedSession,
-        registry: &Arc<RwLock<Registry>>,
-        ctx: &Context,
+        idle: bool,
         reattached: &mut bool,
         close_palette: &mut bool,
     ) -> bool {
@@ -771,7 +806,7 @@ impl Commands {
             DetachedSlot::Closed {
                 close_palette: close,
             } => {
-                *close_palette |= *close;
+                *close_palette |= *close && idle && self.embedded.is_none();
                 true
             }
             DetachedSlot::Reattach(_) => {
@@ -783,7 +818,7 @@ impl Commands {
                 ) else {
                     unreachable!();
                 };
-                if self.embedded.is_none()
+                if idle && self.embedded.is_none()
                     && self.task.is_none()
                     && session.display == FrontendMode::EmbeddedOrDetached
                 {
@@ -794,7 +829,11 @@ impl Commands {
                     self.embedded = Some(session);
                     *reattached = true;
                 } else {
-                    session.close(&registry.read().unwrap(), ctx);
+                    // The launcher received a new draft while the viewport was returning.
+                    session.placed = false;
+                    session.focus_on_open = true;
+                    *guard = DetachedSlot::Open(session);
+                    return false;
                 }
                 true
             }
@@ -829,20 +868,14 @@ fn draw_detached_viewport(
             .open(&mut open)
             .default_size(size)
             .show(ctx, |ui| {
-                let directive = {
-                    let registry = registry.read().unwrap();
-                    session.draw(
-                        ui,
-                        &registry,
-                        PanelMode::Detached,
-                        FrameInput::ACTIVE,
-                        false,
-                    )
-                };
-                if let UiDirective::CopyAndClose(text) = &directive {
-                    ui.ctx().copy_text(text.clone());
-                }
-                directive
+                let registry = registry.read().unwrap();
+                session.draw(
+                    ui,
+                    &registry,
+                    PanelMode::Detached,
+                    FrameInput::ACTIVE,
+                    false,
+                )
             })
             .and_then(|response| response.inner);
         let directive = if open {
@@ -904,20 +937,14 @@ fn draw_detached_viewport(
         badge_icon,
         title,
         |ui| {
-            let directive = {
-                let registry = registry.read().unwrap();
-                session.draw(
-                    ui,
-                    &registry,
-                    PanelMode::Detached,
-                    FrameInput::ACTIVE,
-                    false,
-                )
-            };
-            if let UiDirective::CopyAndClose(text) = &directive {
-                ui.ctx().copy_text(text.clone());
-            }
-            directive
+            let registry = registry.read().unwrap();
+            session.draw(
+                ui,
+                &registry,
+                PanelMode::Detached,
+                FrameInput::ACTIVE,
+                false,
+            )
         },
     );
 
@@ -951,6 +978,15 @@ fn finish_detached_slot(
     ctx: &Context,
     wake_launcher: &impl Fn(),
 ) {
+    if let UiDirective::CopyAndClose(text) = &directive
+        && let Err(error) = crate::platform::copy_command_result(text.clone())
+    {
+        if let DetachedSlot::Open(session) = slot {
+            session.copy_error = Some(format!("复制失败，请重试：{error}"));
+        }
+        ctx.request_repaint();
+        return;
+    }
     let DetachedSlot::Open(session) = std::mem::replace(
         slot,
         DetachedSlot::Closed {

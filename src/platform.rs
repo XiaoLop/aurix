@@ -2,7 +2,10 @@ use std::{
     cell::{Cell, RefCell},
     io, ptr,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -74,6 +77,28 @@ use tray::{TRAY_COMMAND, Tray};
 // This Windows 11 attribute is newer than the SDK bindings in use.
 const DWMWA_REDIRECTIONBITMAP_ALPHA: u32 = 39;
 const AUTO_PASTE_WINDOW: Duration = Duration::from_secs(3);
+
+// All plugin viewports share the Windows clipboard with the launcher.
+static COMMAND_COPY: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn copy_command_result(text: String) -> Result<(), arboard::Error> {
+    arboard::Clipboard::new()?.set_text(text)?;
+    COMMAND_COPY.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Relaxed);
+    Ok(())
+}
+
+fn should_prefill(age: Duration, observed: u32, current: u32, command_copy: u32) -> bool {
+    age <= AUTO_PASTE_WINDOW && observed != 0 && observed == current && observed != command_copy
+}
+
+#[test]
+fn automatic_prefill_skips_only_the_command_write_and_stale_updates() {
+    assert!(!should_prefill(Duration::ZERO, 7, 7, 7));
+    assert!(should_prefill(Duration::ZERO, 8, 8, 7));
+    assert!(!should_prefill(Duration::ZERO, 8, 9, 7));
+    assert!(!should_prefill(Duration::from_secs(4), 8, 8, 7));
+    assert!(!should_prefill(Duration::ZERO, 0, 0, 7));
+}
 
 #[derive(Default)]
 pub struct HotkeyEvents {
@@ -354,10 +379,12 @@ impl Hotkey {
 
     pub(crate) fn recent_clipboard_input(&self) -> Option<Attachment> {
         let (changed_at, sequence) = self.events.clipboard_change.get()?;
-        if changed_at.elapsed() > AUTO_PASTE_WINDOW
-            || sequence == 0
-            || sequence != unsafe { GetClipboardSequenceNumber() }
-        {
+        if !should_prefill(
+            changed_at.elapsed(),
+            sequence,
+            unsafe { GetClipboardSequenceNumber() },
+            COMMAND_COPY.load(Ordering::Relaxed),
+        ) {
             return None;
         }
         let mut clipboard = arboard::Clipboard::new().ok()?;

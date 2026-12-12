@@ -65,7 +65,7 @@ fn detached_commands_open_with_their_original_input() {
             Some(PanelMode::Detached)
         ));
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            commands.show_windows(ctx, &registry, &|| {});
+            commands.show_windows(ctx, &registry, true, &|| {});
         });
         commands.detached.last().unwrap().with_open(|qr| {
             assert_eq!(qr.ui.editor_text(), Some(source));
@@ -80,7 +80,7 @@ fn detached_commands_open_with_their_original_input() {
         Some(PanelMode::Detached)
     ));
     let _ = ctx.run(egui::RawInput::default(), |ctx| {
-        commands.show_windows(ctx, &registry, &|| {});
+        commands.show_windows(ctx, &registry, true, &|| {});
     });
     commands.detached.last().unwrap().with_open(|qr_clip| {
         assert_eq!(qr_clip.ui.editor_text(), Some("https://example.com/clip"));
@@ -158,7 +158,7 @@ fn moving_a_session_preserves_identity_and_only_closing_cancels_its_task() {
     *directive.lock().unwrap() = UiDirective::Reattach;
     let _ = ctx.run(egui::RawInput::default(), |ctx| {
         let wake_flag = Arc::clone(&woke);
-        commands.show_windows(ctx, &registry, &move || {
+        commands.show_windows(ctx, &registry, true, &move || {
             wake_flag.store(true, Ordering::Relaxed);
         });
     });
@@ -171,4 +171,36 @@ fn moving_a_session_preserves_identity_and_only_closing_cancels_its_task() {
     draw_embedded(&mut commands);
     assert_eq!(*lifecycle.lock().unwrap(), ["open", "input", "close"]);
     assert!(cancellation.load(Ordering::Relaxed));
+}
+
+
+#[test]
+fn only_a_current_empty_success_completes_the_command() {
+    let registry = Registry::default();
+    let ctx = Context::default();
+    for (event, edited, complete) in [
+        (TaskEvent::Result(String::new()), false, true),
+        (TaskEvent::Result(String::new()), true, false),
+        (TaskEvent::Result("value".into()), false, false),
+        (TaskEvent::Cancelled, false, false),
+        (TaskEvent::Error("failed".into()), false, false),
+    ] {
+        let (task, sender) = Task::channel("test".into(), ctx.clone());
+        let target = CommandTarget {
+            id: registry.command_id("probe", "run"),
+            query: "original".into(),
+            attachments: vec![],
+            window: None,
+        };
+        let mut commands = Commands {
+            task: Some(Running { task, target }),
+            ..Default::default()
+        };
+        sender.send(event);
+        if edited {
+            commands.invalidate_result();
+        }
+        assert_eq!(commands.poll(&registry, &ctx), complete);
+        assert!(!commands.poll(&registry, &ctx));
+    }
 }

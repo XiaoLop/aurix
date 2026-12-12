@@ -63,6 +63,10 @@ struct PreviewTask {
 }
 
 impl ResponsiveCommands {
+    pub fn pending(&self) -> bool {
+        self.scheduled.is_some() || self.tasks.iter().any(|task| !task.obsolete)
+    }
+
     pub fn result(&self, id: &CommandId) -> Option<&Result<String, String>> {
         self.results.get(id).map(|(_, result)| result)
     }

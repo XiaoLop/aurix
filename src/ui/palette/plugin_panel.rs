@@ -276,7 +276,11 @@ impl DeclarativePanelUi {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("执行结果").strong());
                         if ui.small_button("复制结果").clicked() {
-                            ui.ctx().copy_text(result.clone());
+                            if mode == PanelMode::Embedded {
+                                event = UiDirective::CopyAndClose(result.clone());
+                            } else {
+                                ui.ctx().copy_text(result.clone());
+                            }
                         }
                     });
                     ui.add(egui::Label::new(result).wrap().selectable(true));

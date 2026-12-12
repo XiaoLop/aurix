@@ -39,7 +39,7 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 | 火山引擎（默认） | 开通 `volc.speech.mt`，在 AURIX 设置与工具中心的「插件与密钥」页填写并保存 API Key。下一次翻译会读取新值，留空保存可清除有效密钥。参阅[火山引擎机器翻译 API 文档](https://docs.volcengine.com/docs/doubao-voice/machine-translation-large-model-api-access-documentation?lang=zh)。 |
 | Azure Translator | 在 `.env` 中设置 `AURIX_AZURE_TRANSLATOR_KEY`。区域或多服务资源还需设置 `AURIX_AZURE_TRANSLATOR_REGION`。参阅 [Azure Translator v3 文档](https://learn.microsoft.com/azure/ai-services/translator/text-translation/reference/v3/translate)。 |
 
-在命令面板直接输入原文。匹配的应用排在「翻译」前面，可用方向键选中「翻译」并按回车打开面板。可以选择自动、简体中文、英语、日语或韩语。更改语种或服务后，面板用当前原文重新翻译。编辑原文仍按 0.5 秒防抖。译文就绪时，从原文输入框按回车或点「复制译文」可复制并清空输入。截图识别的译文页也提供同样选项。
+在命令面板直接输入原文。匹配的应用排在「翻译」前面，可用方向键选中「翻译」并按回车打开面板。可以选择自动、简体中文、英语、日语或韩语。更改语种或服务后，面板用当前原文重新翻译。编辑原文仍按 0.5 秒防抖。译文就绪时，从原文输入框按回车或点「复制译文」可复制，成功后关闭嵌入面板、清空输入并收起命令面板。截图识别的译文页也提供同样选项。
 
 原文会发送至所选服务。火山引擎每条文本上限为 1024 Tokens。设置中心保存密钥后会刷新翻译 Worker。
 
@@ -112,7 +112,7 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 
 声明 `window` 时，命令需要一个前台窗口上下文。宿主将它计入 `min` 和 `max`，并附在文件和图片附件之后。只声明 `appIds` 可筛选前台应用，例如 `{"appIds":["notepad.exe"],"max":0}`。需要在 Python 中读取窗口标题的命令可声明 `{"kinds":["window"],"appIds":["notepad.exe"],"min":1,"max":1}`。
 
-命令的 `trigger` 默认为 `invoke`，选中后才执行。设置为 `responsive` 后，命令匹配时会在输入短暂停顿后执行。返回文本会显示在命令列表中，空字符串隐藏此项，`PluginError` 显示为错误提示。响应式命令只应读取输入并计算结果，因为编辑查询时可能反复执行。当前宿主丢弃过期的预览，选中结果只会复制文本。
+命令的 `trigger` 默认为 `invoke`，选中后才执行。设置为 `responsive` 后，命令匹配时会在输入短暂停顿后执行。返回文本会显示在命令列表中，空字符串隐藏此项，`PluginError` 显示为错误提示。响应式命令只应读取输入并计算结果，因为编辑查询时可能反复执行。当前宿主丢弃过期的预览，确认复制成功后，命令面板会清空输入并自动收起。
 
 颜色类命令可以声明 `"preview": "color"`。当预览文本以 `#RRGGBB` 开头时，命令列表显示对应色块。
 

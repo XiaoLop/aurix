@@ -134,8 +134,8 @@ impl Candidate<'_> {
             Self::Command(command) => {
                 Some(Action::RunCommand(command.id.clone(), query.to_owned()))
             }
-            Self::Responsive(command, Ok(text)) => Some(Action::CopyResponsiveResult(
-                command.id.clone(),
+            Self::Responsive(command, Ok(text)) => Some(Action::CopyCommandResult(
+                Some(command.id.clone()),
                 text.clone(),
             )),
             Self::Responsive(_, Err(_)) => None,
@@ -237,6 +237,7 @@ pub struct Palette {
     viewport_height: f32,
     commands: Commands,
     responsive: ResponsiveCommands,
+    editing_preview: bool,
     app_icons: AppIcons,
     usage: SearchUsage,
     search_templates: SearchTemplates,
@@ -279,7 +280,7 @@ impl Palette {
         self.record_usage(target.usage_key());
     }
 
-    pub fn record_command_use(&mut self, id: &CommandId) {
+    fn record_command_use(&mut self, id: &CommandId) {
         self.record_usage(id.usage_key());
     }
 
@@ -308,9 +309,29 @@ impl Palette {
         self.running_windows = windows;
     }
 
-    pub fn clear_window_search(&mut self) {
+    pub fn finish_command(&mut self, registry: &Registry, ctx: &Context) {
+        self.commands.finish(registry, ctx);
         self.query.clear();
+        self.select_query = false;
+        self.selected = 0;
         self.selected_key = None;
+        self.first_visible = 0;
+        self.wheel_remainder = 0.0;
+        self.responsive = ResponsiveCommands::default();
+        self.editing_preview = false;
+        self.composing = false;
+        ctx.request_repaint();
+    }
+
+    pub fn copied(&mut self, id: Option<CommandId>, result: Result<(), arboard::Error>) -> bool {
+        if let Err(error) = result {
+            self.commands.set_notice(format!("复制失败，请重试：{error}"));
+            return false;
+        }
+        if let Some(id) = id {
+            self.record_command_use(&id);
+        }
+        true
     }
 
     pub fn show_window_switch_error(&mut self) {
@@ -328,7 +349,7 @@ impl Palette {
         wake_launcher: &(impl Fn() + Send + Sync + Clone + 'static),
     ) -> (bool, bool) {
         let (reattached, close_palette) =
-            self.commands.show_windows(ctx, registry, wake_launcher);
+            self.commands.show_windows(ctx, registry, self.query.is_empty(), wake_launcher);
         if reattached && let Some(text) = self.commands.editor_text() {
             self.query = text.to_owned();
             ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
@@ -422,11 +443,13 @@ impl Palette {
         if let Some(text) = self.commands.editor_text() {
             self.query = text.to_owned();
             ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
-        } else if self.commands.query_editor().is_none() {
-            self.query.clear();
         }
         self.record_usage(key);
-        mode == aurix_plugin_sdk::PanelMode::Detached
+        if mode == aurix_plugin_sdk::PanelMode::Detached {
+            self.finish_command(registry, ctx);
+            return true;
+        }
+        false
     }
 
     pub fn show_app_launch_error(&mut self, name: &str, error: &LaunchError) {
@@ -575,7 +598,14 @@ impl Palette {
         if !enabled {
             self.help_open = false;
         }
-        self.commands.poll(registry, ctx);
+        // A held Enter must not confirm a panel opened by the first keypress.
+        if enabled {
+            ctx.input_mut(|input| {
+                input.events.retain(|event| !matches!(event, egui::Event::Key {
+                    key: Key::Enter, repeat: true, ..
+                }));
+            });
+        }
         self.commands.update_previews(ctx, enabled);
         self.app_icons.poll(ctx);
         let ime_blocks_navigation = self.ime_blocks_navigation(ctx, enabled);
@@ -596,6 +626,7 @@ impl Palette {
             registry,
             ctx,
         );
+        self.editing_preview &= self.responsive.pending();
         let mut action = None;
         let action = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -958,6 +989,9 @@ impl Palette {
                             }
                             if input.changed() {
                                 inputs_changed = true;
+                                self.editing_preview |= matches!(
+                                    results.get(self.selected), Some(Candidate::Responsive(..))
+                                );
                                 if matches!(
                                     results.get(self.selected),
                                     Some(Candidate::Command(command) | Candidate::Responsive(command, _))
@@ -975,13 +1009,13 @@ impl Palette {
                                     pos2(island.left() + 16.0, island.top() + 99.0 + help_height),
                                     vec2((island.width() - 32.0).max(80.0), attachment_height),
                                 );
-                                inputs_changed |= body_ui
+                                let dismissed = body_ui
                                     .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
                                         ui.set_clip_rect(rect.intersect(body_rect));
                                         self.commands.draw_attachments(ui)
                                     })
                                     .inner;
-                                if inputs_changed {
+                                if dismissed {
                                     ctx.request_repaint();
                                 }
                             }
@@ -1008,6 +1042,9 @@ impl Palette {
                                 }
                             }
 
+                            if inputs_changed {
+                                self.commands.invalidate_result();
+                            }
                             let committed = enabled && !ime_blocks_navigation;
                             if showing_panel && committed {
                                 self.commands.input_changed(registry, ctx, &self.query);
@@ -1061,8 +1098,9 @@ impl Palette {
                                                 if !inputs_changed {
                                                     if self.selected != previous_selection || keys.0 != 0 || keys.1 != 0 {
                                                         self.selected_key = Some(results[self.selected].key());
+                                                        self.editing_preview = false;
                                                     }
-                                                    if keys.2 {
+                                                    if keys.2 && !self.editing_preview {
                                                         if let Some(fill) = results[self.selected].prefill() {
                                                             prefill_query = Some(fill.to_owned());
                                                         } else {
@@ -1201,6 +1239,7 @@ impl Palette {
                                                 }
                                                 if let Some(fill) = prefill_query {
                                                     self.query = fill;
+                                                    self.commands.invalidate_result();
                                                     self.selected = 0;
                                                     self.selected_key = None;
                                                     self.first_visible = 0;
@@ -1237,6 +1276,7 @@ impl Palette {
                                             pos2(island.left() + 20.0, footer_y + 20.0),
                                             Align2::LEFT_CENTER,
                                             match &results[self.selected] {
+                                                _ if self.editing_preview => "正在更新预览…",
                                                 Candidate::Responsive(_, Ok(_)) => "↑ ↓ / Tab  切换    ·    Enter  复制结果",
                                                 Candidate::Responsive(_, Err(_)) => "↑ ↓ / Tab  切换",
                                                 Candidate::SlashGuide(guide) if guide.fill.is_some() => {
@@ -1288,14 +1328,14 @@ impl Palette {
                                             enter: copy_enter && !inputs_changed,
                                         })
                                     }).inner;
-                                if directive != UiDirective::None && query_editor.is_some() {
+                                if directive == UiDirective::ClosePanel && query_editor.is_some() {
                                     self.query.clear();
                                     ctx.memory_mut(|memory| memory.request_focus(input_id));
                                     ctx.request_repaint();
                                 }
                                 match directive {
-                                    UiDirective::CopyAndClose(text) => action = Some(Action::CopyCommandResult(text)),
-                                    UiDirective::ClosePalette => action = Some(Action::Hide),
+                                    UiDirective::CopyAndClose(text) => action = Some(Action::CopyCommandResult(None, text)),
+                                    UiDirective::Detach | UiDirective::ClosePalette => action = Some(Action::CompleteCommand),
                                     _ => {}
                                 }
                             }
@@ -1308,24 +1348,9 @@ impl Palette {
             })
             .inner;
         self.app_icons.load_requested(ctx);
-        if matches!(
-            action,
-            Some(
-                Action::OpenIndexedApp(..)
-                    | Action::RunCommand(..)
-                    | Action::Capture(..)
-                    | Action::OpenSettings
-                    | Action::OpenSearchUrl(_)
-            )
-        ) {
-            if !matches!(&action, Some(Action::RunCommand(id, _)) if registry.frontend(id).is_some()) {
-                self.query.clear();
-            }
-            self.selected = 0;
-            self.selected_key = None;
-            self.first_visible = 0;
-            self.wheel_remainder = 0.0;
-            ctx.request_repaint();
+        // Apply edits first so a completion received in this frame cannot erase new input.
+        if self.commands.poll(registry, ctx) && enabled && action.is_none() {
+            return Some(Action::CompleteCommand);
         }
         action
     }
@@ -1679,6 +1704,17 @@ mod tests {
         input: egui::RawInput,
     ) -> Option<Action> {
         let mut action = None;
+        let mut input = input;
+        // Test key presses represent distinct taps unless a test explicitly holds Enter.
+        if input.events.iter().any(|e| matches!(e, egui::Event::Key {
+            key: Key::Enter, pressed: true, ..
+        })) {
+            let mut release = key(Key::Enter);
+            if let egui::Event::Key { pressed, .. } = &mut release {
+                *pressed = false;
+            }
+            input.events.push(release);
+        }
         let _ = ctx.run(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 384.0))),
@@ -1745,6 +1781,45 @@ mod tests {
     }
 
     #[test]
+    fn escape_retains_draft_and_completion_clears_attachments() {
+        let ctx = Context::default();
+        let registry = registry();
+        let mut palette = Palette { query: "draft".into(), ..Default::default() };
+        palette.set_attachment(&ctx, Attachment::Text("source".into()));
+        let _ = ctx.run(egui::RawInput {
+            events: vec![key(Key::Escape)],
+            ..Default::default()
+        }, |ctx| {
+            assert!(matches!(crate::ui::window_keys(ctx), Some(Action::Hide)));
+            palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, false, false, true);
+        });
+        palette.select_query_on_open();
+        palette.prefill_clipboard(&ctx, || panic!("must preserve draft"));
+        assert_eq!(palette.query, "draft");
+        assert!(palette.commands.has_text_attachment());
+        palette.finish_command(&registry, &ctx);
+        assert!(palette.query.is_empty());
+        assert!(palette.commands.attachments().is_empty());
+        assert!(!palette.select_query);
+    }
+
+    #[test]
+    fn held_enter_does_not_dispatch_again() {
+        let ctx = Context::default();
+        let registry = registry();
+        let mut palette = Palette { query: "/search test".into(), ..Default::default() };
+        for first in [true, false] {
+            let _ = ctx.run(egui::RawInput {
+                events: vec![key(Key::Enter)],
+                ..Default::default()
+            }, |ctx| {
+                let action = palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, true, true, true);
+                assert_eq!(matches!(action, Some(Action::OpenSearchUrl(_))), first);
+            });
+        }
+    }
+
+    #[test]
     fn settings_search_dispatches_the_shared_entry() {
         let registry = registry();
         for query in ["设置 AURIX", "shezhi", "SHEZHI"] {
@@ -1764,7 +1839,7 @@ mod tests {
                 },
             );
             assert!(matches!(action, Some(Action::OpenSettings)), "{query}");
-            assert!(palette.query.is_empty());
+            assert_eq!(palette.query, query);
         }
     }
 
@@ -1991,7 +2066,7 @@ mod tests {
             Some(Action::OpenSearchUrl(url))
                 if url == "https://www.bing.com/search?q=%E5%BD%93%E5%89%8D%E9%BB%84%E9%87%91%E7%9A%84%E4%BB%B7%E6%A0%BC"
         ));
-        assert!(palette.query.is_empty());
+        assert_eq!(palette.query, "/search  当前黄金的价格");
 
         let directory = std::env::temp_dir().join(format!(
             "aurix-slash-templates-fixture-{}",
@@ -2173,7 +2248,7 @@ mod tests {
             &mut palette,
             &registry,
             egui::RawInput {
-                events: vec![key(Key::Enter)],
+                events: vec![shift_tab.clone(), key(Key::Enter)],
                 ..Default::default()
             },
         );
@@ -2331,15 +2406,24 @@ mod tests {
         wait_for_translation(&mut palette);
         assert!(matches!(
             frame(&ctx, &mut palette, &registry, input(vec![key(Key::Enter)])),
-            Some(Action::CopyCommandResult(text)) if text == expected
+            Some(Action::CopyCommandResult(None, text)) if text == expected
         ));
+        assert!(palette.commands.has_panel());
+        assert!(!palette.query.is_empty());
+        assert!(!palette.copied(None, Err(arboard::Error::ClipboardOccupied)));
+        assert!(palette.commands.can_submit());
+        assert!(matches!(
+            frame(&ctx, &mut palette, &registry, input(vec![key(Key::Enter)])),
+            Some(Action::CopyCommandResult(None, text)) if text == expected
+        ));
+        palette.finish_command(&registry, &ctx);
         assert!(!palette.commands.has_panel());
         assert!(palette.query.is_empty());
     }
 
     #[test]
     #[ignore = "requires the Python runtime described in README"]
-    fn calculator_previews_latest_formula_and_enter_copies_without_clearing() {
+    fn calculator_keeps_formula_until_copy_succeeds() {
         use std::{
             thread,
             time::{Duration, Instant},
@@ -2353,7 +2437,7 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 frame(&ctx, palette, &registry, egui::RawInput::default());
-                if let Some(candidate) = palette.results(&registry, &[]).first() {
+                if let Some(candidate @ Candidate::Responsive(..)) = palette.results(&registry, &[]).first() {
                     assert_eq!(candidate.row().0, expected);
                     break;
                 }
@@ -2407,8 +2491,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(matches!(action, Some(Action::CopyResponsiveResult(_, text)) if text == "21"));
+        assert!(matches!(action, Some(Action::CopyCommandResult(Some(_), text)) if text == "21"));
         assert_eq!(palette.query, "1+20");
+        palette.finish_command(&registry, &ctx);
+        assert!(palette.query.is_empty());
+        assert!(palette.results(&registry, &[]).is_empty());
     }
 
     #[test]
@@ -2468,7 +2555,7 @@ mod tests {
                 Ok(expected) => {
                     assert_eq!(preview.as_deref(), Ok(expected), "{query}");
                     assert!(
-                        matches!(action, Some(Action::CopyResponsiveResult(selected, text)) if selected == id && text == expected),
+                        matches!(action, Some(Action::CopyCommandResult(Some(selected), text)) if selected == id && text == expected),
                         "{query}"
                     );
                     if query.starts_with("/color ") {
@@ -2545,7 +2632,7 @@ mod tests {
             [("type".into(), "docs".into()), ("q".into(), keyword.into())]
         );
         assert!(url.fragment().is_none());
-        assert!(palette.query.is_empty());
+        assert_eq!(palette.query, format!("/kb {keyword}"));
 
         std::fs::remove_file(config).unwrap();
         std::fs::remove_dir(directory).unwrap();
@@ -2602,7 +2689,7 @@ mod tests {
         assert!(
             matches!(action, Some(Action::OpenIndexedApp(target, _)) if target == apps[1].target)
         );
-        assert!(palette.query.is_empty());
+        assert_eq!(palette.query, "CODE");
     }
 
     #[test]
