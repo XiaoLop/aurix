@@ -22,6 +22,13 @@ use eframe::egui::{
     pos2, vec2,
 };
 
+use winit::{
+    application::ApplicationHandler,
+    event::{StartCause, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    window::WindowId,
+};
+
 const PALETTE: Vec2 = vec2(580.0, 384.0);
 const DOCK_WIDTH: f32 = 76.0;
 const SHELF: Vec2 = vec2(316.0, 424.0);
@@ -72,28 +79,77 @@ fn main() {
     };
     let invocation_target = platform::WindowTarget::current_external();
     let events = Rc::new(platform::HotkeyEvents::default());
-    let hook_events = Rc::clone(&events);
     let options = eframe::NativeOptions {
         viewport: window("AURIX", PALETTE)
             .with_drag_and_drop(true)
             .with_visible(open_at_start),
-        event_loop_builder: Some(Box::new(move |builder| hook_events.install(builder))),
         ..Default::default()
     };
-    if let Err(error) = eframe::run_native(
+    if let Err(error) = run_launcher(options, events, &instance, open_at_start, invocation_target) {
+        platform::show_error(&error.to_string());
+    }
+}
+
+fn run_launcher(
+    options: eframe::NativeOptions,
+    events: Rc<platform::HotkeyEvents>,
+    instance: &platform::SingleInstance,
+    open_at_start: bool,
+    invocation_target: Option<platform::WindowTarget>,
+) -> eframe::Result {
+    let mut builder = EventLoop::<eframe::UserEvent>::with_user_event();
+    Rc::clone(&events).install(&mut builder);
+    let event_loop = builder.build()?;
+    let app = eframe::create_native(
         "AURIX",
         options,
         Box::new(|cc| {
             Ok(Box::new(Launcher::new(
                 cc,
                 events,
-                &instance,
+                instance,
                 open_at_start,
                 invocation_target,
             )?))
         }),
-    ) {
-        platform::show_error(&error.to_string());
+        &event_loop,
+    );
+    event_loop.run_app(&mut LauncherEvents(app))?;
+    Ok(())
+}
+
+struct LauncherEvents<T>(T);
+
+impl<T: ApplicationHandler<eframe::UserEvent>> ApplicationHandler<eframe::UserEvent>
+    for LauncherEvents<T>
+{
+    fn new_events(&mut self, el: &ActiveEventLoop, cause: StartCause) {
+        // eframe polls after requesting a redraw. A hidden HWND may never receive
+        // WM_PAINT to reset it. Consume one poll, then let eframe schedule new work.
+        if cause == StartCause::Poll && el.control_flow() == ControlFlow::Poll {
+            el.set_control_flow(ControlFlow::Wait);
+        }
+        self.0.new_events(el, cause);
+    }
+
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        self.0.resumed(el);
+    }
+
+    fn suspended(&mut self, el: &ActiveEventLoop) {
+        self.0.suspended(el);
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        self.0.window_event(el, id, event);
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, event: eframe::UserEvent) {
+        self.0.user_event(el, event);
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.0.about_to_wait(el);
     }
 }
 
