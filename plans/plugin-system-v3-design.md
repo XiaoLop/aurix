@@ -2,7 +2,7 @@
 
 设计草案 · 2026-12-16 · 代码基线 `9d9d46c` · [分阶段改造计划](plugin-system-v3-roadmap.md)
 
-本文约定目标行为。第 1 节记录改造前基线。A1 已完成统一清单、发现与路由，见[A1 验收记录](plugin-system-a1-acceptance.md)。A2 已接入生命周期、管理页和可信开发目录，见[A2 自动化验收及未覆盖项](plugin-system-a2-acceptance.md)。A3 已接入独立配置、凭据管理、授权与翻译迁移，见[A3 验收记录](plugin-system-a3-acceptance.md)。后续阶段的能力仍以路线图为准。当前可运行的写法见[本地命令插件](../docs/plugins.md)和[插件交互说明](../docs/plugin-development.md)。V3 仅标识本轮设计稿。正式发布前只维护一套清单结构，开发目录和安装包共用校验规则。
+本文约定目标行为。第 1 节记录改造前基线。A1 已完成统一清单、发现与路由，见[A1 验收记录](plugin-system-a1-acceptance.md)。A2 已接入生命周期、管理页和可信开发目录，见[A2 自动化验收及未覆盖项](plugin-system-a2-acceptance.md)。A3 已接入独立配置、凭据管理、授权与翻译迁移，见[A3 验收记录](plugin-system-a3-acceptance.md)。A4 已接入截图翻译提供者选择与 Python 能力协议，见[A4 验收记录](plugin-system-a4-acceptance.md)。后续阶段的能力仍以路线图为准。当前可运行的写法见[本地命令插件](../docs/plugins.md)和[插件交互说明](../docs/plugin-development.md)。V3 仅标识本轮设计稿。正式发布前只维护一套清单结构，开发目录和安装包共用校验规则。
 
 ## 1. 现有能力与设计边界
 
@@ -130,7 +130,7 @@ def run(command_id, attachments, query, progress):
 | id | 必填 | 稳定身份。限 1–64 位小写 ASCII 字母、数字、连字符和下划线，首位为字母或数字。拒绝 Windows 保留设备名 |
 | name、version | 必填 | 非空展示名、SemVer 发布版本。名称允许变更，ID 变更视为新插件 |
 | description、author、category | 可选 | 简介、作者、分类。作者文本不代表来源已验证 |
-| icon、homepage | 可选 | 包内图标相对路径、用户主动打开的 HTTPS 主页。缺图回退通用图标 |
+| icon、homepage | 可选 | 内置图标标识或包内图标相对路径、用户主动打开的 HTTPS 主页。缺图回退通用图标 |
 | minAppVersion | 可选 | 最低应用版本，安装和每次加载时检查。缺省仍需支持所用清单及功能 |
 | commands | 必填 | 非空数组，同插件命令 ID 唯一。首版不支持纯后台服务 |
 | frontend、backend | 各默认 none | 组合见第 2 节，不能同时为空 |
@@ -203,7 +203,7 @@ def run(command_id, attachments, query, progress):
 
 每个能力声明 `id`、整数 `version`、所属 `command` 和导出的 `method`。由宿主定义输入输出协议。首个协议 `text.translate@1` 接收 source、sourceLanguage、targetLanguage，返回 translation 文本。适配器处理内置服务的参数差异。服务调用按能力协议校验，无需伪造搜索输入。
 
-截图翻译优先使用用户已选、已启用且兼容的提供者。首次出现多个提供者时由用户选择。已选服务不可用时提示重新选择，避免把文本自动发送给另一服务。无提供者时保留 OCR 文本和复制操作。界面可用性与服务注册分开，首期仅宿主可发起服务调用。
+截图翻译优先使用用户已选、已启用且兼容的提供者。首次出现多个提供者时由用户选择。只有唯一内置提供者可自动使用。显式选择持久化插件 ID、来源、命令和方法，变更后需要重新确认。已选服务不可用时提示重新选择，避免把文本自动发送给另一服务。无提供者时保留 OCR 文本和复制操作。界面可用性与服务注册分开，首期仅宿主可发起服务调用。
 
 ## 5. 运行协议与生命周期
 

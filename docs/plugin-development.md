@@ -69,3 +69,36 @@
 ## 本地验证
 
 用带表单的插件验证功能面板。在嵌入式功能面板提交表单并查看进度，再通过「在新窗口打开」确认表单值、任务和结果可以继续使用。计算器验证响应式命令，应用启动验证无结果命令。
+
+## 翻译能力接口
+
+宿主通过 `text.translate@1` 获取译文。新提供者只需清单和 Python 入口，无需注册 Rust 界面。把下面的声明放入 `plugin.json` 顶层。`command` 必须引用本插件的已有命令。`method` 对应 Python 的 `METHODS` 字典键。当前每个插件最多声明一个此版本的能力。
+
+```json
+{
+  "capabilities": [
+    {"id":"text.translate", "version":1, "command":"preview", "method":"local_echo"}
+  ]
+}
+```
+
+| 项目 | 约定 |
+| --- | --- |
+| 输入 | `source` 是非空原文，保留换行和空格。`sourceLanguage` 当前为 `auto`。`targetLanguage` 支持 `auto`、`zh`、`en`、`ja`、`ko` |
+| 正常返回 | 返回含非空字符串 `translation` 的 JSON 对象。截图译文只采用最终结果 |
+| 进度与流 | `reporter.progress(message)` 报告文字，`reporter.stream(chunk)` 发布 JSON 中间值。两者都不能替代最终返回值 |
+| 错误 | 抛出 `xl_tools_runtime.protocol.PluginError` 给出可公开的提示。未导出方法、超时、无效译文均显示失败，不切换其他插件 |
+| 取消 | 宿主取消排队或在途请求，丢弃迟到结果。运行中的 Python 进程可能被终止，不能依赖清理回调。已发出的网络请求无法撤回 |
+
+截图宿主按选择和权限调用导出方法，不运行命令搜索。内置翻译保留原有 `configured_services` 和 `translate`，由适配器处理服务选择。新提供者无需实现服务列表。当前没有开放插件间调用。
+
+### 离线验证示例
+
+1. 关联 [local-translate](../examples/local-translate/)，在「配置与权限」中允许运行，设置前缀并保存。普通命令 `/local hello` 使用 `run`，截图翻译使用 `METHODS["local_echo"]`。两个入口读取同一个 `get_setting("prefix")`。
+2. 将模拟耗时设为 5 秒，选为截图提供者。打开译文页后，在等待期间改动识别文字并重新查看译文，确认只显示最终原文对应的结果。禁用该插件，确认仍能复制原文。测试结束后可重新选回内置翻译。
+3. 关联 [live-form](../examples/live-form/)，开启「默认区分大小写」并授权。输入「实时筛选示例」，用 `APPLE` 筛选，切换大小写选项并重置。`run_panel` 和 `on_action` 通过 `reporter.view` 更新控件，重置沿用插件设置。
+4. 其他示例包括 [普通响应式命令](../examples/uppercase/) 和 [面板按钮动作](../examples/panel-demo/)。原有入口继续可用。
+
+### 内置资源维护
+
+[内置资源列表](../plugins/bundled.json) 指定保留 ID 与可选默认快捷工具。宿主、Windows 安装资源暂存和面板基准共用此表。新增内置插件时检查目录名、清单 ID、默认快捷入口和运行时依赖。开发目录不加入此表。

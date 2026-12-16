@@ -40,9 +40,19 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 | 火山引擎（默认） | 开通 `volc.speech.mt`，在 AURIX 设置与工具中心的「插件与密钥」页填写并保存 API Key。下一次翻译会读取新值，留空保存保留原值，点「清除此密钥」后保存才能清除。参阅[火山引擎机器翻译 API 文档](https://docs.volcengine.com/docs/doubao-voice/machine-translation-large-model-api-access-documentation?lang=zh)。 |
 | Azure Translator | 在翻译插件的「配置与权限」中填写 Azure Translator Key，区域或多服务资源还需填写 Azure 区域。参阅 [Azure Translator v3 文档](https://learn.microsoft.com/azure/ai-services/translator/text-translation/reference/v3/translate)。 |
 
-在命令面板直接输入原文。匹配的应用排在「翻译」前面，可用方向键选中「翻译」并按回车打开面板。可以选择自动、简体中文、英语、日语或韩语。更改语种或服务后，面板用当前原文重新翻译。编辑原文仍按 0.5 秒防抖。译文就绪时，从原文输入框按回车或点「复制译文」可复制，成功后关闭嵌入面板、清空输入并收起命令面板。截图识别的译文页也提供同样选项。
+在命令面板直接输入原文。匹配的应用排在「翻译」前面，可用方向键选中「翻译」并按回车打开面板。可以选择自动、简体中文、英语、日语或韩语。更改语种或服务后，面板用当前原文重新翻译。编辑原文仍按 0.5 秒防抖。译文就绪时，从原文输入框按回车或点「复制译文」可复制，成功后关闭嵌入面板、清空输入并收起命令面板。截图识别的译文页使用当前选定的提供者。
 
 原文会发送至所选服务。火山引擎每条文本上限为 1024 Tokens。设置中心保存密钥后会刷新翻译 Worker。
+
+### 截图翻译提供者
+
+在「设置与工具中心 → 插件与密钥 → 截图翻译提供者」中选择插件。截图窗口正在显示译文时，切换会取消旧请求，并将当前识别文字发给新选择的插件。请先确认插件可信。识别文字页始终可以查看、编辑和复制原文。
+
+- 未保存选择时，只有单个内置提供者才自动使用。出现多个声明时需要选择，即使其中一个已禁用。开发插件即使是唯一提供者也需要明确选择。
+- 选择按插件 ID、来源、命令和方法保存。禁用、移除、撤销授权或入口改变后会提示重新选择。失败时不会尝试其他插件。重新启用原提供者后可继续使用。
+- 这项选择只控制截图翻译。命令面板和已固定的快捷工具仍打开各自对应的插件。火山引擎与 Azure 是内置翻译插件内部的服务选项。
+
+可关联 [本地模拟翻译](../examples/local-translate/) 验证接入。授权后先输入 `/local hello`，再选择它作为截图翻译提供者。默认结果为「本地 · 原文」。它只回显文字，便于离线验证协议。开发步骤见[翻译能力接口](plugin-development.md#翻译能力接口)。
 
 ### 插件环境变量
 
@@ -133,7 +143,7 @@ settings = get_settings()  # 只读映射，多选返回元组
 ```
 
 - 旧清单删除 `schemaVersion` 和 `priority`，补齐 `name` 与 SemVer `version`。原顶层 `runtime`、`entry` 移入 `backend`。返回视图的 Python 插件指定 `frontend.kind` 为 `declarative`。保留插件和命令 ID 可继续使用原快捷键。
-- `description`、`author`、`category`、`icon`、HTTPS `homepage`、SemVer `minAppVersion` 可选。命令可有自己的 `icon`。图标和入口使用包内相对路径，不允许链接跳转。A1 校验图标路径，列表沿用通用图标。
+- `description`、`author`、`category`、`icon`、HTTPS `homepage`、SemVer `minAppVersion` 可选。命令可有自己的 `icon`。图标可以使用 `builtin:languages`、`builtin:qr`、`builtin:terminal`、`builtin:code`。命令优先使用自己的图标，缺省继承插件图标。包内图标路径仍校验相对路径和链接，目前显示通用图标。命令可用 `shortTitle` 设置快捷工具和网址附件候选的短标题。
 - [JSON Schema](plugin.schema.json)用于编辑器结构检查。安装开发依赖 `jsonschema` 后执行 `python scripts/check_plugin_schema.py`。文件存在性、原生工厂、版本兼容、命令引用、正则语义等由宿主最终校验。
 - 发现记录区分内置、已安装和开发目录。当前应用启动时扫描内置根目录与已关联的开发目录。包安装和 WebView 尚未开放。未知字段会导致该插件加载失败。
 
