@@ -22,7 +22,7 @@ pub(super) fn fingerprint(root: &Path) -> Result<u64, String> {
             let path = item.path();
             if matches!(
                 name.to_str(),
-                Some(".git" | ".venv" | "__pycache__" | ".pytest_cache" | "plugin-data" | ".env")
+                Some("dist" | ".git" | ".venv" | "__pycache__" | ".pytest_cache" | "plugin-data" | ".env")
             ) || path.extension().is_some_and(|ext| ext == "pyc")
             {
                 continue;

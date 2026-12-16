@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AURIX A4",
+  "title": "AURIX B1",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -55,6 +55,14 @@
     },
     "backend": {
       "$ref": "#/$defs/backend"
+    },
+    "resources": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/path",
+        "pattern": "^[^\\\\]+$"
+      }
     },
     "capabilities": {
       "type": "array", "maxItems": 1,

@@ -193,6 +193,8 @@ impl Eq for Plugin {}
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Manifest {
     #[serde(default)]
+    resources: Vec<String>,
+    #[serde(default)]
     capabilities: Vec<capability::Capability>,
     #[serde(default)]
     settings: Vec<preferences::Field>,

@@ -57,6 +57,17 @@ pub(super) fn read_manifest(root: &Path, id: &mut Option<String>) -> Result<Mani
                     .unwrap_or("");
                 format!("{} {cmd} {e}，请检查清单字段及宿主兼容性", value["id"])
             })?;
+    let mut resources = std::collections::HashSet::new();
+    for (i, name) in m.resources.iter().enumerate() {
+        let path = Path::new(name);
+        if name.contains('\\') || !resources.insert(name.to_lowercase()) {
+            return Err(format!("resources[{i}]: 使用 / 分隔且不能重复"));
+        }
+        check_path(root, path).map_err(|e| format!("resources[{i}]: {e}"))?;
+        if !root.join(path).exists() {
+            return Err(format!("resources[{i}]: 缺少资源 {name}"));
+        }
+    }
     capability::validate(&m)?;
     preferences::validate(&m.settings, &m.permissions)?;
     if !aurix_plugin_sdk::valid_plugin_id(&m.id) {

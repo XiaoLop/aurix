@@ -1,4 +1,4 @@
-"""Check shared A1 manifest fixtures with jsonschema (development only)."""
+"""Check shared manifest fixtures with jsonschema (development only)."""
 import json
 from pathlib import Path
 

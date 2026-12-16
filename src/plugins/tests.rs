@@ -101,6 +101,25 @@ fn a1_invalid_quick_tools_report_the_source_field() {
 }
 
 #[test]
+fn b1_resources_are_required_and_dist_does_not_reload_workers() {
+    let root = TaskFiles::for_test();
+    let mut data = manifest("sample", "main.py", serde_json::json!([{"id":"run","title":"Run"}]));
+    data["resources"] = serde_json::json!(["assets/hello.txt"]);
+    fixture(root.path(), "sample", data);
+    let dir = root.path().join("sample");
+    let ui = UiRegistry::built_in();
+    assert!(Plugin::load(&dir, &ui).err().unwrap().contains("resources"));
+    fs::create_dir(dir.join("assets")).unwrap();
+    fs::write(dir.join("assets/hello.txt"), "hello").unwrap();
+    let before = Plugin::load(&dir, &ui).unwrap();
+    fs::create_dir(dir.join("dist")).unwrap();
+    fs::write(dir.join("dist/sample.aurix"), "build").unwrap();
+    assert!(before == Plugin::load(&dir, &ui).unwrap());
+    fs::write(dir.join("assets/hello.txt"), "world").unwrap();
+    assert!(before != Plugin::load(&dir, &ui).unwrap());
+}
+
+#[test]
 fn a2_helper_edit_changes_content_fingerprint() {
     let root = TaskFiles::for_test();
     fixture(
