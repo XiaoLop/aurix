@@ -1,4 +1,5 @@
 """Select a bounded, portable payload. No directory is included implicitly."""
+
 import re
 import stat
 import unicodedata
@@ -11,12 +12,33 @@ MAX_EXPANDED = 500 * 1024**2
 MAX_ARCHIVE = 100 * 1024**2
 MAX_MANIFEST = 1024**2
 MAX_PATH = 240
-RESERVED = {"checksums.json", "signature.json", "signature.sig", "plugin-data", "plugin-runtime",
-            "dist", "build", "target", "venv", "node_modules", "__pycache__", "wheels", "cache",
-            "config.json", "settings.json", "config.local.json", "local.settings.json", "pyproject.toml", "pipfile"}
+RESERVED = {
+    "checksums.json",
+    "signature.json",
+    "signature.sig",
+    "plugin-data",
+    "plugin-runtime",
+    "dist",
+    "build",
+    "target",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    "wheels",
+    "cache",
+    "config.json",
+    "settings.json",
+    "config.local.json",
+    "local.settings.json",
+    "pyproject.toml",
+    "pipfile",
+}
 SUFFIXES = {".py", ".txt", ".md", ".json", ".csv", ".toml", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".svg"}
-DEVICE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])", re.I)
-PRIVATE = re.compile(r"(?:^|[._-])(?:secrets?|credentials?|tokens?|passwords?|api[_-]?keys?|private[_-]?keys?|env)(?:[._-]|$)", re.I)
+DEVICE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])", re.IGNORECASE)
+PRIVATE = re.compile(
+    r"(?:^|[._-])(?:secrets?|credentials?|tokens?|passwords?|api[_-]?keys?|private[_-]?keys?|env)(?:[._-]|$)",
+    re.IGNORECASE,
+)
 
 
 def normalized(name):
@@ -27,17 +49,28 @@ def check_name(name):
     if len(name.encode("utf-16-le")) > MAX_PATH * 2:
         raise ValueError(f"路径过长 {name}")
     for part in name.split("/"):
-        if (not part or part in (".", "..") or part.endswith((" ", "."))
-                or re.search(r'[\x00-\x1f<>:"\\|?*]', part) or DEVICE.fullmatch(part.split(".")[0].rstrip())):
+        if (
+            not part
+            or part in (".", "..")
+            or part.endswith((" ", "."))
+            or re.search(r'[\x00-\x1f<>:"\\|?*]', part)
+            or DEVICE.fullmatch(part.split(".")[0].rstrip())
+        ):
             raise ValueError(f"越界或无效路径 {name}")
-        if (part.startswith(".") or part.casefold() in RESERVED or PRIVATE.search(part)
-                or part.casefold().endswith((".local.json", ".local.toml"))
-                or part.casefold().startswith(("requirements", "id_rsa", "id_ed25519"))):
+        if (
+            part.startswith(".")
+            or part.casefold() in RESERVED
+            or PRIVATE.search(part)
+            or part.casefold().endswith((".local.json", ".local.toml"))
+            or part.casefold().startswith(("requirements", "id_rsa", "id_ed25519"))
+        ):
             raise ValueError(f"禁止包含凭据、本机配置或保留目录 {name}")
 
 
 def check_file(name):
     check_name(name)
+    if name != "plugin.json" and PurePosixPath(name).name.casefold() == "plugin.json":
+        raise ValueError(f"只允许根目录包含 plugin.json，发现 {name}")
     if PurePosixPath(name).suffix.lower() not in SUFFIXES:
         raise ValueError(f"不支持的文件类型 {name}")
 
@@ -55,6 +88,7 @@ def declarations(doc):
     paths = sorted(required) + resources
     if len({normalized(p) for p in paths}) != len(paths):
         raise ValueError("resources 与入口、图标或其他资源重名")
+    # A declared directory may contain an automatically included icon or entry.
     return required, resources
 
 
@@ -69,7 +103,7 @@ def check_payload(doc, files):
     for name in files:
         check_file(name)
         parts = name.split("/")
-        matches = int(name in required)
+        matches = 0
         for i in range(1, len(parts) + 1):
             prefix = "/".join(parts[:i])
             if seen.setdefault(normalized(prefix), prefix) != prefix or (prefix != name and prefix in files):
@@ -77,7 +111,7 @@ def check_payload(doc, files):
             if prefix in paths:
                 used.add(prefix)
                 matches += 1
-        if matches != 1:
+        if matches > 1 or (not matches and name not in required):
             raise ValueError(f"未声明或重复纳入资源 {name}")
     if missing := paths - used:
         raise ValueError(f"缺少资源或目录为空 {min(missing)}")
@@ -86,8 +120,13 @@ def check_payload(doc, files):
 
 def inspect_path(path):
     meta = path.lstat()
-    if stat.S_ISLNK(meta.st_mode) or getattr(meta, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+    if (
+        stat.S_ISLNK(meta.st_mode)
+        or getattr(meta, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
         raise ValueError(f"禁止链接或重解析点 {path}")
+    if stat.S_ISREG(meta.st_mode) and meta.st_nlink > 1:
+        raise ValueError(f"禁止多重硬链接 {path}")
     if not stat.S_ISDIR(meta.st_mode) and not stat.S_ISREG(meta.st_mode):
         raise ValueError(f"只允许普通文件和目录 {path}")
     return meta
@@ -108,6 +147,8 @@ def directory(root):
     files = {}
     total = 0
 
+    required = set()
+
     def add(path, name, recursive=False):
         nonlocal total
         check_name(name)
@@ -120,6 +161,8 @@ def directory(root):
             return
         check_file(name)
         if name in files:
+            if recursive and name in required:
+                return
             raise ValueError(f"重复纳入文件 {name}")
         if len(files) + 2 > MAX_FILES:
             raise ValueError(f"文件数量超限 {name}")

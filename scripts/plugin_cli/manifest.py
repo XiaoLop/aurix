@@ -1,4 +1,5 @@
 """Static checks shared by directory previews and archived payloads."""
+
 import ast
 import json
 import math
@@ -6,6 +7,7 @@ import re
 import sys
 import tomllib
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator
 from pydantic_core import SchemaError, SchemaValidator
@@ -29,8 +31,9 @@ def unique_object(items):
 
 def decode(data, name):
     try:
-        return json.loads(data.decode("utf-8"), object_pairs_hook=unique_object,
-                          parse_constant=finite, parse_float=finite)
+        return json.loads(
+            data.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=finite, parse_float=finite
+        )
     except (ValueError, RecursionError) as error:
         raise ValueError(f"{name} 无效 JSON，{error}") from error
 
@@ -54,15 +57,19 @@ def check_settings(fields):
         if key in keys:
             raise ValueError(f"settings[{i}].key 重复")
         keys.add(key)
-        if env and (env in names or env.startswith("PYTHON") or env in {
-                "PATH", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "COMSPEC"}):
+        if env and (
+            env in names
+            or env.startswith("PYTHON")
+            or env in {"PATH", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "COMSPEC"}
+        ):
             raise ValueError(f"settings[{i}].env 重复或保留")
         names.add(env)
         options = [o["value"] for o in field.get("options", [])]
         if len(set(options)) != len(options):
             raise ValueError(f"settings[{i}].options 重复")
-        if ("min" in field or "max" in field) and (kind != "number" or
-                field.get("min", -float("inf")) > field.get("max", float("inf"))):
+        if ("min" in field or "max" in field) and (
+            kind != "number" or field.get("min", -float("inf")) > field.get("max", float("inf"))
+        ):
             raise ValueError(f"settings[{i}] 数值范围无效")
         if "maxLength" in field and kind not in ("string", "secret", "textarea"):
             raise ValueError(f"settings[{i}].maxLength 仅适用于文本")
@@ -73,16 +80,26 @@ def check_settings(fields):
             case "select":
                 valid = value in options
             case "multiselect":
-                valid = (isinstance(value, list) and all(v in options for v in value)
-                         and len(set(value)) == len(value) and (value or not field.get("required")))
+                valid = (
+                    isinstance(value, list)
+                    and all(v in options for v in value)
+                    and len(set(value)) == len(value)
+                    and (value or not field.get("required"))
+                )
             case "number":
-                valid = type(value) in (float, int) and field.get("min", value) <= value <= field.get("max", value)
+                valid = type(value) in (float, int) and field.get("min", value) <= value <= field.get(
+                    "max", value
+                )
             case "boolean":
                 valid = isinstance(value, bool)
             case _:
-                valid = (isinstance(value, str) and "\0" not in value and len(value) <= field.get("maxLength", sys.maxsize)
-                         and (kind == "textarea" or not re.search(r"[\r\n]", value))
-                         and (value.strip() or not field.get("required")))
+                valid = (
+                    isinstance(value, str)
+                    and "\0" not in value
+                    and len(value) <= field.get("maxLength", sys.maxsize)
+                    and (kind == "textarea" or not re.search(r"[\r\n]", value))
+                    and (value.strip() or not field.get("required"))
+                )
         if not valid:
             raise ValueError(f"settings[{i}].default 无效")
 
@@ -90,7 +107,7 @@ def check_settings(fields):
 def manifest(data):
     doc = decode(data, "plugin.json")
     if not isinstance(doc, dict):
-        raise ValueError("plugin.json 必须是对象")
+        raise ValueError("plugin.json 必须是对象")  # noqa: TRY004
     backend, frontend = doc.get("backend"), doc.get("frontend")
     if isinstance(frontend, dict) and frontend.get("kind") == "webview":
         raise ValueError("frontend.kind 暂不支持 WebView")
@@ -110,6 +127,8 @@ def manifest(data):
                 raise ValueError(f"{key} 超出 SemVer 范围")
             if key == "minAppVersion" and version > APP:
                 raise ValueError(f"minAppVersion 高于当前宿主 {APP}")
+    if "homepage" in doc and not urlsplit(doc["homepage"]).hostname:
+        raise ValueError("homepage 缺少主机名")
     ids = set()
     for i, cmd in enumerate(doc["commands"]):
         if cmd["id"] in ids:
@@ -124,6 +143,8 @@ def manifest(data):
             except SchemaError as error:
                 raise ValueError(f"commands[{i}].match.query 无效 Rust 正则，{error}") from error
         attachments = rules.get("attachments", {})
+        if any("/" in ext or "\\" in ext or ext.strip() != ext for ext in attachments.get("extensions", [])):
+            raise ValueError(f"commands[{i}].match.attachments.extensions 包含路径或空白")
         if attachments.get("min", 0) > attachments.get("max", sys.maxsize):
             raise ValueError(f"commands[{i}].match.attachments.max 小于 min")
     for cap in doc.get("capabilities", []):
@@ -155,8 +176,23 @@ def check_python(files, entry):
                 imports = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and not node.level:
                 imports = [node.module]
+            elif isinstance(node, ast.Call) and (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "__import__"
+                or isinstance(node.func, ast.Attribute)
+                and node.func.attr == "import_module"
+            ):
+                if (
+                    not node.args
+                    or not isinstance(node.args[0], ast.Constant)
+                    or not isinstance(node.args[0].value, str)
+                ):
+                    raise ValueError(f"{name} 第 {node.lineno} 行无法静态确定动态导入")
+                imports = [node.args[0].value]
             else:
                 continue
             for module in imports:
                 if module.split(".")[0] not in allowed:
-                    raise ValueError(f"{name} 第 {node.lineno} 行缺少 {module}，请声明本地 resources，B1 不支持第三方依赖")
+                    raise ValueError(
+                        f"{name} 第 {node.lineno} 行缺少 {module}，请声明本地 resources，B1 不支持第三方依赖"
+                    )

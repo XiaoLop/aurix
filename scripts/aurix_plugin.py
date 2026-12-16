@@ -3,13 +3,14 @@
 # dependencies = ["jsonschema==4.26.0", "semver==3.0.4", "pydantic-core==2.50.5"]
 # ///
 """Developer-only entry point. Run with uv run scripts/aurix_plugin.py."""
+
 import argparse
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import zipfile
+from pathlib import Path
 
 from plugin_cli import archive, payload
 from plugin_cli.manifest import ROOT, check_id
@@ -20,10 +21,13 @@ def create(name, template):
     root = Path(name)
     keyword = "/" + name
     doc = {
-        "id": name, "name": name, "version": "0.1.0",
+        "id": name,
+        "name": name,
+        "version": "0.1.0",
         "backend": {"runtime": "python", "entry": "main.py"},
-        "commands": [{"id": "run", "title": name, "keywords": [keyword],
-                      "match": {"attachments": {"max": 0}}}],
+        "commands": [
+            {"id": "run", "title": name, "keywords": [keyword], "match": {"attachments": {"max": 0}}}
+        ],
     }
     if template == "form":
         sample = ROOT / "examples/live-form"
@@ -36,8 +40,9 @@ def create(name, template):
     source = (sample / "main.py").read_text(encoding="utf-8")
     root.mkdir()
     (root / "main.py").write_text(source, encoding="utf-8", newline="\n")
-    (root / "plugin.json").write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n",
-                                      encoding="utf-8", newline="\n")
+    (root / "plugin.json").write_text(
+        json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
     return root
 
 
@@ -49,18 +54,37 @@ def run_dev(root, doc, args):
     if command not in {cmd["id"] for cmd in doc["commands"]}:
         raise ValueError(f"未知命令 {command}")
     settings = {field["key"]: field["default"] for field in doc.get("settings", []) if "default" in field}
-    body = dict(version=1, requestId="dev", commandId=command, query=args.query, attachments=[],
-                configuration={"settings": settings, "environment": {}})
+    body = {
+        "version": 1,
+        "requestId": "dev",
+        "commandId": command,
+        "query": args.query,
+        "attachments": [],
+        "configuration": {"settings": settings, "environment": {}},
+    }
     entry = root / doc["backend"]["entry"]
     env = {k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP"}}
     # Direct invocation deliberately bypasses candidate matching, never loading user preferences.
     print("仅调试可信代码，Python 无沙箱。使用清单默认值。", flush=True)
-    result = subprocess.run([
-        sys.executable, "-I", "-B", "-S", "-c",
-        "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('xl_tools_runtime',run_name='__main__')",
-        str(ROOT / "python"), "--entry", str(entry),
-    ], cwd=root, env=env, input=json.dumps(body).encode() + b"\n", capture_output=True,
-        timeout=doc["backend"].get("timeout", 60))
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-S",
+            "-c",
+            "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('xl_tools_runtime',run_name='__main__')",
+            str(ROOT / "python"),
+            "--entry",
+            str(entry),
+        ],
+        check=False,
+        cwd=root,
+        env=env,
+        input=json.dumps(body).encode() + b"\n",
+        capture_output=True,
+        timeout=doc["backend"].get("timeout", 60),
+    )
     if result.returncode:
         raise ValueError(f"调试 Worker 异常退出 {result.returncode}")
     events = [json.loads(line) for line in result.stdout.splitlines()]
@@ -76,8 +100,11 @@ def main():
     new = commands.add_parser("create", help="创建插件目录")
     new.add_argument("id")
     new.add_argument("--template", choices=("command", "form"), default="command")
-    for key, help_text in [("validate", "校验目录或 .aurix 归档"), ("pack", "预览或生成归档"),
-                           ("dev", "显示开发目录或运行一次可信插件")]:
+    for key, help_text in [
+        ("validate", "校验目录或 .aurix 归档"),
+        ("pack", "预览或生成归档"),
+        ("dev", "显示开发目录或运行一次可信插件"),
+    ]:
         cmd = commands.add_parser(key, help=help_text)
         cmd.add_argument("path", type=Path, nargs="?", default=Path.cwd())
         if key == "pack":
@@ -105,6 +132,13 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, OverflowError, RecursionError, zipfile.BadZipFile,
-            NotImplementedError, subprocess.TimeoutExpired) as error:
+    except (
+        ValueError,
+        OSError,
+        OverflowError,
+        RecursionError,
+        zipfile.BadZipFile,
+        NotImplementedError,
+        subprocess.TimeoutExpired,
+    ) as error:
         sys.exit(f"aurix-plugin 校验或执行失败，{error}")

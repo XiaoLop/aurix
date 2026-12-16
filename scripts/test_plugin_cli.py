@@ -1,0 +1,238 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["jsonschema==4.26.0", "semver==3.0.4", "pydantic-core==2.50.5"]
+# ///
+"""Run via uv run scripts/test_plugin_cli.py without installing tools into the Worker."""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import warnings
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from plugin_cli import archive, payload
+from plugin_cli.manifest import ROOT, manifest
+
+
+class DeveloperTools(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="B1 中文 ")
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.root = self.base / "sample"
+        shutil.copytree(ROOT / "examples/uppercase", self.root)
+        self.path = self.root / "plugin.json"
+        self.doc = json.loads(self.path.read_bytes())
+
+    def save(self, **updates):
+        self.doc.update(updates)
+        self.path.write_bytes(json.dumps(self.doc).encode())
+
+    def cli(self, *args, ok=True):
+        result = subprocess.run(
+            [sys.executable, "-X", "utf8", ROOT / "scripts/aurix_plugin.py", *args],
+            cwd=self.base,
+            check=False,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        self.assertEqual(result.returncode == 0, ok, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        return result.stdout if ok else result.stderr
+
+    def pack(self):
+        return archive.pack(self.root, *payload.directory(self.root))[0]
+
+    def test_shared_host_fixtures(self):
+        for case in json.loads((ROOT / "src/plugins/fixtures/invalid.json").read_bytes()):
+            data = json.loads(self.path.read_bytes())
+            cursor = data
+            *parts, key = case["path"].split(".")
+            for part in parts:
+                cursor = cursor[int(part) if part.isdigit() else part]
+            cursor[key] = case["value"]
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                manifest(json.dumps(data).encode())
+
+    def test_published_examples(self):
+        for name in ("uppercase", "local-translate", "panel-demo", "live-form"):
+            source = ROOT / "examples" / name
+            root = self.base / name
+            shutil.copytree(source, root)
+            doc, files = payload.directory(root)
+            target, _ = archive.pack(root, doc, files)
+            self.assertEqual(archive.verify(target), (doc, files))
+
+    def test_templates_and_direct_dev(self):
+        self.cli("create", "demo")
+        self.cli("create", "demo", ok=False)
+        self.cli("create", "translation", ok=False)
+        self.cli("create", "../bad", ok=False)
+        self.assertIn("HELLO", self.cli("dev", "demo", "--trust", "--query", "/demo hello"))
+        self.cli("create", "table", "--template", "form")
+        self.assertIn('"type": "view"', self.cli("dev", "table", "--trust"))
+        self.assertFalse((self.base / "demo/dist").exists())
+
+    def test_static_operations_never_execute(self):
+        (self.root / "main.py").write_text(
+            'from pathlib import Path\nPath(__file__).with_name("ran").touch()\n'
+        )
+        self.cli("validate", "sample")
+        self.cli("dev", "sample")
+        self.assertIn("checksums.json", self.cli("pack", "sample", "--dry-run"))
+        self.assertFalse((self.root / "dist").exists())
+        self.cli("pack", "sample")
+        self.cli("validate", "sample/dist/uppercase-1.0.0.aurix")
+        self.assertFalse((self.root / "ran").exists())
+
+    def test_reproducible_and_exact(self):
+        assets = self.root / "assets"
+        assets.mkdir()
+        (assets / "测试.txt").write_bytes(b"hello")
+        (self.root / "icon.png").write_bytes(b"sample")
+        (self.root / "helper.py").write_bytes(b"import math")
+        (self.root / "main.py").write_bytes(b"import helper")
+        (self.root / ".env").write_bytes(b"synthetic")
+        (self.root / "notes.txt").write_bytes(b"not selected")
+        self.save(resources=["assets", "helper.py"], icon="icon.png", version="1.2.0-rc.1+build")
+        first = self.pack()
+        self.assertEqual(first.name, "uppercase-1.2.0-rc.1+build.aurix")
+        self.assertEqual(self.pack(), first)
+        other = self.base / "second"
+        shutil.copytree(self.root, other, ignore=shutil.ignore_patterns("dist"))
+        os.utime(other / "main.py", (1000, 1000))
+        second, sha = archive.pack(other, *payload.directory(other))
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        self.assertEqual(sha, hashlib.sha256(first.read_bytes()).hexdigest())
+        with zipfile.ZipFile(first) as z:
+            self.assertEqual(
+                z.namelist(),
+                sorted(
+                    ["assets/测试.txt", "main.py", "helper.py", "icon.png", "plugin.json", "checksums.json"]
+                ),
+            )
+            self.assertEqual(z.read("plugin.json"), self.path.read_bytes())
+            self.assertEqual(
+                json.loads(z.read("checksums.json")),
+                {
+                    name: hashlib.sha256((self.root / name).read_bytes()).hexdigest()
+                    for name in z.namelist()
+                    if name != "checksums.json"
+                },
+            )
+        (self.root / "main.py").write_bytes(b"print(1)")
+        with self.assertRaisesRegex(ValueError, "同版本"):
+            self.pack()
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+
+    def test_rejects_paths_and_private_files(self):
+        for path in (
+            ".env",
+            "assets/.env.prod",
+            "assets/credentials.json",
+            "token.txt",
+            "secrets.json",
+            "plugin-data/prefs.json",
+            "settings.json",
+            "__pycache__/main.pyc",
+            "venv/foo.py",
+            "checksums.json",
+            "aux.txt",
+            "C:/bad.txt",
+            "../outside.txt",
+            "a/../b",
+            "a//b",
+            "assets/a.txt.",
+            "id_rsa",
+            "script.exe",
+            "wheels/a.whl",
+            "a\\b.py",
+            "key.pem",
+        ):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                payload.check_file(path)
+        self.save(resources=["assets"])
+        (self.root / "assets").mkdir()
+        (self.root / "assets/.env").write_bytes(b"synthetic")
+        with self.assertRaisesRegex(ValueError, "凭据"):
+            self.pack()
+
+    def test_invalid_manifest_and_code(self):
+        for changes in [
+            {"version": "1.0.0-01"},
+            {"minAppVersion": "999.0.0"},
+            {"resources": ["main.py"]},
+            {"resources": ["missing"]},
+            {"icon": "missing.png"},
+            {"commands": self.doc["commands"] * 2},
+            {"commands": [{"title": "bad", "id": "bad", "match": {"query": "(?=bad)"}}]},
+            {"settings": [{"type": "number", "label": "N", "key": "n", "default": "abc"}]},
+        ]:
+            self.path.write_bytes(json.dumps(self.doc | changes).encode())
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.pack()
+        self.save()
+        for source in [
+            b"import thirdparty",
+            b"from not_in_package import f",
+            b"def broken(",
+            b'__import__("thirdparty")',
+        ]:
+            (self.root / "main.py").write_bytes(source)
+            with self.assertRaises(ValueError):
+                self.pack()
+        (self.root / "main.py").unlink()
+        with self.assertRaisesRegex(ValueError, "main.py"):
+            self.pack()
+        self.path.write_bytes(b'{"id":"a","id":"b"}')
+        with self.assertRaisesRegex(ValueError, "重名"):
+            self.pack()
+
+    def test_directory_icons_and_links(self):
+        assets = self.root / "assets"
+        assets.mkdir()
+        icon = assets / "icon.png"
+        icon.write_bytes(b"image")
+        self.save(resources=["assets"], icon="assets/icon.png")
+        archive.verify(self.pack())
+        os.link(icon, self.base / "outside.png")
+        with self.assertRaisesRegex(ValueError, "链接"):
+            self.pack()
+
+    def test_size_and_count(self):
+        for key in ("MAX_ARCHIVE", "MAX_EXPANDED", "MAX_FILES", "MAX_MANIFEST"):
+            with self.subTest(key=key), patch.object(payload, key, 1), self.assertRaises(ValueError):
+                self.pack()
+
+    def test_collision_and_tampering(self):
+        target = self.pack()
+        contents = target.read_bytes()
+        for data in (contents[:-10], contents + b"tail", contents.replace(b"upper()", b"lower()")):
+            target.write_bytes(data)
+            with self.assertRaises((ValueError, zipfile.BadZipFile)):
+                archive.verify(target)
+        for name in ("main.py", "../bad.txt", "extra.txt", "MAIN.py", "secret.txt"):
+            target.write_bytes(contents)
+            with warnings.catch_warnings(), zipfile.ZipFile(target, "a") as z:
+                warnings.simplefilter("ignore", UserWarning)
+                z.writestr(name, b"x")
+            with self.assertRaises(ValueError):
+                archive.verify(target)
+        for names in [("A/a.txt", "a/b.txt"), ("é.txt", "e\u0301.txt")]:
+            doc, files = payload.directory(self.root)
+            doc["resources"] = list(names)
+            files.update(dict.fromkeys(names, b""))
+            with self.assertRaisesRegex(ValueError, "重名"):
+                payload.check_payload(doc, files)
+
+
+if __name__ == "__main__":
+    unittest.main()

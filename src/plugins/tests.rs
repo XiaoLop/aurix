@@ -101,6 +101,46 @@ fn a1_invalid_quick_tools_report_the_source_field() {
 }
 
 #[test]
+#[ignore = "requires uv and CLI development dependencies"]
+fn b1_generated_package_loads_like_its_source_directory() {
+    use std::process::Command;
+    let temp = TaskFiles::for_test();
+    let root = temp.path().join("中文 开发目录");
+    fs::create_dir(&root).unwrap();
+    let script = resource_root().unwrap().join("scripts/aurix_plugin.py");
+    let cli = |args: &[&str]| {
+        let result = Command::new("uv")
+            .args(["run", "--script"])
+            .arg(&script)
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    };
+    let ui = UiRegistry::built_in();
+    for (id, template) in [("greet", "command"), ("fruits", "form")] {
+        cli(&["create", id, "--template", template]);
+        let dir = root.join(id);
+        let source = Plugin::load(&dir, &ui).unwrap();
+        cli(&["pack", id]);
+        let package = dir.join(format!("dist/{id}-0.1.0.aurix"));
+        cli(&["validate", package.to_str().unwrap()]);
+        let unpacked = root.join(format!("{id}-unpacked"));
+        // Only extract the verified test archive just generated in this private directory.
+        assert!(Command::new(std::env::var_os("AURIX_PYTHON").unwrap_or_else(|| "python".into()))
+            .args(["-I", "-m", "zipfile", "-e"])
+            .arg(package)
+            .arg(&unpacked)
+            .status()
+            .unwrap().success());
+        let restored = Plugin::load(&unpacked, &ui).unwrap();
+        assert!(source.manifest == restored.manifest);
+        assert_eq!(fs::read(source.entry.unwrap()).unwrap(), fs::read(restored.entry.unwrap()).unwrap());
+    }
+}
+
+#[test]
 fn b1_resources_are_required_and_dist_does_not_reload_workers() {
     let root = TaskFiles::for_test();
     let mut data = manifest("sample", "main.py", serde_json::json!([{"id":"run","title":"Run"}]));

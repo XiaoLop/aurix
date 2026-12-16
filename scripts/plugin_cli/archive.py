@@ -1,11 +1,12 @@
 """Canonical B1 ZIP writer and read-only verifier."""
+
 import hashlib
 import json
 import os
 import stat
 import tempfile
-from pathlib import Path
 import zipfile
+from pathlib import Path
 
 from . import payload
 from .manifest import manifest
@@ -54,12 +55,19 @@ def verify(path):
                 payload.check_file(name)
             if name in files:
                 raise ValueError(f"归档重名 {name}")
-            if (info.compress_type != zipfile.ZIP_STORED or info.compress_size != info.file_size
-                    or info.flag_bits & ~0x800 or info.is_dir() or name != info.filename
-                    or stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG)):
+            if (
+                info.compress_type != zipfile.ZIP_STORED
+                or info.compress_size != info.file_size
+                or info.flag_bits & ~0x800
+                or info.is_dir()
+                or name != info.filename
+                or stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG)
+            ):
                 raise ValueError(f"不支持的 ZIP 条目 {name}")
             total += info.file_size
-            if total > payload.MAX_EXPANDED or (name == "plugin.json" and info.file_size > payload.MAX_MANIFEST):
+            if total > payload.MAX_EXPANDED or (
+                name == "plugin.json" and info.file_size > payload.MAX_MANIFEST
+            ):
                 raise ValueError(f"展开大小超限 {name}")
             files[name] = archive.read(info)
             if len(files[name]) != info.file_size:
@@ -75,7 +83,10 @@ def verify(path):
     with tempfile.TemporaryFile() as canonical, path.open("rb") as actual:
         write(canonical, files)
         canonical.seek(0)
-        if hashlib.file_digest(canonical, "sha256").digest() != hashlib.file_digest(actual, "sha256").digest():
+        if (
+            hashlib.file_digest(canonical, "sha256").digest()
+            != hashlib.file_digest(actual, "sha256").digest()
+        ):
             raise ValueError("ZIP 元数据或布局与 B1 规范不一致")
     return doc, files
 
@@ -87,10 +98,9 @@ def pack(root, doc, files):
     target = dist / f"{doc['id']}-{doc['version']}.aurix"
     if len(target.name.encode("utf-16-le")) > 510:
         raise ValueError("发布版本导致归档文件名过长")
-    temp = tempfile.NamedTemporaryFile(dir=dist, delete=False)
-    path = Path(temp.name)
-    try:
-        with temp:
+    with tempfile.TemporaryDirectory(dir=dist) as stage:
+        path = Path(stage) / "payload.zip"
+        with path.open("wb") as temp:
             write(temp, files)
         verify(path)
         with path.open("rb") as handle:
@@ -107,5 +117,3 @@ def pack(root, doc, files):
             else:
                 os.link(path, target)
         return target, sha
-    finally:
-        path.unlink(missing_ok=True)
