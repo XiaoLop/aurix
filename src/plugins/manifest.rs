@@ -50,6 +50,7 @@ pub(super) fn read_manifest(root: &Path, id: &mut Option<String>) -> Result<Mani
                     .unwrap_or("");
                 format!("{} {cmd} {e}，请检查清单字段及宿主兼容性", value["id"])
             })?;
+    preferences::validate(&m.settings, &m.permissions)?;
     if !aurix_plugin_sdk::valid_plugin_id(&m.id) {
         return Err(format!("id: 插件 ID 无效 ({})", m.id));
     }

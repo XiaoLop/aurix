@@ -1,4 +1,5 @@
 mod config;
+pub mod preferences;
 mod lifecycle;
 mod scanner;
 pub use scanner::Scanner;
@@ -170,9 +171,13 @@ impl PartialEq for Plugin {
 }
 impl Eq for Plugin {}
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Manifest {
+    #[serde(default)]
+    settings: Vec<preferences::Field>,
+    #[serde(default)]
+    permissions: Vec<String>,
     id: String,
     name: String,
     version: String,
