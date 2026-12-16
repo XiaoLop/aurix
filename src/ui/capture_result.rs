@@ -192,10 +192,12 @@ impl Content {
                 Err(error) => Source::Failed(error),
             };
         }
-        self.translation_unavailable = !registry.available("translation");
-        if self.translation_unavailable {
-            self.translation.reset();
-        } else if self.showing_translation
+        let available = registry.available("translation");
+        if !available && !self.translation_unavailable {
+            self.translation = TranslationUi::default();
+        }
+        self.translation_unavailable = !available;
+        if available && self.showing_translation
             && let Source::Recognized(text) = &self.source
         {
             let id = registry.command_id("translation", "translate");

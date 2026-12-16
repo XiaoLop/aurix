@@ -338,15 +338,23 @@ impl Commands {
         if self.embedded.as_ref().is_some_and(|s| stale(&s.target.id)) {
             self.embedded.take().unwrap().close(registry, ctx);
         }
-        self.detached.retain(|d|{
-            let mut slot=d.slot.lock().unwrap();
-            if matches!(&*slot, DetachedSlot::Open(s)|DetachedSlot::Reattach(s) if stale(&s.target.id)){
-                let prior=std::mem::replace(&mut *slot,DetachedSlot::Closed{close_palette:false});
-                if let DetachedSlot::Open(s)|DetachedSlot::Reattach(s)=prior {s.close(registry,ctx);}
-                ctx.send_viewport_cmd_to(d.viewport,ViewportCommand::Visible(false));
-                return false
+        self.detached.retain(|d| {
+            let mut slot = d.slot.lock().unwrap();
+            let session = match &*slot {
+                DetachedSlot::Open(s) | DetachedSlot::Reattach(s) => s,
+                DetachedSlot::Closed { .. } => return true,
+            };
+            if !stale(&session.target.id) {
+                return true;
             }
-            true
+            let closed = DetachedSlot::Closed { close_palette: false };
+            let prior = std::mem::replace(&mut *slot, closed);
+            drop(slot);
+            if let DetachedSlot::Open(s) | DetachedSlot::Reattach(s) = prior {
+                s.close(registry, ctx);
+            }
+            ctx.send_viewport_cmd_to(d.viewport, ViewportCommand::Visible(false));
+            false
         });
         ctx.request_repaint();
     }

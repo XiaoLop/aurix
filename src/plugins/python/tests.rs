@@ -80,6 +80,7 @@ fn execution(entry: PathBuf, command_id: &str, attachments: Vec<Attachment>) -> 
     let runtime_root = crate::plugins::resource_root().unwrap();
     Execution {
         launch: Launch {
+            version: "1.0.0".into(),
             interpreter: interpreter(&runtime_root),
             working_dir: runtime_root,
             environment: vec![entry.parent().unwrap().join(".env")],

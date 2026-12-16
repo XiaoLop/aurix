@@ -26,8 +26,12 @@ $rows = foreach ($i in 1..$Samples) {
     $proc = [Diagnostics.Process]::Start($info)
     $times = @()
     $ready = $null
+    $frame = $null
     while ($null -ne ($line = $proc.StandardOutput.ReadLine())) {
-        if ($line -match 'A0_READY') { $ready = $watch.Elapsed.TotalMilliseconds }
+        if ($line -match 'A0_READY (\d+)') {
+            $ready = $watch.Elapsed.TotalMilliseconds
+            $frame = [double]$Matches[1] / 1000
+        }
         if ($line -match 'A0_PREVIEW (\d+)') {
             $times += [double]$Matches[1] / 1000
             if ($times.Count -eq 2) {
@@ -40,7 +44,7 @@ $rows = foreach ($i in 1..$Samples) {
     $proc.WaitForExit()
     if ($proc.ExitCode -or !$ready -or $times.Count -ne 2) { throw "Trial failed in $root" }
     if (!$worker.WaitForExit(5000)) { throw "Worker still alive in $root" }
-    [pscustomobject]@{ ReadyMs=$ready; ColdMs=$times[0]; WarmMs=$times[1]; IdleMiB=$memory }
+    [pscustomobject]@{ ReadyMs=$ready; FrameMs=$frame; ColdMs=$times[0]; WarmMs=$times[1]; IdleMiB=$memory }
     $proc.Dispose()
     $worker.Dispose()
     $fixture = Get-Item -LiteralPath $root
@@ -52,7 +56,7 @@ $rows = foreach ($i in 1..$Samples) {
 }
 $rows = @($rows)
 $rows | Format-Table
-foreach ($key in 'ReadyMs','ColdMs','WarmMs','IdleMiB') {
+foreach ($key in 'ReadyMs','FrameMs','ColdMs','WarmMs','IdleMiB') {
     $values = $rows.$key | Sort-Object
     "$key P50=$($values[[math]::Ceiling($Samples*.5)-1]) P95=$($values[[math]::Ceiling($Samples*.95)-1])"
 }

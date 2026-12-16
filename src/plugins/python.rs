@@ -240,7 +240,9 @@ impl WorkerPool {
                     entry: plugin.entry.clone().ok_or("缺少 Python 插件入口。")?,
                     environment: config.environment_files(),
                     managed_environment: Some(config.write_path().to_owned()),
-                    log_path: data_dir.map(|directory| directory.join("plugins.log")),
+                    log_path: data_dir
+                        .map(|directory| super::plugin_log(&directory, &plugin.manifest.id)),
+                    version: plugin.manifest.version.clone(),
                 },
                 invocation,
             },
@@ -317,7 +319,15 @@ impl WorkerPool {
             .collect()
     }
 
-    pub(super) fn shutdown(&self) {
+    pub(super) fn stopped(&self) -> bool {
+        self.threads
+            .lock()
+            .unwrap()
+            .iter()
+            .all(JoinHandle::is_finished)
+    }
+
+    fn shutdown(&self) {
         self.retire(None);
         for thread in self.threads.lock().unwrap().drain(..) {
             let _ = thread.join();
@@ -395,6 +405,7 @@ fn interpreter(root: &Path) -> PathBuf {
 
 #[derive(PartialEq, Eq)]
 struct Launch {
+    version: String,
     interpreter: PathBuf,
     working_dir: PathBuf,
     entry: PathBuf,
@@ -461,6 +472,9 @@ fn run_worker(
             })
         };
         let log_path = request.execution.launch.log_path.clone();
+        let version = request.execution.launch.version.clone();
+        let command = request.execution.invocation.command_id.clone();
+        let began = Instant::now();
         let event = match execute(
             request.execution,
             request.number,
@@ -469,7 +483,15 @@ fn run_worker(
             request.deadline,
             &notify,
         ) {
-            Ok(event) => event,
+            Ok(event) => {
+                if matches!(
+                    event,
+                    WorkerEvent::RpcResult(_) | WorkerEvent::Legacy(TaskEvent::Result(_))
+                ) {
+                    crashes.clear();
+                }
+                event
+            }
             Err(error) => {
                 if error.contains("进程已停止") || error.contains("无法写入 Python 请求")
                 {
@@ -487,13 +509,32 @@ fn run_worker(
             let managed = process
                 .as_ref()
                 .and_then(|worker| worker.managed_key.as_deref());
+            let safe = redact_api_key(message, managed);
+            let code = if requests.paused.load(Ordering::Relaxed) {
+                "paused"
+            } else if Instant::now() >= request.deadline {
+                "timeout"
+            } else {
+                "error"
+            };
             super::log_to(
                 log_path.as_deref(),
                 &[format!(
-                    "[{plugin_id}] {}",
-                    redact_api_key(message, managed)
+                    "[{plugin_id}] {safe}  v{version} {command} #{} {}ms {code}",
+                    request.number,
+                    began.elapsed().as_millis()
                 )],
             );
+            if log_path
+                .as_deref()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "runtime.log")
+            {
+                super::log_diagnostics(&[format!(
+                    "[{plugin_id}] {command} #{}, {code}，详情见插件日志。",
+                    request.number
+                )]);
+            }
         }
         if idle_timeout.is_zero() {
             process = None;

@@ -25,6 +25,7 @@ pub enum PluginSettingsAction {
 }
 
 pub struct PluginSettings {
+    selected_log: Option<(String, String)>,
     search: String,
     filter: usize,
     directory: String,
@@ -46,6 +47,7 @@ pub struct PluginSettings {
 impl PluginSettings {
     pub fn new(data_dir: Option<&Path>, resource_root: &Path) -> Self {
         Self {
+            selected_log: None,
             search: String::new(),
             filter: 0,
             directory: String::new(),
@@ -69,6 +71,7 @@ impl PluginSettings {
         self.last_read = None;
         self.notice = None;
         self.azure = self.config.has_azure_key();
+        self.selected_log = None;
         self.show_key = false;
         self.open_dir_error = None;
         match self.config.api_key() {
@@ -217,6 +220,33 @@ impl PluginSettings {
                             }
                             ui.collapsing(format!("{id} · 命令详情"), |ui| {
                                 ui.label(path.as_ref());
+                                if secondary_button(ui, "读取最近日志", true).clicked() {
+                                    let tail = self
+                                        .log_path
+                                        .as_deref()
+                                        .and_then(Path::parent)
+                                        .map(|data| crate::plugins::plugin_log(data, id))
+                                        .map_or_else(
+                                            || "数据目录不可用".into(),
+                                            |path| match diagnostics_tail(&path) {
+                                                Ok(log) if log.is_empty() => {
+                                                    "暂无运行诊断。".into()
+                                                }
+                                                Ok(log) => redact(&log, &self.saved_key),
+                                                Err(e) => format!("读取失败：{e}"),
+                                            },
+                                        );
+                                    self.selected_log = Some((id.to_owned(), tail));
+                                }
+                                if let Some((selected, text)) = &self.selected_log
+                                    && selected == id
+                                {
+                                    egui::ScrollArea::vertical()
+                                        .max_height(128.0)
+                                        .show(ui, |ui| {
+                                            ui.monospace(text);
+                                        });
+                                }
                                 for (key, title, words, desc) in &i.commands {
                                     ui.label(
                                         RichText::new(format!("{title}  ·  {key}")).color(TEXT),

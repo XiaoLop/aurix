@@ -182,11 +182,14 @@ impl Registry {
         for id in self.workers.crashed() {
             self.refresh_workers(Some(&[&id]));
             self.paused.insert(id);
+            self.update_conflicts();
         }
     }
-    pub fn shutdown(&self) {
+    pub fn shutdown_ready(&mut self) -> bool {
+        self.read_only = true;
         self.ui.retire(None);
-        self.workers.shutdown();
+        self.workers.retire(None);
+        self.workers.stopped()
     }
 }
 

@@ -630,6 +630,12 @@ fn a1_discovery_and_reload_preserve_trusted_identity() {
         hits.iter()
             .all(|c| c.tier == MatchTier::Exact && c.conflict)
     );
+    r.set_enabled("user", false);
+    assert!(!r.matching("common", &[], None)[0].conflict);
+    assert!(r.reload().changed.is_empty());
+    assert!(!r.matching("common", &[], None)[0].conflict);
+    r.set_enabled("user", true);
+    assert!(r.matching("common", &[], None)[0].conflict);
     assert_eq!(r.matching("x", &[], None).len(), 1);
     assert!(r.matching("y", &[], None).is_empty());
     fs::write(
@@ -772,9 +778,77 @@ def run(command_id,attachments,query,progress):
     assert!(!r.available("edit"));
     r.refresh_workers(Some(&["edit"]));
     assert!(result(&r, "edit").ends_with(":2"));
-    r.shutdown();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !r.shutdown_ready() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(
         unsafe { WaitForSingleObject(handle.as_raw_handle(), 2000) },
         WAIT_OBJECT_0
+    );
+}
+
+#[test]
+fn a2_log_rotation_is_bounded_and_per_plugin() {
+    let root = TaskFiles::for_test();
+    let path = plugin_log(root.path(), "edit");
+    let stable = plugin_log(root.path(), "keep");
+    log_to(Some(&stable), &["stable".into()]);
+    for n in 0..4 {
+        log_to(Some(&path), &[format!("{n}{}", "a".repeat(1200000))]);
+    }
+    for (ext, marker) in [("log", "3"), ("log.1", "2"), ("log.2", "1")] {
+        let file = path.with_extension(ext);
+        assert!(file.metadata().unwrap().len() <= 2 * 1024 * 1024);
+        assert!(fs::read_to_string(file).unwrap().starts_with(marker));
+    }
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 3);
+    assert_eq!(diagnostics_tail(&stable).unwrap(), "stable");
+}
+
+#[test]
+#[ignore = "measures background scans"]
+fn a2_background_scan_100_plugins() {
+    use std::time::{Duration, Instant};
+    let temp = TaskFiles::for_test();
+    let root = temp.path();
+    for i in 0..100 {
+        let id = format!("plugin-{i}");
+        fixture(
+            root,
+            &id,
+            manifest(
+                &id,
+                "main.py",
+                serde_json::json!([{"id":"run","title":"Run","match":{"query":"^run$"}}]),
+            ),
+        );
+    }
+    let mut r = Registry::scan_fixture(root);
+    let scanner = Scanner::new(&r, Default::default()).unwrap();
+    let mut times = vec![];
+    let mut apply = vec![];
+    for i in 0..20 {
+        fs::write(root.join("plugin-0/helper.py"), format!("value={i}")).unwrap();
+        let start = Instant::now();
+        scanner.request(&r);
+        loop {
+            let before = Instant::now();
+            if let Some(report) = scanner.poll(&mut r) {
+                apply.push(before.elapsed());
+                times.push(start.elapsed());
+                assert_eq!(report.changed, ["plugin-0"]);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    times.sort();
+    apply.sort();
+    println!(
+        "100 plugins scan P50 {:?} P95 {:?}, apply P50 {:?} P95 {:?}",
+        times[9], times[18], apply[9], apply[18]
     );
 }

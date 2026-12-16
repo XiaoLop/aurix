@@ -1954,6 +1954,7 @@ mod tests {
     #[test]
     #[ignore = "run via scripts/benchmark_palette.ps1"]
     fn a0_palette_process() {
+        let entered = std::time::Instant::now();
         use std::time::{Duration, Instant};
         let data = PathBuf::from(std::env::var_os("AURIX_DATA_DIR").unwrap());
         assert!(data.join("a0-fixture").is_file());
@@ -1961,7 +1962,7 @@ mod tests {
         let ctx = Context::default();
         let mut palette = Palette::default();
         frame(&ctx, &mut palette, &registry, Default::default());
-        println!("A0_READY");
+        println!("A0_READY {}", entered.elapsed().as_micros());
         for n in 1..=2 {
             let start = Instant::now();
             palette.query = format!("{n}+2");

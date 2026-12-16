@@ -154,12 +154,21 @@ pub struct ReloadReport {
     pub diagnostics: Vec<String>,
 }
 
-#[derive(PartialEq, Eq)]
 struct Plugin {
     manifest: Manifest,
     entry: Option<PathBuf>,
     fingerprint: u64,
 }
+
+// A keyword collision is derived from other plugins, not a change to this worker.
+impl PartialEq for Plugin {
+    fn eq(&self, other: &Self) -> bool {
+        self.entry == other.entry
+            && self.manifest.id == other.manifest.id
+            && self.fingerprint == other.fingerprint
+    }
+}
+impl Eq for Plugin {}
 
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -512,8 +521,13 @@ impl Registry {
             }
             discoveries.push(record);
         }
+        Self::mark_conflicts(&mut plugins, |_| true);
+        Ok((plugins, errors, discoveries))
+    }
+
+    fn mark_conflicts(plugins: &mut [Plugin], enabled: impl Fn(&str) -> bool) {
         let mut owners: HashMap<String, HashSet<String>> = HashMap::new();
-        for p in &plugins {
+        for p in plugins.iter().filter(|p| enabled(&p.manifest.id)) {
             for c in &p.manifest.commands {
                 for k in &c.keywords {
                     owners
@@ -523,15 +537,21 @@ impl Registry {
                 }
             }
         }
-        for p in &mut plugins {
+        for p in plugins {
             for c in &mut p.manifest.commands {
-                c.conflict = c
-                    .keywords
-                    .iter()
-                    .any(|k| owners[&k.to_lowercase()].len() > 1);
+                c.conflict = c.keywords.iter().any(|k| {
+                    owners
+                        .get(&k.to_lowercase())
+                        .is_some_and(|ids| ids.len() > 1)
+                });
             }
         }
-        Ok((plugins, errors, discoveries))
+    }
+
+    fn update_conflicts(&mut self) {
+        Self::mark_conflicts(&mut self.plugins, |id| {
+            !self.disabled.contains(id) && !self.paused.contains(id)
+        });
     }
 
     #[cfg(test)]
@@ -547,7 +567,7 @@ impl Registry {
         result: scanner::Scan,
         environment: Vec<(PathBuf, Option<FileStamp>)>,
     ) -> ReloadReport {
-        let report = match result {
+        match result {
             Ok((plugins, diagnostics, discoveries)) => {
                 self.discoveries = discoveries;
                 let changed: BTreeSet<_> = self
@@ -572,6 +592,9 @@ impl Registry {
                 }
                 let workers: Vec<_> = workers.iter().map(String::as_str).collect();
                 self.refresh_workers(Some(&workers));
+                if !self.disabled.is_empty() || !self.paused.is_empty() {
+                    self.update_conflicts();
+                }
                 ReloadReport {
                     applied: true,
                     changed,
@@ -583,9 +606,7 @@ impl Registry {
                 changed: Vec::new(),
                 diagnostics: vec![error],
             },
-        };
-
-        report
+        }
     }
 
     /// Call after committing plugin configuration writes. `None` refreshes all workers.
@@ -595,6 +616,7 @@ impl Registry {
         }
         self.paused
             .retain(|id| ids.is_some_and(|ids| !ids.contains(&id.as_str())));
+        self.update_conflicts();
         self.ui.retire(ids);
         self.workers.retire(ids);
         self.revision = self.revision.wrapping_add(1);
@@ -1107,6 +1129,13 @@ pub fn log_diagnostics(messages: &[String]) {
     log_to(path.as_deref(), messages);
 }
 
+pub fn plugin_log(data: &Path, id: &str) -> PathBuf {
+    data.join("plugin-data")
+        .join(id)
+        .join("logs")
+        .join("runtime.log")
+}
+
 fn log_to(path: Option<&Path>, messages: &[String]) {
     let write = || -> io::Result<()> {
         use std::io::Write;
@@ -1115,13 +1144,30 @@ fn log_to(path: Option<&Path>, messages: &[String]) {
         if let Some(directory) = path.parent() {
             fs::create_dir_all(directory)?;
         }
+        static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+        const LIMIT: usize = 2 * 1024 * 1024;
+        let mut line = messages.join("\n");
+        line.truncate(line.floor_char_boundary(LIMIT - 1));
+        line.push('\n');
+        if path
+            .metadata()
+            .is_ok_and(|m| m.len() + line.len() as u64 > LIMIT as u64)
+        {
+            let one = path.with_extension("log.1");
+            let two = path.with_extension("log.2");
+            if one.exists() {
+                fs::rename(&one, two)?;
+            }
+            fs::rename(path, one)?;
+        }
         let mut log = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)?;
-        log.write_all(format!("{}\n", messages.join("\n")).as_bytes())
+        log.write_all(line.as_bytes())
     };
     if let Err(error) = write() {
-        eprintln!("无法写入插件日志：{error}\n{}", messages.join("\n"));
+        eprintln!("无法写入插件日志：{error}");
     }
 }

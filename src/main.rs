@@ -291,8 +291,11 @@ impl Launcher {
 
     fn quit(&mut self, ctx: &Context) {
         self.quitting = true;
-        self.plugins.read().unwrap().shutdown();
-        ctx.send_viewport_cmd(WindowCommand::Close);
+        if self.plugins.write().unwrap().shutdown_ready() {
+            ctx.send_viewport_cmd(WindowCommand::Close);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(20));
+        }
     }
 
     fn change_visibility(&mut self, open: bool, now: Instant) {
@@ -463,6 +466,7 @@ impl Launcher {
 impl eframe::App for Launcher {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         if self.quitting {
+            self.quit(ctx);
             return;
         }
         let now = Instant::now();
@@ -883,7 +887,7 @@ impl eframe::App for Launcher {
                 self.change_visibility(false, now);
                 ctx.request_repaint();
             }
-            Some(ui::Action::Quit) => self.quit(ctx),
+            Some(ui::Action::Quit) => return self.quit(ctx),
             None => {}
         }
         let mut plugin_action = None;
