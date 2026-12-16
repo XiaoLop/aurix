@@ -1,0 +1,110 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["jsonschema==4.26.0", "semver==3.0.4", "pydantic-core==2.50.5"]
+# ///
+"""Developer-only entry point. Run with uv run scripts/aurix_plugin.py."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import zipfile
+
+from plugin_cli import archive, payload
+from plugin_cli.manifest import ROOT, check_id
+
+
+def create(name, template):
+    check_id(name)
+    root = Path(name)
+    keyword = "/" + name
+    doc = {
+        "id": name, "name": name, "version": "0.1.0",
+        "backend": {"runtime": "python", "entry": "main.py"},
+        "commands": [{"id": "run", "title": name, "keywords": [keyword],
+                      "match": {"attachments": {"max": 0}}}],
+    }
+    if template == "form":
+        sample = ROOT / "examples/live-form"
+        fields = json.loads((sample / "plugin.json").read_bytes())
+        doc.update(frontend=fields["frontend"], settings=fields["settings"])
+    else:
+        sample = ROOT / "examples/uppercase"
+        doc["commands"][0].update(trigger="responsive")
+        doc["commands"][0]["match"]["query"] = f"^{keyword}\\s+.+$"
+    source = (sample / "main.py").read_text(encoding="utf-8")
+    root.mkdir()
+    (root / "main.py").write_text(source, encoding="utf-8", newline="\n")
+    (root / "plugin.json").write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n",
+                                      encoding="utf-8", newline="\n")
+    return root
+
+
+def run_dev(root, doc, args):
+    if not args.trust:
+        print(f"将此目录关联到「插件与密钥」并授权即可热重载，或加 --trust 执行一次本地调试。\n{root}")
+        return
+    command = args.command or doc["commands"][0]["id"]
+    if command not in {cmd["id"] for cmd in doc["commands"]}:
+        raise ValueError(f"未知命令 {command}")
+    settings = {field["key"]: field["default"] for field in doc.get("settings", []) if "default" in field}
+    body = dict(version=1, requestId="dev", commandId=command, query=args.query, attachments=[],
+                configuration={"settings": settings, "environment": {}})
+    entry = root / doc["backend"]["entry"]
+    env = {k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP"}}
+    # Direct invocation deliberately bypasses candidate matching, never loading user preferences.
+    print("仅调试可信代码，Python 无沙箱。使用清单默认值。", flush=True)
+    result = subprocess.run([
+        sys.executable, "-I", "-B", "-S", "-c",
+        "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('xl_tools_runtime',run_name='__main__')",
+        str(ROOT / "python"), "--entry", str(entry),
+    ], cwd=root, env=env, input=json.dumps(body).encode() + b"\n", capture_output=True,
+        timeout=doc["backend"].get("timeout", 60))
+    if result.returncode:
+        raise ValueError(f"调试 Worker 异常退出 {result.returncode}")
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    for event in events:
+        print(json.dumps(event, ensure_ascii=False))
+    if not events or events[-1]["type"] != "result":
+        raise ValueError("调试调用失败")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="aurix-plugin", description="AURIX 插件开发工具")
+    commands = parser.add_subparsers(dest="operation", required=True)
+    new = commands.add_parser("create", help="创建插件目录")
+    new.add_argument("id")
+    new.add_argument("--template", choices=("command", "form"), default="command")
+    for key, help_text in [("validate", "校验目录或 .aurix 归档"), ("pack", "预览或生成归档"),
+                           ("dev", "显示开发目录或运行一次可信插件")]:
+        cmd = commands.add_parser(key, help=help_text)
+        cmd.add_argument("path", type=Path, nargs="?", default=Path.cwd())
+        if key == "pack":
+            cmd.add_argument("--dry-run", action="store_true", help="仅预览文件和摘要")
+        if key == "dev":
+            cmd.add_argument("--command", help="命令 ID，默认第一条")
+            cmd.add_argument("--query", default="", help="调试输入")
+            cmd.add_argument("--trust", action="store_true", help="确认可信并以当前用户身份运行，无沙箱")
+    args = parser.parse_args()
+    path = (create(args.id, args.template) if args.operation == "create" else args.path).absolute()
+    if args.operation == "validate" and path.is_file():
+        doc, files = archive.verify(path)
+    else:
+        doc, files = payload.directory(path)
+    print(f"{doc['id']} {doc['version']}  {path}")
+    for name, data in sorted(archive.entries(files).items()):
+        print(f"{archive.digest(data)}  {len(data):>9}  {name}")
+    if args.operation == "pack" and not args.dry_run:
+        target, sha = archive.pack(path, doc, files)
+        print(f"SHA-256 {sha}  {target}")
+    if args.operation == "dev":
+        run_dev(path, doc, args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, OverflowError, RecursionError, zipfile.BadZipFile,
+            NotImplementedError, subprocess.TimeoutExpired) as error:
+        sys.exit(f"aurix-plugin 校验或执行失败，{error}")

@@ -1,0 +1,144 @@
+"""Select a bounded, portable payload. No directory is included implicitly."""
+import re
+import stat
+import unicodedata
+from pathlib import PurePosixPath
+
+from .manifest import check_python, manifest
+
+MAX_FILES = 5000
+MAX_EXPANDED = 500 * 1024**2
+MAX_ARCHIVE = 100 * 1024**2
+MAX_MANIFEST = 1024**2
+MAX_PATH = 240
+RESERVED = {"checksums.json", "signature.json", "signature.sig", "plugin-data", "plugin-runtime",
+            "dist", "build", "target", "venv", "node_modules", "__pycache__", "wheels", "cache",
+            "config.json", "settings.json", "config.local.json", "local.settings.json", "pyproject.toml", "pipfile"}
+SUFFIXES = {".py", ".txt", ".md", ".json", ".csv", ".toml", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".svg"}
+DEVICE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])", re.I)
+PRIVATE = re.compile(r"(?:^|[._-])(?:secrets?|credentials?|tokens?|passwords?|api[_-]?keys?|private[_-]?keys?|env)(?:[._-]|$)", re.I)
+
+
+def normalized(name):
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def check_name(name):
+    if len(name.encode("utf-16-le")) > MAX_PATH * 2:
+        raise ValueError(f"路径过长 {name}")
+    for part in name.split("/"):
+        if (not part or part in (".", "..") or part.endswith((" ", "."))
+                or re.search(r'[\x00-\x1f<>:"\\|?*]', part) or DEVICE.fullmatch(part.split(".")[0].rstrip())):
+            raise ValueError(f"越界或无效路径 {name}")
+        if (part.startswith(".") or part.casefold() in RESERVED or PRIVATE.search(part)
+                or part.casefold().endswith((".local.json", ".local.toml"))
+                or part.casefold().startswith(("requirements", "id_rsa", "id_ed25519"))):
+            raise ValueError(f"禁止包含凭据、本机配置或保留目录 {name}")
+
+
+def check_file(name):
+    check_name(name)
+    if PurePosixPath(name).suffix.lower() not in SUFFIXES:
+        raise ValueError(f"不支持的文件类型 {name}")
+
+
+def declarations(doc):
+    required = {"plugin.json", doc["backend"]["entry"]}
+    for obj in [doc, *doc["commands"]]:
+        if "icon" in obj and not obj["icon"].startswith("builtin:"):
+            required.add(obj["icon"])
+    for name in sorted(required):
+        check_file(name)
+    resources = doc.get("resources", [])
+    for name in resources:
+        check_name(name)
+    paths = sorted(required) + resources
+    if len({normalized(p) for p in paths}) != len(paths):
+        raise ValueError("resources 与入口、图标或其他资源重名")
+    return required, resources
+
+
+def check_payload(doc, files):
+    required, resources = declarations(doc)
+    for name in sorted(required - files.keys()):
+        raise ValueError(f"缺少入口或清单文件 {name}")
+    # Track path prefixes too, so A/x and a/y cannot merge on Windows.
+    seen = {}
+    used = set()
+    paths = set(resources)
+    for name in files:
+        check_file(name)
+        parts = name.split("/")
+        matches = int(name in required)
+        for i in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:i])
+            if seen.setdefault(normalized(prefix), prefix) != prefix or (prefix != name and prefix in files):
+                raise ValueError(f"归一化重名或文件目录冲突 {name}")
+            if prefix in paths:
+                used.add(prefix)
+                matches += 1
+        if matches != 1:
+            raise ValueError(f"未声明或重复纳入资源 {name}")
+    if missing := paths - used:
+        raise ValueError(f"缺少资源或目录为空 {min(missing)}")
+    check_python(files, doc["backend"]["entry"])
+
+
+def inspect_path(path):
+    meta = path.lstat()
+    if stat.S_ISLNK(meta.st_mode) or getattr(meta, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError(f"禁止链接或重解析点 {path}")
+    if not stat.S_ISDIR(meta.st_mode) and not stat.S_ISREG(meta.st_mode):
+        raise ValueError(f"只允许普通文件和目录 {path}")
+    return meta
+
+
+def exact_path(root, name):
+    path = root
+    for part in name.split("/"):
+        if not any(item.name == part for item in path.iterdir()):
+            raise ValueError(f"缺少文件或大小写不符 {name}")
+        path = path / part
+        inspect_path(path)
+    return path
+
+
+def directory(root):
+    inspect_path(root)
+    files = {}
+    total = 0
+
+    def add(path, name, recursive=False):
+        nonlocal total
+        check_name(name)
+        meta = inspect_path(path)
+        if stat.S_ISDIR(meta.st_mode):
+            if not recursive:
+                raise ValueError(f"入口或图标必须是文件 {name}")
+            for child in path.iterdir():
+                add(child, f"{name}/{child.name}", True)
+            return
+        check_file(name)
+        if name in files:
+            raise ValueError(f"重复纳入文件 {name}")
+        if len(files) + 2 > MAX_FILES:
+            raise ValueError(f"文件数量超限 {name}")
+        limit = MAX_MANIFEST if name == "plugin.json" else min(MAX_ARCHIVE, MAX_EXPANDED) - total
+        if meta.st_size > limit:
+            raise ValueError(f"文件或包体大小超限 {name}")
+        with path.open("rb") as handle:
+            data = handle.read(meta.st_size + 1)
+        if len(data) != meta.st_size:
+            raise ValueError(f"读取期间文件大小改变 {name}")
+        total += len(data)
+        files[name] = data
+
+    add(exact_path(root, "plugin.json"), "plugin.json")
+    doc = manifest(files["plugin.json"])
+    required, resources = declarations(doc)
+    for name in sorted(required - {"plugin.json"}):
+        add(exact_path(root, name), name)
+    for name in resources:
+        add(exact_path(root, name), name, True)
+    check_payload(doc, files)
+    return doc, files
