@@ -703,6 +703,32 @@ mod tests {
     }
 
     #[test]
+    fn a0_late_translation_cannot_replace_new_input_after_detach() {
+        let ctx = egui::Context::default();
+        let (task, old) = RpcTask::channel("old".into(), ctx.clone());
+        let mut ui = TranslationUi {
+            source: "old".into(),
+            state: Status::Running,
+            task: Some(task),
+            ..TranslationUi::default()
+        };
+        ui.set_viewport(ViewportId::from_hash_of("detached"));
+        ui.set_source("new");
+        assert!(old.is_cancelled());
+        let (current, sender) = RpcTask::channel("new".into(), ctx.clone());
+        ui.task = Some(current);
+        ui.state = Status::Running;
+        let submit = |_: &str, _, _| panic!("unexpected request");
+        let backend = PluginBackend::new(&submit);
+        old.send(RpcEvent::Success(json!({"translation":"stale"})));
+        ui.tick(&backend, &ctx, true);
+        assert_eq!(ui.output("new"), None);
+        sender.send(RpcEvent::Success(json!({"translation":"fresh"})));
+        ui.tick(&backend, &ctx, true);
+        assert_eq!(ui.output("new"), Some(Ok("fresh")));
+    }
+
+    #[test]
     fn fresh_results_are_kept_when_retargeting_a_running_translation() {
         let ctx = egui::Context::default();
         let (task, sender) = RpcTask::channel("current".into(), ctx.clone());
