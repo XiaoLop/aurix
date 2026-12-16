@@ -479,6 +479,7 @@ impl eframe::App for Launcher {
             self.change_visibility(true, now);
             ctx.request_repaint();
         }
+        let previous_revision = self.plugins.read().unwrap().revision();
         if let Some(report) = self.scanner.poll(&mut self.plugins.write().unwrap()) {
             if std::mem::take(&mut self.tray_scan) {
                 self.palette.show_plugin_reload(&report);
@@ -919,6 +920,22 @@ impl eframe::App for Launcher {
             }
         });
         match plugin_action {
+            Some(ui::PluginSettingsAction::Toggle(id, enabled)) => {
+                let result = self.plugins.write().unwrap().toggle(self.settings.as_mut().ok(), &id, enabled);
+                self.plugin_settings.report_change(result, false);
+            }
+            Some(ui::PluginSettingsAction::Restart(id)) => {
+                self.plugins.write().unwrap().refresh_workers(Some(&[&id]));
+                self.plugin_settings.report_change(Ok(()), false);
+            }
+            Some(ui::PluginSettingsAction::Directory(path, add)) => {
+                let mut registry = self.plugins.write().unwrap();
+                let result = registry.development(self.settings.as_mut().ok(), path, add);
+                if result.is_ok() {
+                    self.scanner.request(&registry);
+                }
+                self.plugin_settings.report_change(result, add);
+            }
             Some(ui::PluginSettingsAction::Reload) => {
                 self.scanner.request(&self.plugins.read().unwrap());
                 ctx.request_repaint();
@@ -929,6 +946,12 @@ impl eframe::App for Launcher {
                 ctx.request_repaint();
             }
             None => {}
+        }
+        self.palette.sync_plugins(&self.plugins.read().unwrap(), ctx);
+        if previous_revision != self.plugins.read().unwrap().revision()
+            && let Some(panel) = &self.capture_result
+        {
+            panel.refresh_plugins(ctx);
         }
         let updated = self.appearance_settings.appearance;
         if appearance != updated {

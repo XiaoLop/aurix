@@ -204,3 +204,26 @@ fn only_a_current_empty_success_completes_the_command() {
         assert!(!commands.poll(&registry, &ctx));
     }
 }
+
+#[test]
+fn a2_disable_rejects_queued_results_and_closes_only_target_windows(){
+    let ctx=Context::default();
+    let (mut registry,_)=Registry::load(&crate::plugins::resource_root().unwrap().join("plugins"));
+    let mut commands=Commands::default();
+    assert!(commands.open_tool(&registry,"qrcode/generate",&ctx));
+    let (task,sender)=Task::channel("late".into(),ctx.clone());
+    commands.task=Some(Running{task,target:CommandTarget{
+        id:registry.command_id("translation","translate"),query:String::new(),attachments:vec![],window:None
+    }});
+    sender.send(TaskEvent::Result("stale".into()));
+    registry.set_enabled("translation",false);
+    commands.sync_plugins(&registry,&ctx);
+    assert!(sender.is_cancelled());
+    assert!(!commands.poll(&registry,&ctx));
+    assert!(commands.status.is_none());
+    assert_eq!(commands.detached.len(),1);
+    registry.set_enabled("qrcode",false);
+    commands.sync_plugins(&registry,&ctx);
+    assert!(commands.detached.is_empty());
+    assert!(!commands.open_tool(&registry,"qrcode/generate",&ctx));
+}

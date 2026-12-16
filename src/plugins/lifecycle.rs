@@ -189,3 +189,39 @@ impl Registry {
         self.workers.shutdown();
     }
 }
+
+pub struct Details<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub disabled: bool,
+    pub paused: bool,
+    pub commands: Vec<(&'a str, &'a str, &'a [String], &'a str)>,
+}
+
+impl Registry {
+    pub fn details(&self, d: &Discovery) -> Option<Details<'_>> {
+        if d.error.is_some() {
+            return None;
+        }
+        let id = d.id.as_deref()?;
+        let manifest = &self.plugins.iter().find(|p| p.manifest.id == id)?.manifest;
+        Some(Details {
+            name: &manifest.name,
+            version: &manifest.version,
+            disabled: self.read_only || self.disabled.contains(id),
+            paused: self.paused.contains(id),
+            commands: manifest
+                .commands
+                .iter()
+                .map(|c| {
+                    (
+                        c.id.as_str(),
+                        c.title.as_str(),
+                        c.keywords.as_slice(),
+                        c.description.as_str(),
+                    )
+                })
+                .collect(),
+        })
+    }
+}

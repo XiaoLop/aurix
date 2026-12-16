@@ -134,6 +134,10 @@ impl CaptureResult {
         }
     }
 
+    pub fn refresh_plugins(&self, ctx: &Context) {
+        ctx.request_repaint_of(result_viewport());
+    }
+
     pub fn show(&self, ctx: &Context, registry: &Arc<RwLock<Registry>>, hotkey: &Hotkey) -> bool {
         if self.content.lock().unwrap().is_none() {
             return false;
@@ -688,6 +692,25 @@ fn handle_window_resize(ctx: &Context, shell: Rect) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a2_disabled_translation_preserves_ocr_text() {
+        let (mut registry, _) = Registry::load(&crate::plugins::resource_root().unwrap().join("plugins"));
+        registry.set_enabled("translation", false);
+        let mut content = Content {
+            pending_preview: None, preview: None, dimensions: String::new(),
+            image: Arc::new(RgbaImage::new(1, 1)), languages: vec![], language: String::new(),
+            cleanup: false, source: Source::Recognized(RecognizedText::new("text".into(), false)),
+            translation_unavailable: false, showing_translation: true, translation: TranslationUi::default(),
+            copied_until: 0.0, themed: false, placement: None,
+        };
+        content.update(&Context::default(), &registry);
+        assert!(content.translation_unavailable);
+        assert!(!content.translation.is_pending());
+        assert_eq!(content.copy_text(), None);
+        content.showing_translation = false;
+        assert_eq!(content.copy_text(), Some("text"));
+    }
 
     #[test]
     fn whitespace_cleanup_switches_layout_and_keeps_manual_changes() {

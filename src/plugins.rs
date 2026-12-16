@@ -406,19 +406,17 @@ impl Registry {
         })
     }
 
-    pub fn loaded_plugins(&self) -> impl Iterator<Item = (&str, usize)> {
-        self.enabled_plugins()
-            .map(|plugin| (plugin.manifest.id.as_str(), plugin.manifest.commands.len()))
-    }
-
+    #[cfg(test)]
     pub fn load(root: &Path) -> (Self, Vec<String>) {
         Self::load_with_ui(root, UiRegistry::built_in())
     }
 
+    #[cfg(test)]
     pub fn load_with_ui(root: &Path, ui: UiRegistry) -> (Self, Vec<String>) {
         Self::load_sources(root, ui, Vec::new())
     }
     // Only explicit, trusted directories. Installation pointers are resolved by the caller.
+    #[cfg(test)]
     pub fn load_sources(
         root: &Path,
         ui: UiRegistry,

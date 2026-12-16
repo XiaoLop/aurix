@@ -33,6 +33,18 @@ impl PluginConfig {
             .collect()
     }
 
+    pub fn has_azure_key(&self) -> bool {
+        const KEY: &str = "AURIX_AZURE_TRANSLATOR_KEY";
+        std::env::var(KEY)
+            .ok()
+            .or_else(|| {
+                self.environment_files()
+                    .iter()
+                    .find_map(|p| value(&read_optional(p).ok()?, KEY).map(str::to_owned))
+            })
+            .is_some_and(|key| !key.trim().is_empty())
+    }
+
     pub fn api_key(&self) -> io::Result<String> {
         let user = read_optional(self.write_path())?;
         if let Some(value) = value(&user, API_KEY) {

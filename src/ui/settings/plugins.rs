@@ -3,11 +3,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::{self, Align, Color32, Key, Layout, Margin, RichText, Stroke, Ui};
+use eframe::egui::{self, Color32, Key, Margin, RichText, Stroke, Ui};
 
 use crate::{
     platform,
-    plugins::{PluginConfig, Registry, diagnostics_tail},
+    plugins::{PluginConfig, Registry, Source, diagnostics_tail},
 };
 
 use super::super::AMBER;
@@ -17,11 +17,19 @@ use super::{
 };
 
 pub enum PluginSettingsAction {
+    Toggle(String, bool),
+    Restart(String),
+    Directory(PathBuf, bool),
     Reload,
     CredentialsChanged,
 }
 
 pub struct PluginSettings {
+    search: String,
+    filter: usize,
+    directory: String,
+    trust: bool,
+    azure: bool,
     config: PluginConfig,
     log_path: Option<PathBuf>,
     last_read: Option<Instant>,
@@ -38,6 +46,11 @@ pub struct PluginSettings {
 impl PluginSettings {
     pub fn new(data_dir: Option<&Path>, resource_root: &Path) -> Self {
         Self {
+            search: String::new(),
+            filter: 0,
+            directory: String::new(),
+            trust: false,
+            azure: false,
             config: PluginConfig::new(data_dir, resource_root),
             log_path: data_dir.map(|path| path.join("plugins.log")),
             last_read: None,
@@ -55,6 +68,7 @@ impl PluginSettings {
     pub fn opened(&mut self) {
         self.last_read = None;
         self.notice = None;
+        self.azure = self.config.has_azure_key();
         self.show_key = false;
         self.open_dir_error = None;
         match self.config.api_key() {
@@ -82,53 +96,224 @@ impl PluginSettings {
     }
 
     pub fn save_credentials(&mut self, registry: &mut Registry) {
-        self.notice = Some(
-            match self.config.save_api_key(&self.api_key) {
-                Ok(()) => {
-                    registry.refresh_workers(Some(&["translation"]));
-                    self.saved_key = self.api_key.trim().into();
-                    self.api_key.clone_from(&self.saved_key);
-                    Ok("已保存翻译密钥，下次翻译将使用新设置。".into())
-                }
-                Err(error) => Err(format!("无法保存翻译密钥：{error}")),
-            },
-        );
+        self.notice = Some(match self.config.save_api_key(&self.api_key) {
+            Ok(()) => {
+                registry.refresh_workers(Some(&["translation"]));
+                self.saved_key = self.api_key.trim().into();
+                self.api_key.clone_from(&self.saved_key);
+                Ok("已保存翻译密钥，下次翻译将使用新设置。".into())
+            }
+            Err(error) => Err(format!("无法保存翻译密钥：{error}")),
+        });
     }
 
-    pub fn draw_plugins(&mut self, ui: &mut Ui, registry: &Registry) -> Option<PluginSettingsAction> {
-        let mut action = None;
-        let mut reload_action = |ui: &mut Ui| {
-            if secondary_button(ui, "重新加载插件", true).clicked() {
-                action = Some(PluginSettingsAction::Reload);
-            }
-        };
+    pub fn report_change(&mut self, result: Result<(), String>, linked: bool) {
+        if linked && result.is_ok() {
+            self.directory.clear();
+            self.trust = false
+        }
+        self.notice = Some(result.map(|_| "插件状态已更新。".into()));
+    }
 
+    pub fn draw_plugins(
+        &mut self,
+        ui: &mut Ui,
+        registry: &Registry,
+    ) -> Option<PluginSettingsAction> {
+        let mut action = None;
+        let mut reload = false;
         section_card(
             ui,
-            "已加载插件",
-            Some("查看当前可用的扩展插件与注册命令数量。"),
-            Some(&mut reload_action),
+            "插件管理",
+            Some("按来源和状态管理本地插件。"),
+            Some(&mut |ui| {
+                reload = secondary_button(ui, "重新扫描", true).clicked();
+            }),
             |ui| {
-                let mut loaded = registry.loaded_plugins().peekable();
-                if loaded.peek().is_none() {
-                    ui.label(RichText::new("当前没有已加载插件").size(12.5).color(MUTED));
-                    return;
-                }
-                for (index, (id, commands)) in loaded.enumerate() {
-                    if index > 0 {
-                        row_divider(ui);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text("搜索插件、命令或关键词")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for (i, label) in ["全部", "已启用", "已禁用", "异常", "待配置"]
+                        .iter()
+                        .enumerate()
+                    {
+                        ui.selectable_value(&mut self.filter, i, *label);
                     }
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(id).size(13.5).strong().color(TEXT));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            badge_pill(ui, &format!("{commands} 个命令"), CYAN);
-                            badge_pill(ui, "已加载", MINT);
+                });
+                if let Some(notice) = &self.notice {
+                    status_banner(ui, notice.as_deref().map_err(String::as_str));
+                }
+                let needle = self.search.trim().to_lowercase();
+                let found = |s: &str| s.to_lowercase().contains(&needle);
+                let mut count = 0;
+                for d in &registry.discoveries {
+                    let info = registry.details(d);
+                    let id = d.id.as_deref().unwrap_or("未知 ID");
+                    let source = match d.source {
+                        Source::BuiltIn => "内置",
+                        Source::Development => "开发目录",
+                        Source::Installed => "已安装",
+                    };
+                    let state = match &info {
+                        None => 3,
+                        Some(i) if i.paused => 3,
+                        Some(i) if i.disabled => 2,
+                        Some(_)
+                            if id == "translation"
+                                && self.saved_key.trim().is_empty()
+                                && !self.azure =>
+                        {
+                            4
+                        }
+                        _ => 1,
+                    };
+                    if self.filter != 0 && self.filter != state {
+                        continue;
+                    }
+                    let path = d.directory.to_string_lossy();
+                    if !found(id)
+                        && !found(&path)
+                        && !info.as_ref().is_some_and(|i| {
+                            found(i.name)
+                                || i.commands.iter().any(|(key, title, words, _)| {
+                                    found(key) || found(title) || words.iter().any(|w| found(w))
+                                })
+                        })
+                    {
+                        continue;
+                    }
+                    count += 1;
+                    row_divider(ui);
+                    ui.push_id(&d.directory, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let title = info.as_ref().map_or(id, |i| i.name);
+                            ui.label(RichText::new(title).strong().color(TEXT));
+                            badge_pill(ui, source, CYAN);
+                            badge_pill(
+                                ui,
+                                ["", "已启用", "已禁用", "异常", "待配置"][state],
+                                match state {
+                                    1 => MINT,
+                                    2 => MUTED,
+                                    _ => AMBER,
+                                },
+                            );
+                            if let Some(i) = &info {
+                                ui.small(format!("v{} · {} 个命令", i.version, i.commands.len()));
+                            }
+                        });
+                        if let Some(error) = &d.error {
+                            status_banner(ui, Err(error));
+                        }
+                        if state == 4 {
+                            ui.small("请在下方设置翻译密钥，或配置 Azure Translator。");
+                        }
+                        if let Some(i) = &info {
+                            if i.paused {
+                                status_banner(ui, Err("一分钟内进程异常退出三次，已暂停调用。"));
+                            }
+                            ui.collapsing(format!("{id} · 命令详情"), |ui| {
+                                ui.label(path.as_ref());
+                                for (key, title, words, desc) in &i.commands {
+                                    ui.label(
+                                        RichText::new(format!("{title}  ·  {key}")).color(TEXT),
+                                    );
+                                    if !desc.is_empty() {
+                                        ui.small(*desc);
+                                    }
+                                    if !words.is_empty() {
+                                        ui.small(format!("关键词  {}", words.join("、")));
+                                    }
+                                }
+                            });
+                        } else {
+                            ui.label(path.as_ref());
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(i) = info {
+                                if secondary_button(
+                                    ui,
+                                    if i.disabled { "启用" } else { "禁用" },
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    action =
+                                        Some(PluginSettingsAction::Toggle(id.into(), i.disabled));
+                                }
+                                if !i.disabled
+                                    && secondary_button(
+                                        ui,
+                                        if i.paused { "重试" } else { "重启" },
+                                        true,
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(PluginSettingsAction::Restart(id.into()));
+                                }
+                            } else if secondary_button(ui, "重试", true).clicked() {
+                                action = Some(PluginSettingsAction::Reload);
+                            }
+                            if d.source == Source::Development
+                                && secondary_button(ui, "解除关联", true).clicked()
+                            {
+                                action = Some(PluginSettingsAction::Directory(
+                                    d.directory.clone(),
+                                    false,
+                                ));
+                            }
                         });
                     });
                 }
+                if count == 0 {
+                    ui.label("暂无符合条件的插件。");
+                }
             },
         );
-
+        if reload {
+            action = Some(PluginSettingsAction::Reload);
+        }
+        ui.add_space(12.0);
+        section_card(
+            ui,
+            "开发目录",
+            Some("自动重载模块和资源。解除关联会保留源文件。"),
+            None,
+            |ui| {
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.directory)
+                            .hint_text("含 plugin.json 的绝对目录")
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+                {
+                    self.trust = false;
+                }
+                ui.label(
+                    RichText::new(
+                        "Python 插件无沙箱，可能读取本机文件和共享密钥，输入时可自动执行预览。",
+                    )
+                    .color(AMBER),
+                );
+                ui.checkbox(&mut self.trust, "我信任此目录及后续代码变更");
+                if primary_button(
+                    ui,
+                    "关联开发目录",
+                    self.trust && !self.directory.trim().is_empty(),
+                )
+                .clicked()
+                {
+                    action = Some(PluginSettingsAction::Directory(
+                        self.directory.trim().into(),
+                        true,
+                    ));
+                }
+            },
+        );
         ui.add_space(12.0);
         section_card(
             ui,
@@ -151,8 +336,7 @@ impl PluginSettings {
                             .hint_text("输入火山引擎 API Key")
                             .desired_width(270.0),
                     );
-                    let enter_save =
-                        input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    let enter_save = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     if secondary_button(ui, if self.show_key { "隐藏" } else { "显示" }, true)
                         .clicked()
                     {
@@ -171,13 +355,6 @@ impl PluginSettings {
                     )
                     .wrap(),
                 );
-                if let Some(notice) = &self.notice {
-                    ui.add_space(10.0);
-                    match notice {
-                        Ok(message) => status_banner(ui, Ok(message.as_str())),
-                        Err(message) => status_banner(ui, Err(message.as_str())),
-                    }
-                }
             },
         );
 
@@ -239,7 +416,11 @@ impl PluginSettings {
                         }
                         if secondary_button(
                             ui,
-                            if copied { "已复制路径" } else { "复制路径" },
+                            if copied {
+                                "已复制路径"
+                            } else {
+                                "复制路径"
+                            },
                             true,
                         )
                         .clicked()
@@ -260,14 +441,27 @@ impl PluginSettings {
         );
 
         ui.add_space(12.0);
-        let log_snapshot = self.log.as_ref().ok().filter(|log| !log.is_empty()).cloned();
+        let log_snapshot = self
+            .log
+            .as_ref()
+            .ok()
+            .filter(|log| !log.is_empty())
+            .cloned();
         let now_secs = ui.input(|i| i.time);
         let copied_log = now_secs < self.copied_log_until;
         let mut copy_clicked = false;
         let mut copy_action = |ui: &mut Ui| {
             let can_copy = log_snapshot.is_some();
-            if secondary_button(ui, if copied_log { "已复制日志" } else { "复制日志" }, can_copy)
-                .clicked()
+            if secondary_button(
+                ui,
+                if copied_log {
+                    "已复制日志"
+                } else {
+                    "复制日志"
+                },
+                can_copy,
+            )
+            .clicked()
             {
                 copy_clicked = true;
             }
@@ -294,10 +488,7 @@ impl PluginSettings {
                                 .show(ui, |ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(log)
-                                                .size(11.5)
-                                                .monospace()
-                                                .color(MUTED),
+                                            RichText::new(log).size(11.5).monospace().color(MUTED),
                                         )
                                         .wrap()
                                         .selectable(true),
@@ -337,5 +528,27 @@ fn redact(log: &str, key: &str) -> String {
         log.to_owned()
     } else {
         log.replace(key, "[密钥已隐藏]")
+    }
+}
+
+#[test]
+fn a2_management_draws_all_filters_and_invalid_records() {
+    let temp = crate::plugins::python::TaskFiles::for_test();
+    let mut settings = PluginSettings::new(Some(temp.path()), temp.path());
+    let (mut r, _) = Registry::load_sources(
+        &crate::plugins::resource_root().unwrap().join("plugins"),
+        crate::plugins::UiRegistry::built_in(),
+        vec![(Source::Development, temp.path().join("missing"))],
+    );
+    r.set_enabled("calculator", false);
+    assert!(r.details(r.discoveries.last().unwrap()).is_none());
+    let ctx = egui::Context::default();
+    for filter in 0..5 {
+        settings.filter = filter;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(settings.draw_plugins(ui, &r).is_none());
+            });
+        });
     }
 }
