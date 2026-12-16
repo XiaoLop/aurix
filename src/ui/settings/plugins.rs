@@ -3,17 +3,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::{self, Color32, Key, Margin, RichText, Stroke, Ui};
+use eframe::egui::{self, Color32, Margin, RichText, Stroke, Ui};
 
 use crate::{
     platform,
-    plugins::{PluginConfig, Registry, Source, diagnostics_tail},
+    plugins::{
+        Legacy, PluginConfig, Registry, Source, diagnostics_tail,
+        preferences::{Draft, Field, State, Type},
+    },
 };
 
 use super::super::AMBER;
 use super::{
-    CYAN, DIM, ISLAND_FIELD, MINT, MUTED, RIM_SOFT, TEXT, primary_button, row_divider,
-    secondary_button, section_card, status_banner,
+    CYAN, ISLAND_FIELD, MINT, MUTED, RIM_SOFT, TEXT, primary_button, row_divider, secondary_button,
+    section_card, status_banner,
 };
 
 pub enum PluginSettingsAction {
@@ -21,7 +24,7 @@ pub enum PluginSettingsAction {
     Restart(String),
     Directory(PathBuf, bool),
     Reload,
-    CredentialsChanged,
+    Save(String, u64, Draft),
 }
 
 pub struct PluginSettings {
@@ -30,13 +33,11 @@ pub struct PluginSettings {
     filter: usize,
     directory: String,
     trust: bool,
-    azure: bool,
+    legacy: Legacy,
+    editor: Option<Editor>,
     config: PluginConfig,
     log_path: Option<PathBuf>,
     last_read: Option<Instant>,
-    api_key: String,
-    saved_key: String,
-    show_key: bool,
     notice: Option<Result<String, String>>,
     log: Result<String, String>,
     copied_path_until: f64,
@@ -52,13 +53,11 @@ impl PluginSettings {
             filter: 0,
             directory: String::new(),
             trust: false,
-            azure: false,
+            legacy: Default::default(),
+            editor: None,
             config: PluginConfig::new(data_dir, resource_root),
             log_path: data_dir.map(|path| path.join("plugins.log")),
             last_read: None,
-            api_key: String::new(),
-            saved_key: String::new(),
-            show_key: false,
             notice: None,
             log: Ok(String::new()),
             copied_path_until: 0.0,
@@ -70,21 +69,10 @@ impl PluginSettings {
     pub fn opened(&mut self) {
         self.last_read = None;
         self.notice = None;
-        self.azure = self.config.has_azure_key();
+        self.editor = None;
         self.selected_log = None;
-        self.show_key = false;
         self.open_dir_error = None;
-        match self.config.api_key() {
-            Ok(key) => {
-                self.api_key.clone_from(&key);
-                self.saved_key = key;
-            }
-            Err(error) => {
-                self.api_key.clear();
-                self.saved_key.clear();
-                self.notice = Some(Err(format!("无法读取翻译密钥：{error}")));
-            }
-        }
+        self.legacy = self.config.legacy().unwrap_or_default();
     }
 
     pub fn report_reload(&mut self, applied: bool, diagnostics: usize) {
@@ -98,16 +86,12 @@ impl PluginSettings {
         });
     }
 
-    pub fn save_credentials(&mut self, registry: &mut Registry) {
-        self.notice = Some(match self.config.save_api_key(&self.api_key) {
-            Ok(()) => {
-                registry.refresh_workers(Some(&["translation"]));
-                self.saved_key = self.api_key.trim().into();
-                self.api_key.clone_from(&self.saved_key);
-                Ok("已保存翻译密钥，下次翻译将使用新设置。".into())
-            }
-            Err(error) => Err(format!("无法保存翻译密钥：{error}")),
-        });
+    pub fn saved(&mut self, result: Result<(), String>) {
+        if result.is_ok() {
+            self.editor = None;
+            self.selected_log = None;
+        }
+        self.notice = Some(result.map(|_| "已保存，下一次调用将使用新配置。".into()));
     }
 
     pub fn report_change(&mut self, result: Result<(), String>, linked: bool) {
@@ -164,10 +148,12 @@ impl PluginSettings {
                         None => 3,
                         Some(i) if i.paused => 3,
                         Some(i) if i.disabled => 2,
-                        Some(_)
-                            if id == "translation"
-                                && self.saved_key.trim().is_empty()
-                                && !self.azure =>
+                        Some(i)
+                            if i.pending.is_some()
+                                || (id == "translation"
+                                    && !i.prefs.has_secret("volcanoKey")
+                                    && !i.prefs.has_secret("azureKey")
+                                    && (i.prefs.migrated() || !self.legacy.configured())) =>
                         {
                             4
                         }
@@ -212,9 +198,40 @@ impl PluginSettings {
                             status_banner(ui, Err(error));
                         }
                         if state == 4 {
-                            ui.small("请在下方设置翻译密钥，或配置 Azure Translator。");
+                            ui.small(
+                                info.as_ref()
+                                    .and_then(|i| i.pending.as_deref())
+                                    .unwrap_or("请配置火山引擎或 Azure 翻译密钥。"),
+                            );
                         }
                         if let Some(i) = &info {
+                            if !i.fields.is_empty()
+                                || !i.permissions.is_empty()
+                                || d.source != Source::BuiltIn
+                            {
+                                if secondary_button(ui, "配置与权限", true).clicked() {
+                                    self.editor = Some(Editor {
+                                        id: id.into(),
+                                        revision: registry.revision(),
+                                        draft: i.prefs.draft(i.fields),
+                                        ..Default::default()
+                                    });
+                                }
+                                if let Some(editor) = self.editor.as_mut().filter(|e| e.id == id) {
+                                    if editor.revision != registry.revision() {
+                                        ui.label("插件已变更，请重新打开配置。");
+                                    } else if let Some(save) = editor.draw(
+                                        ui,
+                                        i.fields,
+                                        i.permissions,
+                                        i.prefs,
+                                        d.source,
+                                        &self.legacy,
+                                    ) {
+                                        action = Some(save);
+                                    }
+                                }
+                            }
                             if i.paused {
                                 status_banner(ui, Err("一分钟内进程异常退出三次，已暂停调用。"));
                             }
@@ -232,7 +249,7 @@ impl PluginSettings {
                                                 Ok(log) if log.is_empty() => {
                                                     "暂无运行诊断。".into()
                                                 }
-                                                Ok(log) => redact(&log, &self.saved_key),
+                                                Ok(log) => self.legacy.redact(&log),
                                                 Err(e) => format!("读取失败：{e}"),
                                             },
                                         );
@@ -325,7 +342,7 @@ impl PluginSettings {
                 }
                 ui.label(
                     RichText::new(
-                        "Python 插件无沙箱，可能读取本机文件和共享密钥，输入时可自动执行预览。",
+                        "Python 无沙箱，可读取本机文件。关联后请在「配置与权限」中确认执行和自动预览。",
                     )
                     .color(AMBER),
                 );
@@ -344,50 +361,6 @@ impl PluginSettings {
                 }
             },
         );
-        ui.add_space(12.0);
-        section_card(
-            ui,
-            "翻译服务密钥",
-            Some("保存后会写入本地环境配置文件，仅用于请求翻译服务。"),
-            None,
-            |ui| {
-                let dirty = self.api_key.trim() != self.saved_key;
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("火山引擎翻译 API Key").size(13.0).color(TEXT));
-                    if dirty {
-                        badge_pill(ui, "未保存更改", AMBER);
-                    }
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let input = ui.add(
-                        egui::TextEdit::singleline(&mut self.api_key)
-                            .password(!self.show_key)
-                            .hint_text("输入火山引擎 API Key")
-                            .desired_width(270.0),
-                    );
-                    let enter_save = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if secondary_button(ui, if self.show_key { "隐藏" } else { "显示" }, true)
-                        .clicked()
-                    {
-                        self.show_key = !self.show_key;
-                    }
-                    if primary_button(ui, "保存密钥", true).clicked() || enter_save {
-                        action = Some(PluginSettingsAction::CredentialsChanged);
-                    }
-                });
-                ui.add_space(6.0);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!("写入路径：{}", self.config.write_path().display()))
-                            .size(11.5)
-                            .color(DIM),
-                    )
-                    .wrap(),
-                );
-            },
-        );
-
         action
     }
 
@@ -402,7 +375,7 @@ impl PluginSettings {
                 || Ok(String::new()),
                 |path| {
                     diagnostics_tail(path)
-                        .map(|log| redact(&log, &self.saved_key))
+                        .map(|log| self.legacy.redact(&log))
                         .map_err(|error| error.to_string())
                 },
             );
@@ -553,13 +526,8 @@ fn badge_pill(ui: &mut Ui, text: &str, color: Color32) {
         });
 }
 
-fn redact(log: &str, key: &str) -> String {
-    if key.is_empty() {
-        log.to_owned()
-    } else {
-        log.replace(key, "[密钥已隐藏]")
-    }
-}
+mod editor;
+use editor::Editor;
 
 #[test]
 fn a2_management_draws_all_filters_and_invalid_records() {

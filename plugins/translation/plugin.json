@@ -2,6 +2,12 @@
   "id": "translation",
   "name": "翻译",
   "version": "1.0.0",
+  "permissions": ["network", "clipboard.read"],
+  "settings": [
+    {"key":"volcanoKey", "type":"secret", "label":"火山引擎 API Key"},
+    {"key":"azureKey", "type":"secret", "label":"Azure Translator Key"},
+    {"key":"azureRegion", "type":"string", "label":"Azure 区域", "maxLength":128}
+  ],
   "commands": [
     {
       "id": "translate",

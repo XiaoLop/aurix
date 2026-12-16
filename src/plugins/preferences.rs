@@ -171,7 +171,7 @@ struct Saved {
     secrets: BTreeMap<String, String>,
     grants: BTreeSet<String>,
     mappings: BTreeMap<String, String>,
-    migrated: bool,
+    migration_version: u32,
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -244,7 +244,7 @@ impl State {
         self.saved.secrets.contains_key(key)
     }
     pub fn migrated(&self) -> bool {
-        self.saved.migrated
+        self.saved.migration_version >= 1
     }
     pub fn draft(&self, fields: &[Field]) -> Draft {
         let mut draft = Draft {
@@ -334,17 +334,24 @@ impl State {
         if self.path.as_os_str().is_empty() {
             return Err("无法定位插件数据目录。".into());
         }
+        if self
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("来源已改变"))
+        {
+            return Err("请先备份并移走原来源的设置文件。".into());
+        }
         if self.error.is_some() && !d.reset {
             return Err("配置异常，请先修复或恢复默认。".into());
         }
-        if d.migrate && self.saved.migrated {
+        if d.migrate && self.migrated() {
             return Ok(());
         }
         let mut next = self.clone();
         next.error = None;
         let mut saved = Saved {
             source: self.source.clone(),
-            migrated: self.saved.migrated || m.id == "translation",
+            migration_version: if m.id == "translation" { 1 } else { 0 },
             ..Default::default()
         };
         let mut staged = vec![];
@@ -431,6 +438,9 @@ impl Registry {
             .iter_mut()
             .find(|p| p.manifest.id == id)
             .ok_or("插件已移除")?;
+        if draft.migrate && p.prefs.migrated() {
+            return Ok(());
+        }
         p.prefs.commit(&p.manifest, draft, config::atomic_write)?;
         self.refresh_workers(Some(&[id]));
         Ok(())
@@ -475,4 +485,164 @@ fn a3_vault_rollback_and_explicit_clear() {
     state.commit(&m, clear, config::atomic_write).unwrap();
     assert!(old.read().is_err());
     assert!(!load().has_secret("token"));
+}
+
+#[test]
+fn a3_translation_migration_is_idempotent_and_corruption_is_local() {
+    let temp = python::TaskFiles::for_test();
+    let root = resource_root().unwrap().join("plugins");
+    let (mut registry, _) = Registry::load(&root);
+    let translation = registry
+        .plugins
+        .iter_mut()
+        .find(|p| p.manifest.id == "translation")
+        .unwrap();
+    let state = || {
+        State::load(
+            &translation.manifest,
+            Source::BuiltIn,
+            &root,
+            Some(temp.path()),
+        )
+    };
+    let mut prefs = state();
+    let mut draft = prefs.draft(&translation.manifest.settings);
+    Legacy {
+        volcano: Some("synthetic-fire".into()),
+        azure: Some("synthetic-azure".into()),
+        region: Some("west".into()),
+    }
+    .apply(&mut draft);
+    prefs
+        .commit(&translation.manifest, draft.clone(), config::atomic_write)
+        .unwrap();
+    let result = state().payload(&translation.manifest).unwrap();
+    assert_eq!(result.settings["azureRegion"], "west");
+    assert_eq!(result.settings["azureKey"], "synthetic-azure");
+    assert!(result.environment.is_empty());
+    let mut clear = prefs.draft(&translation.manifest.settings);
+    assert!(clear.edits.is_empty());
+    clear.clear.extend(["volcanoKey".into(), "azureKey".into()]);
+    prefs
+        .commit(&translation.manifest, clear, config::atomic_write)
+        .unwrap();
+    let before = fs::read(&prefs.path).unwrap();
+    prefs
+        .commit(&translation.manifest, draft, config::atomic_write)
+        .unwrap();
+    assert_eq!(before, fs::read(&prefs.path).unwrap());
+    assert!(state().migrated() && !state().has_secret("azureKey"));
+    fs::write(&prefs.path, "{").unwrap();
+    translation.prefs = state();
+    assert!(
+        registry
+            .authorize(&registry.command_id("translation", "translate"))
+            .is_err()
+    );
+    assert!(
+        registry
+            .authorize(&registry.command_id("calculator", "calculate"))
+            .is_ok()
+    );
+}
+
+#[test]
+#[ignore = "requires Python and Windows credential manager"]
+fn a3_workers_receive_only_their_own_settings() {
+    use std::time::Duration;
+    let temp = python::TaskFiles::for_test();
+    let root = temp.path().join("plugins");
+    fs::create_dir(&root).unwrap();
+    let mut sources = vec![];
+    for id in ["left", "right"] {
+        let path = temp.path().join(id);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("plugin.json"),serde_json::json!({"id":id,"version":"1.0.0","name":id,"backend":{"runtime":"python","entry":"main.py"},"settings":[{"key":"token","type":"secret","label":"Token","required":true,"env":"SERVICE_TOKEN"}],"permissions":["network"],"commands":[{"id":"check","title":"Check","trigger":"responsive","match":{"query":".+"}}]}).to_string()).unwrap();
+        fs::write(
+            path.join("main.py"),
+            r#"
+import os
+from xl_tools_runtime import get_settings,get_setting
+from xl_tools_runtime.protocol import PluginError
+def run(command_id,attachments,query,progress):
+    token=get_setting('token')
+    assert token=='synthetic-'+query and len(get_settings())==1
+    assert 'AURIX_DATA_DIR' not in os.environ and 'AURIX_A3_UNRELATED' not in os.environ
+    assert os.getenv('SERVICE_TOKEN')==(token if query=='left' else None)
+    try: get_settings()['token']='changed'
+    except TypeError: pass
+    else: raise AssertionError()
+    print(token)
+    progress(str(os.getpid()))
+    raise PluginError('failure '+token)
+"#,
+        )
+        .unwrap();
+        sources.push((Source::Development, path));
+    }
+    let (mut r, errors) = Registry::load_sources(&root, UiRegistry::built_in(), sources);
+    assert!(errors.is_empty(), "{errors:?}");
+    for p in &mut r.plugins {
+        p.prefs = State::load(
+            &p.manifest,
+            Source::Development,
+            temp.path(),
+            Some(temp.path()),
+        )
+    }
+    assert!(
+        r.matching("test", &[], None)
+            .iter()
+            .all(|c| !c.auto_preview)
+    );
+    let save = |r: &mut Registry, id: &str| {
+        let mut d = Draft::default();
+        d.edits.insert("token".into(), format!("synthetic-{id}"));
+        d.grants.insert("execute".into());
+        d.grants.insert("network".into());
+        if id == "left" {
+            d.mappings.insert("token".into(), "SERVICE_TOKEN".into());
+        }
+        r.save_preferences(id, r.revision(), d).unwrap();
+    };
+    let invoke = |r: &Registry, id: &str| {
+        let t = r
+            .preview(
+                r.command_id(id, "check"),
+                id.into(),
+                vec![],
+                None,
+                Default::default(),
+            )
+            .unwrap();
+        let receive = || t.events.recv_timeout(Duration::from_secs(8)).unwrap();
+        let TaskEvent::Progress(pid) = receive() else {
+            panic!("missing worker progress")
+        };
+        assert!(matches!(receive(),TaskEvent::Error(e) if e=="failure [密钥已隐藏]"));
+        pid
+    };
+    for id in ["left", "right"] {
+        assert!(r.authorize(&r.command_id(id, "check")).is_err());
+        save(&mut r, id);
+    }
+    let left = invoke(&r, "left");
+    let right = invoke(&r, "right");
+    save(&mut r, "left");
+    assert_ne!(left, invoke(&r, "left"));
+    assert_eq!(right, invoke(&r, "right"));
+    for id in ["left", "right"] {
+        r.save_preferences(
+            id,
+            r.revision(),
+            Draft {
+                reset: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let path = plugin_log(&crate::platform::data_dir().unwrap(), id);
+        let log = diagnostics_tail(&path).unwrap();
+        assert!(log.contains("[密钥已隐藏]") && !log.contains("synthetic-"));
+    }
 }

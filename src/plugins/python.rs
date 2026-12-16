@@ -43,8 +43,8 @@ use windows_sys::Win32::{
 
 use super::{
     Attachment, Plugin, PluginConfig,
-    config::{API_KEY, managed_api_key, redact_api_key},
     panel::{PanelAction, View},
+    preferences::Payload,
 };
 
 const VERSION: u32 = 1;
@@ -82,6 +82,8 @@ impl WorkerEvent {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Request {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    configuration: Option<Payload>,
     version: u32,
     request_id: String,
     command_id: String,
@@ -219,10 +221,35 @@ impl WorkerPool {
             ));
         }
         let data_dir = crate::platform::data_dir();
-        let config = PluginConfig::new(
+        let legacy = PluginConfig::new(
             data_dir.as_deref(),
             plugin_root.parent().unwrap_or(&working_dir),
         );
+        let mut payload = plugin.prefs.payload(&plugin.manifest)?;
+        if plugin.manifest.id == "translation"
+            && !plugin.prefs.migrated()
+            && plugin
+                .manifest
+                .settings
+                .iter()
+                .any(|f| f.key == "volcanoKey")
+        {
+            let old = legacy
+                .legacy()
+                .map_err(|_| "旧翻译配置不可读，请在设置中填写新值。")?;
+            for (k, v) in [
+                ("volcanoKey", old.volcano),
+                ("azureKey", old.azure),
+                ("azureRegion", old.region),
+            ] {
+                if let Some(v) = v {
+                    if k != "azureRegion" {
+                        payload.sensitive.push(v.clone())
+                    }
+                    payload.settings.insert(k.into(), Value::String(v));
+                }
+            }
+        }
         let super::Backend::Python {
             timeout,
             idle_timeout,
@@ -238,8 +265,7 @@ impl WorkerPool {
                     interpreter,
                     working_dir,
                     entry: plugin.entry.clone().ok_or("缺少 Python 插件入口。")?,
-                    environment: config.environment_files(),
-                    managed_environment: Some(config.write_path().to_owned()),
+                    payload,
                     log_path: data_dir
                         .map(|directory| super::plugin_log(&directory, &plugin.manifest.id)),
                     version: plugin.manifest.version.clone(),
@@ -409,8 +435,7 @@ struct Launch {
     interpreter: PathBuf,
     working_dir: PathBuf,
     entry: PathBuf,
-    environment: Vec<PathBuf>,
-    managed_environment: Option<PathBuf>,
+    payload: Payload,
     log_path: Option<PathBuf>,
 }
 
@@ -464,7 +489,17 @@ fn run_worker(
             request.cancel();
             continue;
         }
+        let payload = request.execution.launch.payload.clone();
         let notify = |event| {
+            let event = match event {
+                WorkerEvent::Legacy(TaskEvent::Error(e)) => {
+                    WorkerEvent::Legacy(TaskEvent::Error(payload.redact(&e)))
+                }
+                WorkerEvent::Legacy(TaskEvent::Progress(e)) => {
+                    WorkerEvent::Legacy(TaskEvent::Progress(payload.redact(&e)))
+                }
+                other => other,
+            };
             (request.notify)(if retired.load(Ordering::Relaxed) {
                 WorkerEvent::Legacy(TaskEvent::Cancelled)
             } else {
@@ -506,10 +541,7 @@ fn run_worker(
             }
         };
         if let WorkerEvent::Legacy(TaskEvent::Error(message)) = &event {
-            let managed = process
-                .as_ref()
-                .and_then(|worker| worker.managed_key.as_deref());
-            let safe = redact_api_key(message, managed);
+            let safe = payload.redact(message);
             let code = if requests.paused.load(Ordering::Relaxed) {
                 "paused"
             } else if Instant::now() >= request.deadline {
@@ -586,7 +618,11 @@ fn execute(
 
     let request_id = number.to_string();
     let rpc = matches!(invocation.kind, RequestKind::Rpc { .. });
+    let reuse = process.as_mut().is_some_and(|worker| {
+        worker.launch == execution.launch && matches!(worker.child.try_wait(), Ok(None))
+    });
     let request = Request {
+        configuration: (!reuse).then(|| execution.launch.payload.clone()),
         version: VERSION,
         request_id: request_id.clone(),
         command_id: invocation.command_id,
@@ -606,9 +642,7 @@ fn execute(
     if let Some(event) = stop_requested(cancelled, deadline) {
         return Ok(WorkerEvent::Legacy(event));
     }
-    if process.as_mut().is_some_and(|worker| {
-        worker.launch != execution.launch || !matches!(worker.child.try_wait(), Ok(None))
-    }) {
+    if !reuse {
         *process = None;
     }
     if process.is_none() {
@@ -655,7 +689,7 @@ fn execute(
 
 struct WorkerProcess {
     launch: Launch,
-    managed_key: Option<String>,
+
     child: Child,
     job: Option<ProcessJob>,
     input: Option<Sender<Vec<u8>>>,
@@ -668,13 +702,23 @@ impl WorkerProcess {
     fn launch(launch: Launch) -> Result<Self, String> {
         let job = ProcessJob::create().map_err(|error| format!("无法创建 Python 任务：{error}"))?;
         let mut command = Command::new(&launch.interpreter);
-        let managed_key = launch
-            .managed_environment
-            .as_deref()
-            .and_then(managed_api_key);
-        if managed_key.is_some() {
-            // The settings center's explicit value takes precedence for this one key.
-            command.env_remove(API_KEY);
+        command.env_clear();
+        for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "SystemDrive"] {
+            if let Some(v) = env::var_os(key) {
+                command.env(key, v);
+            }
+        }
+        if let Some(root) = env::var_os("SystemRoot") {
+            command.env("PATH", PathBuf::from(root).join("System32"));
+        }
+        command.env("PYTHONNOUSERSITE", "1");
+        if !cfg!(feature = "packaged") {
+            command.env(
+                "PYTHONPATH",
+                super::resource_root()
+                    .map_err(|e| e.to_string())?
+                    .join("python"),
+            );
         }
         command
             .args([
@@ -688,9 +732,6 @@ impl WorkerProcess {
                 "--entry",
             ])
             .arg(&launch.entry);
-        for path in &launch.environment {
-            command.arg("--env-file").arg(path);
-        }
         let mut child = command
             .current_dir(&launch.working_dir)
             .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
@@ -728,20 +769,12 @@ impl WorkerProcess {
             let log = Arc::clone(&log);
             let entry = launch.entry.clone();
             let log_path = launch.log_path.clone();
-            let managed_key = managed_key.clone();
-            move || {
-                read_log(
-                    stderr,
-                    &entry,
-                    log_path.as_deref(),
-                    managed_key.as_deref(),
-                    &log,
-                )
-            }
+            let payload = launch.payload.clone();
+            move || read_log(stderr, &entry, log_path.as_deref(), &payload, &log)
         });
         Ok(Self {
             launch,
-            managed_key,
+
             child,
             job: Some(job),
             input: Some(input),
@@ -863,7 +896,7 @@ fn read_log(
     stderr: impl Read,
     entry: &Path,
     log_path: Option<&Path>,
-    managed_key: Option<&str>,
+    payload: &Payload,
     last_line: &Mutex<String>,
 ) {
     let mut stderr = BufReader::new(stderr);
@@ -874,9 +907,15 @@ fn read_log(
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
+        if !line.ends_with(b"\n") && line.len() == 8192 {
+            if stderr.skip_until(b'\n').is_err() {
+                return;
+            }
+            line = b"[oversized log line omitted]".to_vec();
+        }
         let text = String::from_utf8_lossy(&line);
         if !text.trim().is_empty() {
-            let text = redact_api_key(text.trim_end(), managed_key);
+            let text = payload.redact(text.trim_end());
             super::log_to(log_path, &[format!("Python ({}): {text}", entry.display())]);
             *last_line.lock().unwrap() = text;
         }

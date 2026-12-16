@@ -114,14 +114,14 @@ fn detached_commands_open_with_their_original_input() {
 fn moving_a_session_preserves_identity_and_only_closing_cancels_its_task() {
     let ctx = Context::default();
     ctx.set_embed_viewports(true);
-    let registry = Arc::new(RwLock::new(Registry::default()));
+    let registry = Arc::new(RwLock::new(Registry::load(&crate::plugins::resource_root().unwrap().join("plugins")).0));
     let lifecycle = Arc::new(Mutex::new(Vec::new()));
     let directive = Arc::new(Mutex::new(UiDirective::None));
     let (task, sender) = RpcTask::channel("initial".into(), ctx.clone());
     let cancellation = sender.cancellation();
     let mut session = Session::new(
         CommandTarget {
-            id: registry.read().unwrap().command_id("probe", "run"),
+            id: registry.read().unwrap().command_id("qrcode", "generate"),
             query: "original".into(),
             attachments: vec![],
             window: None,

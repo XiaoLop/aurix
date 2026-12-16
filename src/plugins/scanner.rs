@@ -56,12 +56,14 @@ pub(super) fn fingerprint(root: &Path) -> Result<u64, String> {
 
 type Sources = Vec<(Source, PathBuf)>;
 struct Snapshot {
+    epoch: u64,
     sources: Sources,
     result: Scan,
     environment: Vec<(PathBuf, Option<FileStamp>)>,
 }
 
 pub struct Scanner {
+    epoch: Arc<std::sync::atomic::AtomicU64>,
     request: mpsc::Sender<Sources>,
     response: mpsc::Receiver<Snapshot>,
 }
@@ -70,6 +72,8 @@ impl Scanner {
     pub fn new(registry: &Registry, ctx: Context) -> io::Result<Self> {
         let (request, rx) = mpsc::channel::<Sources>();
         let (tx, response) = mpsc::channel();
+        let epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let generation = epoch.clone();
         let root = registry.root.clone();
         let ui = registry.ui.clone();
         let mut sources = registry.additional.clone();
@@ -114,12 +118,14 @@ impl Scanner {
                         baseline = now;
                     }
                     pending = None;
+                    let epoch = generation.load(std::sync::atomic::Ordering::Acquire);
                     let result = Registry::scan(&root, &ui, &sources);
                     match &result {
                         Ok((_, errors, _)) => log_diagnostics(errors),
                         Err(e) => log_diagnostics(std::slice::from_ref(e)),
                     }
                     let snapshot = Snapshot {
+                        epoch,
                         sources: sources.clone(),
                         result,
                         environment: environment_stamps(&root),
@@ -130,10 +136,16 @@ impl Scanner {
                     ctx.request_repaint();
                 }
             })?;
-        Ok(Self { request, response })
+        Ok(Self {
+            epoch,
+            request,
+            response,
+        })
     }
 
     pub fn request(&self, registry: &Registry) {
+        self.epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         let _ = self.request.send(registry.additional.clone());
     }
 
@@ -141,7 +153,10 @@ impl Scanner {
         let snapshot = self
             .response
             .try_iter()
-            .filter(|s| s.sources == registry.additional)
+            .filter(|s| {
+                s.epoch == self.epoch.load(std::sync::atomic::Ordering::Acquire)
+                    && s.sources == registry.additional
+            })
             .last()?;
         Some(registry.apply_scan(snapshot.result, snapshot.environment))
     }

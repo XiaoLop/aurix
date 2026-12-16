@@ -26,7 +26,7 @@ use crate::{platform::WindowContext, search::pinyin_forms};
 
 use aurix_plugin_sdk::RpcTask;
 pub use aurix_plugin_sdk::{PanelTask as Task, TaskEvent};
-pub use config::{PluginConfig, diagnostics_tail};
+pub use config::{Legacy, PluginConfig, diagnostics_tail};
 use panel::PanelAction;
 
 pub fn resource_root() -> io::Result<PathBuf> {
@@ -391,6 +391,7 @@ impl Registry {
         ctx: eframe::egui::Context,
     ) -> Result<RpcTask, String> {
         let (plugin, _) = self.command(id)?;
+        plugin.prefs.ready(&plugin.manifest)?;
         match plugin.manifest.backend {
             Backend::Python { .. } => self.workers.rpc(
                 plugin,
@@ -602,7 +603,9 @@ impl Registry {
                     workers.extend(
                         self.plugins
                             .iter()
-                            .filter(|plugin| plugin.entry.is_some())
+                            .filter(|plugin| {
+                                plugin.manifest.id == "translation" && !plugin.prefs.migrated()
+                            })
                             .map(|plugin| plugin.manifest.id.clone()),
                     );
                 }
@@ -660,6 +663,7 @@ impl Registry {
 
     // Only explicitly opted-in native editors can launch without command input.
     pub fn tool_key(&self, id: &CommandId) -> Option<String> {
+        self.authorize(id).ok()?;
         let (_, declaration) = self.command(id).ok()?;
         let entry = declaration.quick_tool.as_deref()?;
         // Targets and window modes are validated before registration.
@@ -734,7 +738,8 @@ impl Registry {
                     preview: c.preview,
                     tier,
                     keyword: c.keyword(query),
-                    auto_preview: c.trigger == Trigger::Responsive
+                    auto_preview: plugin.prefs.ready(m).is_ok()
+                        && c.trigger == Trigger::Responsive
                         && (c.rules.query.is_none() || regex),
                     conflict: c.conflict,
                 });
@@ -830,6 +835,16 @@ impl Registry {
         ctx: eframe::egui::Context,
     ) -> Result<Task, String> {
         let (plugin, command) = self.command(&id)?;
+        self.authorize(&id)?;
+        if (attachments
+            .iter()
+            .any(|a| matches!(a, Attachment::File(_) | Attachment::Image(_)))
+            && !self.permits(&id, "files.read"))
+            || (command.rules.attachments.kinds.contains(&Kind::Window)
+                && !self.permits(&id, "window"))
+        {
+            return Err("插件缺少文件读取或窗口上下文授权。".into());
+        }
         let inputs: Vec<_> = attachments.iter().collect();
         if !command.rules.accepts(&inputs, window)
             || command
@@ -867,6 +882,14 @@ impl Registry {
             }
             _ => Err("此命令不支持 Python 调用。".into()),
         }
+    }
+    pub fn authorize(&self, id: &CommandId) -> Result<(), String> {
+        let (p, _) = self.command(id)?;
+        p.prefs.ready(&p.manifest)
+    }
+    pub fn permits(&self, id: &CommandId, permission: &str) -> bool {
+        self.command(id)
+            .is_ok_and(|(p, _)| p.prefs.allows(&p.manifest, permission))
     }
     fn command(&self, id: &CommandId) -> Result<(&Plugin, &Declaration), String> {
         let plugin = self

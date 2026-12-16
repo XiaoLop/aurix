@@ -284,7 +284,7 @@ fn reload_applies_valid_manifest_changes_and_keeps_unrelated_commands() {
 }
 fn manifest(id: &str, entry: &str, commands: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
-        "name": "Sample", "version": "1.0.0", "id": id,
+        "name": "Sample", "version": "1.0.0", "id": id, "permissions":["files.read","window"],
         "frontend": {"kind": "declarative"},
         "backend": {"runtime": "python", "entry": entry},
         "commands": commands

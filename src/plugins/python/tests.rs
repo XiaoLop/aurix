@@ -83,8 +83,7 @@ fn execution(entry: PathBuf, command_id: &str, attachments: Vec<Attachment>) -> 
             version: "1.0.0".into(),
             interpreter: interpreter(&runtime_root),
             working_dir: runtime_root,
-            environment: vec![entry.parent().unwrap().join(".env")],
-            managed_environment: None,
+            payload: Default::default(),
             log_path: Some(entry.parent().unwrap().join("plugins.log")),
             entry,
         },
@@ -134,6 +133,7 @@ fn saved_translation_key_reaches_next_worker_and_failure_is_visible_in_diagnosti
     let root = fixture.path();
     let data = root.join("data");
     let log = data.join("plugins.log");
+    use crate::plugins::config::API_KEY;
     let config = super::PluginConfig::new(Some(&data), root);
     let entry = root.join("main.py");
     fs::write(
@@ -154,8 +154,13 @@ def run(command_id, attachments, query, progress):
     let mut registry = super::super::Registry::default();
     let invoke = |registry: &super::super::Registry| {
         let mut request = execution(entry.clone(), "translate", vec![]);
-        request.launch.environment = config.environment_files();
-        request.launch.managed_environment = Some(config.write_path().to_owned());
+        let key = config.api_key().unwrap();
+        request
+            .launch
+            .payload
+            .environment
+            .insert(API_KEY.into(), key.clone());
+        request.launch.payload.sensitive.push(key);
         request.launch.log_path = Some(log.clone());
         let task = registry
             .workers
@@ -460,7 +465,9 @@ def run(command_id, attachments, query, progress):
 fn refreshing_configuration_retires_only_affected_workers_and_cancels_old_requests() {
     let fixture = TaskFiles::for_test();
     let entry = fixture.path().join("main.py");
-    let environment = fixture.path().join(".env");
+    let environment = fixture.path().join("edit.env");
+    let stable_environment = fixture.path().join("keep.env");
+    fs::write(&stable_environment, "AURIX_TEST_WORKER_SETTING=first").unwrap();
     fs::write(&environment, "AURIX_TEST_WORKER_SETTING=first\n").unwrap();
     fs::write(
         &entry,
@@ -482,7 +489,20 @@ def run(command_id, attachments, query, progress):
             .workers
             .submit(
                 id.into(),
-                execution(entry.clone(), command, vec![]),
+                {
+                    let mut job = execution(entry.clone(), command, vec![]);
+                    let val = fs::read_to_string(if id == "edit" {
+                        &environment
+                    } else {
+                        &stable_environment
+                    })
+                    .unwrap();
+                    job.launch.payload.environment.insert(
+                        "AURIX_TEST_WORKER_SETTING".into(),
+                        val.trim().split_once('=').unwrap().1.into(),
+                    );
+                    job
+                },
                 Context::default(),
                 TIMEOUT,
                 IDLE_TIMEOUT,

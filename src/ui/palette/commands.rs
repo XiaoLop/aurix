@@ -173,7 +173,7 @@ impl Session {
                 ctx,
             )
         };
-        let window = target.window.as_ref().map(plugin_window);
+        let window = target.window.as_ref().filter(|_|registry.permits(&target.id,"window")).map(plugin_window);
         run(
             self.ui.as_mut(),
             &mut HostContext {
@@ -188,11 +188,11 @@ impl Session {
                 submit_pressed: input.enter,
                 can_detach,
                 can_reattach,
-                read_clipboard: || {
+                read_clipboard: if registry.permits(&target.id,"clipboard.read") { || {
                     arboard::Clipboard::new()
                         .and_then(|mut clipboard| clipboard.get_text())
                         .map_err(|error| error.to_string())
-                },
+                }} else { || Err("未授权剪贴板读取。".into()) },
             },
         )
     }
@@ -207,7 +207,7 @@ impl Session {
                 .iter()
                 .map(plugin_attachment)
                 .collect(),
-            window: self.target.window.as_ref().map(plugin_window),
+            window: self.target.window.as_ref().filter(|_|registry.permits(&self.target.id,"window")).map(plugin_window),
         };
         self.with_host(
             registry,
@@ -501,6 +501,11 @@ impl Commands {
         }
         session.input_query = query.into();
         session.attachment_revision = self.attachment_revision;
+        if registry.authorize(&session.target.id).is_err() ||
+            (self.attachments.iter().any(|a|matches!(a.attachment, Attachment::File(_)|Attachment::Image(_))) && !registry.permits(&session.target.id,"files.read")) {
+            self.notice=Some("请在插件设置中确认权限。".into());
+            return;
+        }
         let attachments: Vec<_> = self
             .attachments
             .iter()
@@ -587,7 +592,7 @@ impl Commands {
             return false;
         };
         let id = registry.command_id(plugin, command);
-        if registry.tool_key(&id).as_deref() != Some(key) {
+        if registry.authorize(&id).is_err() || registry.tool_key(&id).as_deref() != Some(key) {
             return false;
         }
         let Some((factory, _)) = registry.frontend(&id) else {
@@ -626,6 +631,10 @@ impl Commands {
     ) -> Option<PanelMode> {
         if self.task.is_some() || self.embedded.is_some() {
             return None;
+        }
+        if let Err(error)=registry.authorize(&id){self.set_notice(error);return None;}
+        if self.attachments().iter().any(|a|matches!(a,Attachment::File(_)|Attachment::Image(_))) && !registry.permits(&id,"files.read"){
+            self.set_notice("请在插件设置中授权文件读取。".into());return None;
         }
         let attachments: Vec<_> = self
             .attachments

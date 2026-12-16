@@ -33,18 +33,14 @@ impl PluginConfig {
             .collect()
     }
 
-    pub fn has_azure_key(&self) -> bool {
-        const KEY: &str = "AURIX_AZURE_TRANSLATOR_KEY";
-        std::env::var(KEY)
-            .ok()
-            .or_else(|| {
-                self.environment_files()
-                    .iter()
-                    .find_map(|p| value(&read_optional(p).ok()?, KEY).map(str::to_owned))
-            })
-            .is_some_and(|key| !key.trim().is_empty())
+    pub fn legacy(&self) -> io::Result<Legacy> {
+        let user = read_optional(self.write_path())?;
+        let bundled = read_optional(&self.bundled_file)?;
+        Ok(Legacy::resolve(&user, &bundled, |name| {
+            std::env::var(name).ok()
+        }))
     }
-
+    #[cfg(test)]
     pub fn api_key(&self) -> io::Result<String> {
         let user = read_optional(self.write_path())?;
         if let Some(value) = value(&user, API_KEY) {
@@ -67,6 +63,7 @@ impl PluginConfig {
             .unwrap_or_default())
     }
 
+    #[cfg(test)]
     pub fn save_api_key(&self, key: &str) -> io::Result<()> {
         if key.chars().any(char::is_control) {
             return Err(io::Error::new(
@@ -87,25 +84,82 @@ impl PluginConfig {
     }
 }
 
-pub(super) fn managed_api_key(path: &Path) -> Option<String> {
-    value(&read_optional(path).ok()?, API_KEY).map(str::to_owned)
+#[derive(Default)]
+pub struct Legacy {
+    pub volcano: Option<String>,
+    pub azure: Option<String>,
+    pub region: Option<String>,
+}
+impl Legacy {
+    pub fn configured(&self) -> bool {
+        [&self.volcano, &self.azure]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.trim().is_empty())
+    }
+    fn resolve(user: &str, bundled: &str, env: impl Fn(&str) -> Option<String>) -> Self {
+        let read = |name: &str| {
+            env(name)
+                .or_else(|| value(user, name).map(str::to_owned))
+                .or_else(|| value(bundled, name).map(str::to_owned))
+        };
+        Self {
+            volcano: value(user, API_KEY)
+                .map(str::to_owned)
+                .or_else(|| read(API_KEY))
+                .or_else(|| read(LEGACY_API_KEY)),
+            azure: read("AURIX_AZURE_TRANSLATOR_KEY"),
+            region: read("AURIX_AZURE_TRANSLATOR_REGION"),
+        }
+    }
+    pub fn present(&self) -> bool {
+        self.volcano.is_some() || self.azure.is_some() || self.region.is_some()
+    }
+    pub fn apply(&self, d: &mut super::preferences::Draft) {
+        for (key, value) in [("volcanoKey", &self.volcano), ("azureKey", &self.azure)] {
+            if let Some(v) = value {
+                if v.trim().is_empty() {
+                    d.clear.insert(key.into());
+                } else {
+                    d.edits.insert(key.into(), v.clone());
+                }
+            }
+        }
+        if let Some(region) = &self.region {
+            d.values.insert("azureRegion".into(), region.clone().into());
+        }
+        d.migrate = true;
+    }
+    pub fn redact(&self, text: &str) -> String {
+        [&self.volcano, &self.azure]
+            .into_iter()
+            .flatten()
+            .filter(|v| !v.is_empty())
+            .fold(text.to_owned(), |s, v| s.replace(v, "[密钥已隐藏]"))
+    }
+}
+#[test]
+fn a3_legacy_precedence_and_empty() {
+    let x = Legacy::resolve(
+        "AURIX_VOLCENGINE_API_KEY=\nAURIX_AZURE_TRANSLATOR_REGION=local",
+        "AURIX_VOLCENGINE_API_KEY=ignored",
+        |k| Some(format!("env-{k}")),
+    );
+    assert_eq!(x.volcano.as_deref(), Some(""));
+    assert_eq!(
+        x.region.as_deref(),
+        Some("env-AURIX_AZURE_TRANSLATOR_REGION")
+    );
+    let x = Legacy::resolve(
+        "XL_TOOLS_VOLCENGINE_API_KEY=old",
+        "AURIX_AZURE_TRANSLATOR_KEY=az",
+        |_| None,
+    );
+    assert_eq!(x.volcano.as_deref(), Some("old"));
+    assert_eq!(x.azure.as_deref(), Some("az"));
+    assert!(!x.redact("old az").contains("old"));
 }
 
-pub(super) fn redact_api_key(text: &str, managed: Option<&str>) -> String {
-    let mut redacted = text.to_owned();
-    for key in [
-        managed.map(str::to_owned),
-        std::env::var(API_KEY).ok(),
-        std::env::var(LEGACY_API_KEY).ok(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|key| !key.is_empty())
-    {
-        redacted = redacted.replace(&key, "[密钥已隐藏]");
-    }
-    redacted
-}
 pub(super) fn read_optional(path: &Path) -> io::Result<String> {
     match fs::read_to_string(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
@@ -133,6 +187,7 @@ pub(super) fn value<'a>(source: &'a str, key: &str) -> Option<&'a str> {
     }
 }
 
+#[cfg(test)]
 fn update(source: &str, key: &str) -> String {
     let contents = source.strip_prefix('\u{feff}').unwrap_or(source);
     let newline = if contents.contains("\r\n") {

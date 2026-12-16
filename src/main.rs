@@ -944,9 +944,13 @@ impl eframe::App for Launcher {
                 self.scanner.request(&self.plugins.read().unwrap());
                 ctx.request_repaint();
             }
-            Some(ui::PluginSettingsAction::CredentialsChanged) => {
-                self.plugin_settings
-                    .save_credentials(&mut self.plugins.write().unwrap());
+            Some(ui::PluginSettingsAction::Save(id, revision, draft)) => {
+                let mut registry = self.plugins.write().unwrap();
+                let result = registry.save_preferences(&id, revision, draft);
+                if result.is_ok() {
+                    self.scanner.request(&registry);
+                }
+                self.plugin_settings.saved(result);
                 ctx.request_repaint();
             }
             None => {}

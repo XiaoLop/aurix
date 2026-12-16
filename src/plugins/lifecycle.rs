@@ -194,6 +194,10 @@ impl Registry {
 }
 
 pub struct Details<'a> {
+    pub fields: &'a [preferences::Field],
+    pub permissions: &'a [String],
+    pub prefs: &'a preferences::State,
+    pub pending: Option<String>,
     pub name: &'a str,
     pub version: &'a str,
     pub disabled: bool,
@@ -207,8 +211,13 @@ impl Registry {
             return None;
         }
         let id = d.id.as_deref()?;
-        let manifest = &self.plugins.iter().find(|p| p.manifest.id == id)?.manifest;
+        let plugin = self.plugins.iter().find(|p| p.manifest.id == id)?;
+        let manifest = &plugin.manifest;
         Some(Details {
+            fields: &manifest.settings,
+            permissions: &manifest.permissions,
+            prefs: &plugin.prefs,
+            pending: plugin.prefs.ready(manifest).err(),
             name: &manifest.name,
             version: &manifest.version,
             disabled: self.read_only || self.disabled.contains(id),

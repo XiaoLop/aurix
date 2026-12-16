@@ -192,7 +192,7 @@ impl Content {
                 Err(error) => Source::Failed(error),
             };
         }
-        let available = registry.available("translation");
+        let available = registry.available("translation") && registry.authorize(&registry.command_id("translation", "translate")).is_ok();
         if !available && !self.translation_unavailable {
             self.translation = TranslationUi::default();
         }
@@ -555,7 +555,7 @@ impl Content {
             Source::Reading(_) => (None, "正在识别截图文字…"),
             Source::Failed(error) => (Some(Err(error.as_str())), ""),
             Source::Recognized(_) if self.translation_unavailable => {
-                (Some(Err("翻译插件不可用，请在插件设置中启用或重试。")), "")
+                (Some(Err("翻译插件不可用，请检查启用状态、配置和授权。")), "")
             }
             Source::Recognized(text) => (self.translation.output(&text.current), "正在翻译…"),
         };
