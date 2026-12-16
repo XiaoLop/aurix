@@ -1,6 +1,6 @@
 # 本地命令插件
 
-命令面板根据搜索词和附件筛选插件命令。应用搜索和 Windows 系统入口由 Rust 实现。插件由本机 Python 子进程执行。
+命令面板根据搜索词和附件筛选插件命令。应用搜索和 Windows 系统入口由 Rust 实现。Python 代码由本机子进程执行，原生界面由宿主注册。
 
 命令触发与功能面板的设计说明见[插件交互说明](plugin-development.md)。
 
@@ -13,6 +13,7 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 | [计算器](../plugins/calculator/plugin.json) | 无附件时输入公式，例如 `1+2` | 命令列表直接显示结果，点击或按回车可复制 |
 | [转换工具](../plugins/utilities/plugin.json) | 无附件时输入 `/` 查看用法，或直接输入下表中的 `/命令` | 预览随输入更新，点击结果或按回车复制 |
 | [翻译](../plugins/translation/plugin.json) | 无附件时直接输入原文 | 支持选定语种及服务，自动模式下中文译成英文，其他受支持语言译成中文 |
+| [二维码](../plugins/qrcode/plugin.json) | 输入 `/qr hello` 或添加文本附件 | 独立窗口生成二维码 |
 
 计算器支持小数、括号、四则运算、乘方（`^` 或 `**`）和取余（`%`），也接受全角数字及常见的 `×`、`÷`、`−`。公式可用 `=` 开头。未完成的公式不显示结果，除以零等运算错误会在命令列表里提示。
 
@@ -73,29 +74,37 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 
 开发版从构建时的仓库路径读取 `plugins/`，默认使用仓库中的 `.venv\Scripts\python.exe`。安装版从程序目录读取 `plugins\`，默认使用随附的 `python\python.exe`。两种版本都可用 `AURIX_PYTHON` 指定其他解释器的绝对路径。指定的解释器需包含运行包和所需依赖。本地插件代码以当前用户权限执行。
 
-下面的清单声明一个无需附件的「问候」命令。
+### 当前清单与迁移
+
+以[大写转换](../examples/uppercase/)为例，将整个目录复制到开发版的 `plugins/uppercase/` 后重载。输入 `/upper` 可查看候选，输入 `/upper hello` 可预览并复制 `HELLO`。无需打包。仅运行可信源码。
 
 ```json
 {
-  "schemaVersion": 1,
-  "id": "hello-tools",
-  "runtime": "python",
-  "entry": "main.py",
-  "commands": [
-    {
-      "id": "hello",
-      "title": "问候",
-      "description": "返回一条问候语",
-      "match": {
-        "attachments": { "max": 0 },
-        "query": { "mode": "exact", "values": ["问候", "hello"] }
-      }
+  "id": "uppercase",
+  "name": "转为大写",
+  "version": "1.0.0",
+  "backend": { "runtime": "python", "entry": "main.py" },
+  "commands": [{
+    "id": "convert",
+    "title": "转为大写",
+    "trigger": "responsive",
+    "keywords": ["/upper", "大写"],
+    "match": {
+      "query": "^/upper\\s+.+$",
+      "attachments": { "max": 0 }
     }
-  ]
+  }]
 }
 ```
 
-插件 ID 在注册表中唯一，命令 ID 在插件内唯一。ID 可使用 ASCII 字母、数字、连字符和下划线。`entry` 指向插件目录内的 Python 文件。
+- 旧清单删除 `schemaVersion` 和 `priority`，补齐 `name` 与 SemVer `version`。原顶层 `runtime`、`entry` 移入 `backend`。返回视图的 Python 插件指定 `frontend.kind` 为 `declarative`。保留插件和命令 ID 可继续使用原快捷键。
+- `description`、`author`、`category`、`icon`、HTTPS `homepage`、SemVer `minAppVersion` 可选。命令可有自己的 `icon`。图标和入口使用包内相对路径，不允许链接跳转。A1 校验图标路径，列表沿用通用图标。
+- [JSON Schema](plugin.schema.json)用于编辑器结构检查。安装开发依赖 `jsonschema` 后执行 `python scripts/check_plugin_schema.py`。文件存在性、原生工厂、版本兼容、命令引用、正则语义等由宿主最终校验。
+- 发现记录区分内置、已安装和开发目录。后两者由宿主显式提供已信任的插件目录。当前应用启动只扫描内置根目录。管理页与启停持久化、独立配置和权限、依赖声明、导入安装、WebView 均留待后续阶段。未知字段会导致该插件加载失败。
+
+插件 ID 在注册表中唯一，长度为 1–64 个字符，使用小写 ASCII 字母、数字、连字符和下划线，以字母或数字开头。不能使用 Windows 设备名（`con`、`prn`、`aux`、`nul`、`com1` 至 `com9`、`lpt1` 至 `lpt9`）。命令 ID 在插件内唯一，可使用大小写 ASCII 字母、数字、连字符和下划线。`entry` 指向插件目录内的 Python 文件。
+
+原生界面的 `quickTool` 指向同一插件中可独立打开的命令。目标命令要将 `quickTool` 设为自己的 ID，使用 `invoke` 触发方式，允许无附件启动，且窗口模式不能是 `embedded`。加载时若校验失败，该插件不会注册，诊断会指出对应的 `commands[i].quickTool`。
 
 | 匹配字段 | 含义 |
 | --- | --- |
@@ -103,27 +112,29 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 | `attachments.kinds` | 清单识别 `file`、`image`、`text` 和 `window`。当前界面可添加文件和图片，宿主可提供窗口上下文 |
 | `attachments.extensions` | 文件扩展名列表，包含前导点，匹配时忽略大小写 |
 | `attachments.appIds` | 唤起面板前的前台应用必须匹配其中一项。支持可执行文件名、完整路径和 Windows 应用用户模型 ID（AUMID），忽略大小写 |
-| `query.mode` | `any` 接受任意查询，`empty` 要求查询为空，`exact` 和 `prefix` 按 `values` 精确或前缀匹配 |
-| `query.mode: "keyword"` | 匹配 `values` 中的首个空白分隔词，忽略大小写。用于以独立关键词调用并接受后续参数的命令 |
-| `query.mode: "characters"` | 接受由 `allowed` 字符串中的字符和空白组成的非空查询 |
-| `query.mode: "language"` | `language` 为 `any` 时匹配包含任意语言文字的查询。指定 `zh` 时匹配含汉字的查询，指定 `en` 时匹配含英文字母且无汉字的查询。这类命令排在其他匹配项之后 |
+| `match.query` | 可选 Rust 正则字符串，按原始输入匹配。加载和重载时编译，支持子串、锚点、`(?i)` 忽略大小写、`^$` 空输入 |
+| `keywords` | 命令和插件级别均可声明，命令级在前，去除空白并按忽略大小写去重。斜杠帮助填入首个斜杠别名 |
 
-`exact` 和 `prefix` 也接受中文命令标题及匹配值的全拼或拼音首字母。例如「问候」可用 `wenhou` 或 `wh` 匹配。
+旧对象式查询的普通别名移入 `keywords`，内容识别写成正则。省略 `match` 可通过插件名、命令标题、关键词以及中文全拼或首字母搜索。附件先过滤，普通搜索和正则任一路命中即可显示一次。有附件规则且未写正则时，符合条件的附件可在空输入时命中。
+
+插件组内先看置顶，再依次为精确、正则、前缀、包含。平局时依次比较声明关键词的选择次数、累计使用次数、最近使用时间、插件与命令 ID。右键命令或斜杠帮助可置顶、取消置顶、清空插件历史。清空保留置顶和应用记录。自动预览不计数，确认执行或成功复制预览时计一次。SQLite 只记录稳定命令键、命中的声明词、次数与时间，不写入参数正文。
 
 声明 `window` 时，命令需要一个前台窗口上下文。宿主将它计入 `min` 和 `max`，并附在文件和图片附件之后。只声明 `appIds` 可筛选前台应用，例如 `{"appIds":["notepad.exe"],"max":0}`。需要在 Python 中读取窗口标题的命令可声明 `{"kinds":["window"],"appIds":["notepad.exe"],"min":1,"max":1}`。
 
-命令的 `trigger` 默认为 `invoke`，选中后才执行。设置为 `responsive` 后，命令匹配时会在输入短暂停顿后执行。返回文本会显示在命令列表中，空字符串隐藏此项，`PluginError` 显示为错误提示。响应式命令只应读取输入并计算结果，因为编辑查询时可能反复执行。当前宿主丢弃过期的预览，确认复制成功后，命令面板会清空输入并自动收起。
+命令的 `trigger` 默认为 `invoke`，选中后才执行。设置为 `responsive` 后，只允许无面板 Python 后端。声明了正则时仅在正则命中后自动预览，省略正则时按普通候选触发。返回文本会显示在命令列表中，空字符串隐藏此项，`PluginError` 显示为错误提示。响应式命令只应读取输入并计算结果，因为编辑查询时可能反复执行。当前宿主丢弃过期的预览，确认复制成功后，命令面板会清空输入并自动收起。
 
 颜色类命令可以声明 `"preview": "color"`。当预览文本以 `#RRGGBB` 开头时，命令列表显示对应色块。
 
-### 清单版本 2
+### 前后端组合
 
-版本 1 继续使用顶层 `runtime` 和 `entry`，宿主按 Python 后端和声明式前端处理。版本 2 将这两项拆成 `frontend` 和 `backend`，省略时各自采用 `none`。
+省略的前端或后端默认为 `none`，两者不能同时为空。
 
 | 字段 | 取值和行为 |
 | --- | --- |
 | `frontend.kind` | `declarative` 接收 Python `view`。 `native_rust` 需要已静态注册的 `uiId`。 `none` 用于直接返回文本的 Python 命令。 |
 | `frontend.mode` | 原生 UI 可使用 `embedded`、`detached` 或默认的 `embedded_or_detached`。 |
+| `frontend.width`、`height`、`resizable` | 原生独立窗口可指定正整数逻辑尺寸，受工作区限制。默认使用 UI 建议尺寸并允许缩放。 |
+| `backend.timeout`、`idleTimeout` | Python 请求超时 1–300 秒，默认 60 秒。空闲回收 0–1800 秒，默认 300 秒，0 表示每次完成后回收。 |
 | `backend.runtime` | `python` 需要插件目录内的 `entry`。原生 UI 可使用已注册的 `rust` 后端，或用 `none` 仅在本地绘制。 |
 
 完整清单见 [翻译插件](../plugins/translation/plugin.json)和[实时筛选示例](../examples/live-form/plugin.json)。

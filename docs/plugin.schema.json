@@ -1,0 +1,406 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AURIX A1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "version",
+    "commands"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$)[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "version": {
+      "$ref": "#/$defs/version"
+    },
+    "description": {
+      "type": "string"
+    },
+    "author": {
+      "type": "string"
+    },
+    "category": {
+      "type": "string"
+    },
+    "icon": {
+      "$ref": "#/$defs/path"
+    },
+    "homepage": {
+      "type": "string",
+      "pattern": "^https://[^/\\s]+"
+    },
+    "minAppVersion": {
+      "$ref": "#/$defs/version"
+    },
+    "keywords": {
+      "$ref": "#/$defs/keywords"
+    },
+    "commands": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/command"
+      },
+      "minItems": 1
+    },
+    "frontend": {
+      "$ref": "#/$defs/frontend"
+    },
+    "backend": {
+      "$ref": "#/$defs/backend"
+    }
+  },
+  "allOf": [
+    {
+      "anyOf": [
+        {
+          "required": [
+            "frontend"
+          ],
+          "properties": {
+            "frontend": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "native_rust"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "required": [
+            "backend"
+          ],
+          "properties": {
+            "backend": {
+              "properties": {
+                "runtime": {
+                  "enum": [
+                    "python"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "if": {
+        "required": [
+          "backend"
+        ],
+        "properties": {
+          "backend": {
+            "properties": {
+              "runtime": {
+                "enum": [
+                  "rust"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "frontend"
+        ],
+        "properties": {
+          "frontend": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "native_rust"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "commands": {
+            "contains": {
+              "required": [
+                "trigger"
+              ],
+              "properties": {
+                "trigger": {
+                  "enum": [
+                    "responsive"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "allOf": [
+          {
+            "required": [
+              "backend"
+            ],
+            "properties": {
+              "backend": {
+                "properties": {
+                  "runtime": {
+                    "enum": [
+                      "python"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "frontend": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "none"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "path": {
+      "type": "string",
+      "pattern": "^(?!.*(?:^|[/\\\\])\\.{1,2}(?:[/\\\\]|$))(?!.*[ .](?:[/\\\\]|$))[^:/\\\\]+(?:[/\\\\][^:/\\\\]+)*$"
+    },
+    "keywords": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "minItems": 1
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "attachments": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "kinds": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "text",
+              "file",
+              "image",
+              "window"
+            ]
+          },
+          "minItems": 0
+        },
+        "extensions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^\\..+$"
+          },
+          "minItems": 0
+        },
+        "appIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "minItems": 0
+        },
+        "min": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "title": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "description": {
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/$defs/path"
+        },
+        "keywords": {
+          "$ref": "#/$defs/keywords"
+        },
+        "quickTool": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "trigger": {
+          "enum": [
+            "invoke",
+            "responsive"
+          ]
+        },
+        "preview": {
+          "enum": [
+            "color"
+          ]
+        },
+        "match": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "query": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "attachments": {
+              "$ref": "#/$defs/attachments"
+            }
+          }
+        }
+      }
+    },
+    "frontend": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "none",
+                "declarative"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "uiId"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "native_rust"
+              ]
+            },
+            "uiId": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "mode": {
+              "enum": [
+                "embedded",
+                "detached",
+                "embedded_or_detached"
+              ]
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "resizable": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "backend": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "runtime"
+          ],
+          "properties": {
+            "runtime": {
+              "enum": [
+                "none",
+                "rust"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "runtime",
+            "entry"
+          ],
+          "properties": {
+            "runtime": {
+              "enum": [
+                "python"
+              ]
+            },
+            "entry": {
+              "type": "string",
+              "pattern": "^(?!.*(?:^|[/\\\\])\\.{1,2}(?:[/\\\\]|$))(?!.*[ .](?:[/\\\\]|$))[^:/\\\\]+(?:[/\\\\][^:/\\\\]+)*\\.[pP][yY]$"
+            },
+            "timeout": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 300
+            },
+            "idleTimeout": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1800
+            }
+          }
+        }
+      ]
+    }
+  }
+}
