@@ -37,8 +37,8 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 
 | 服务 | 配置 |
 | --- | --- |
-| 火山引擎（默认） | 开通 `volc.speech.mt`，在 AURIX 设置与工具中心的「插件与密钥」页填写并保存 API Key。下一次翻译会读取新值，留空保存可清除有效密钥。参阅[火山引擎机器翻译 API 文档](https://docs.volcengine.com/docs/doubao-voice/machine-translation-large-model-api-access-documentation?lang=zh)。 |
-| Azure Translator | 在 `.env` 中设置 `AURIX_AZURE_TRANSLATOR_KEY`。区域或多服务资源还需设置 `AURIX_AZURE_TRANSLATOR_REGION`。参阅 [Azure Translator v3 文档](https://learn.microsoft.com/azure/ai-services/translator/text-translation/reference/v3/translate)。 |
+| 火山引擎（默认） | 开通 `volc.speech.mt`，在 AURIX 设置与工具中心的「插件与密钥」页填写并保存 API Key。下一次翻译会读取新值，留空保存保留原值，点「清除此密钥」后保存才能清除。参阅[火山引擎机器翻译 API 文档](https://docs.volcengine.com/docs/doubao-voice/machine-translation-large-model-api-access-documentation?lang=zh)。 |
+| Azure Translator | 在翻译插件的「配置与权限」中填写 Azure Translator Key，区域或多服务资源还需填写 Azure 区域。参阅 [Azure Translator v3 文档](https://learn.microsoft.com/azure/ai-services/translator/text-translation/reference/v3/translate)。 |
 
 在命令面板直接输入原文。匹配的应用排在「翻译」前面，可用方向键选中「翻译」并按回车打开面板。可以选择自动、简体中文、英语、日语或韩语。更改语种或服务后，面板用当前原文重新翻译。编辑原文仍按 0.5 秒防抖。译文就绪时，从原文输入框按回车或点「复制译文」可复制，成功后关闭嵌入面板、清空输入并收起命令面板。截图识别的译文页也提供同样选项。
 
@@ -46,21 +46,48 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 
 ### 插件环境变量
 
-在项目根目录创建 UTF-8 文件 `.env`，与 `Makefile` 放在一起。
+新插件通过 SDK 读取自己的配置。宿主清理继承环境，仅保留运行所需变量。旧代码依赖环境变量时，在清单字段声明 `env`，再由用户勾选对应映射并保存。映射只传递当前插件该字段的值。不要将真实凭据写进清单或示例。打包脚本排除项目 `.env`，并跳过插件目录里的 `.env`、`.env.*` 和 `plugin-data`。
 
-```dotenv
-AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
+**旧版翻译迁移**　打开「插件与密钥 → 翻译 → 配置与权限」，检查火山、Azure 和区域的状态，点击「确认迁移旧配置」。建议先迁移再编辑。直接保存新配置或恢复默认也会停止旧值回退，未迁移的值不会自动合并。旧文件保留，确认翻译正常后请自行处理其中的明文。
+
+- 火山优先使用数据目录 `.env` 的 `AURIX_VOLCENGINE_API_KEY`，包括显式空值。缺失时依次查宿主环境、资源目录 `.env`，最后兼容 `XL_TOOLS_VOLCENGINE_API_KEY`。
+- Azure 的 `AURIX_AZURE_TRANSLATOR_KEY`、`AURIX_AZURE_TRANSLATOR_REGION` 和旧火山变量依次查宿主环境、数据目录、资源目录。只有未迁移的翻译插件使用这条兼容路径。
+
+### 配置与权限
+
+以下片段可合并到 `plugin.json` 顶层。按实际需要声明权限。`key` 在插件内唯一，`label` 用于显示，`required` 控制必填，`default` 提供初始值。密钥禁止默认值。数值范围含两端，文本长度按字符计，多选值不能重复。
+
+```json
+{
+  "permissions": ["network"],
+  "settings": [
+    {"key":"prefix","label":"前缀","type":"string","maxLength":32},
+    {"key":"notes","label":"备注","type":"textarea"},
+    {"key":"enabled","label":"启用缓存","type":"boolean","default":true},
+    {"key":"limit","label":"条数","type":"number","min":1,"max":50,"default":5},
+    {"key":"mode","label":"模式","type":"select","options":[{"label":"快","value":"fast"},{"label":"精细","value":"fine"}],"default":"fast"},
+    {"key":"tags","label":"标签","type":"multiselect","options":[{"label":"常用","value":"common"}]},
+    {"key":"token","label":"服务密钥","type":"secret","required":true,"env":"SERVICE_TOKEN"}
+  ]
+}
 ```
 
-每个 Worker 在初始化时读取 `.env`。设置中心把 `AURIX_VOLCENGINE_API_KEY` 保存到数据目录的 `.env`，该值优先于继承的同名环境变量和资源目录的配置。其他变量的优先级依次为继承的进程环境变量、AURIX 数据目录的 `.env`、应用资源目录的 `.env`。资源目录在开发版是仓库目录，在安装版是 `aurix.exe` 所在目录。文件使用一行一个 `NAME=value` 的格式，支持空行、以 `#` 开头的注释行和成对引号包裹的值。
+```python
+from xl_tools_runtime import get_setting, get_settings
 
-`make package` 会把项目的 `.env` 原样放进安装包。Git 会忽略项目根目录的 `.env`。安装包中的变量也可以被读取，包含真实密钥的安装包仅供自用。
+limit = get_setting("limit", 5)
+settings = get_settings()  # 只读映射，多选返回元组
+```
+
+普通值、授权、兼容映射和凭据版本位于 `plugin-data/<id>/settings.json`。密钥由 Windows 凭据管理器保存。恢复默认需要确认，会删除此插件当前引用的密钥、映射及自定义授权。保存失败时旧引用保持有效。
+
+权限包括 `network`、`clipboard.read`、`clipboard.write`、`files.read`、`files.write`、`storage`、`notification`、`window`，对应网络、剪贴板读写、文件读写、私有存储、通知和前台窗口上下文。声明权限不会自动增加 SDK 接口。内置插件初始授予声明权限。开发目录需额外确认执行。缺少任一声明权限会阻止调用和预览。授权按来源和插件 ID 记录，同一目录后续的代码编辑沿用授权。**Python 无沙箱**，插件仍能直接调用系统接口。
 
 ## 添加插件
 
 1. 在独立目录中放入 `plugin.json` 和 Python 入口。可直接使用 [大写转换示例](../examples/uppercase/)。开发目录无需打包，避免同时把同一插件复制进内置目录。
-2. 打开设置与工具中心的「插件与密钥」，在「开发目录」输入包含清单的目录绝对路径。检查代码后勾选信任并关联。插件和后续修改的代码都能以当前用户权限执行，能访问文件及共享环境中的凭据。请勿关联不可信或他人可写的目录。
-3. 输入 `/upper hello`，确认显示 `HELLO`。保存对入口、导入模块或资源的编辑后，等待约一秒再试。解除关联会保留源文件。
+2. 打开设置与工具中心的「插件与密钥」，在「开发目录」输入包含清单的目录绝对路径。检查代码后勾选信任并关联。插件和后续修改的代码都能以当前用户权限执行，能直接访问系统文件。请勿关联不可信或他人可写的目录。
+3. 打开「配置与权限」，勾选「信任此来源并允许运行和自动预览」及所需权限，点「保存配置与授权」。输入 `/upper hello`，确认显示 `HELLO`。保存对入口、导入模块或资源的编辑后，等待约一秒再试。解除关联会保留源文件。
 4. 若开发版需要第三方依赖，可在根目录 `pyproject.toml` 的 `[project.optional-dependencies]` 中声明，用 `uv lock` 更新锁文件后运行 `make sync-plugins`。目前各插件共享解释器，安装版尚未提供独立依赖安装。
 
 ## 插件重载与 Worker 刷新
@@ -73,12 +100,12 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 | 重启 | 撤销该插件的旧会话，下一次调用再启动 Worker。其他插件继续运行 |
 | 重新扫描 | 启动、托盘重载和设置页扫描共用后台线程。内置根目录无法读取时保留上一次列表，单项失败则撤下命令并展示原因。修复后点击「重试」 |
 | 开发目录自动重载 | 每 500 ms 比较一次内容指纹，连续两次稳定后刷新。忽略 `.git`、`.venv`、`__pycache__`、`.pytest_cache`、`*.pyc`、`.env` 和 `plugin-data`。请仅关联插件自身目录 |
-| 保存翻译密钥 | 原子替换成功后刷新翻译 Worker。手工修改共享环境文件后重新扫描会刷新 Python Worker |
+| 保存翻译密钥 | 原子替换成功后刷新翻译 Worker。修改旧环境文件后重新扫描只影响尚未迁移的翻译插件 |
 | 进程异常退出 | 一分钟内连续三次异常退出会暂停该插件，修复后点「重试」。普通业务报错不计入崩溃次数 |
 
 同一 Python 插件串行执行，最多排队 16 项。显式调用优先，同一命令的待处理预览只保留最新一项。超时从入队计时。Rust 后端使用两个执行线程，最多排队 16 项，处理器应定期检查取消标志。超过 60 秒将丢弃迟到的 Rust 结果。
 
-全局扫描诊断写入数据目录的 `plugins.log`。Python 错误及标准错误输出写入 `plugin-data/<id>/logs/runtime.log`，各日志保留当前文件和两份历史文件，每份最大 2 MiB。宿主对已知的受管翻译密钥进行遮盖。插件不得自行输出敏感内容。
+全局扫描诊断写入数据目录的 `plugins.log`。Python 错误及标准错误输出写入 `plugin-data/<id>/logs/runtime.log`，各日志保留当前文件和两份历史文件，每份最大 2 MiB。宿主对已知的受管密钥原文进行遮盖。插件不得自行输出敏感内容。
 
 开发版从构建时的仓库路径读取 `plugins/`，默认使用仓库中的 `.venv\Scripts\python.exe`。安装版从程序目录读取 `plugins\`，默认使用随附的 `python\python.exe`。两种版本都可用 `AURIX_PYTHON` 指定其他解释器的绝对路径。指定的解释器需包含运行包和所需依赖。本地插件代码以当前用户权限执行。
 
@@ -108,7 +135,7 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 - 旧清单删除 `schemaVersion` 和 `priority`，补齐 `name` 与 SemVer `version`。原顶层 `runtime`、`entry` 移入 `backend`。返回视图的 Python 插件指定 `frontend.kind` 为 `declarative`。保留插件和命令 ID 可继续使用原快捷键。
 - `description`、`author`、`category`、`icon`、HTTPS `homepage`、SemVer `minAppVersion` 可选。命令可有自己的 `icon`。图标和入口使用包内相对路径，不允许链接跳转。A1 校验图标路径，列表沿用通用图标。
 - [JSON Schema](plugin.schema.json)用于编辑器结构检查。安装开发依赖 `jsonschema` 后执行 `python scripts/check_plugin_schema.py`。文件存在性、原生工厂、版本兼容、命令引用、正则语义等由宿主最终校验。
-- 发现记录区分内置、已安装和开发目录。当前应用启动时扫描内置根目录与已关联的开发目录。独立配置、权限授权、包安装和 WebView 尚未开放。未知字段会导致该插件加载失败。
+- 发现记录区分内置、已安装和开发目录。当前应用启动时扫描内置根目录与已关联的开发目录。包安装和 WebView 尚未开放。未知字段会导致该插件加载失败。
 
 插件 ID 在注册表中唯一，长度为 1–64 个字符，使用小写 ASCII 字母、数字、连字符和下划线，以字母或数字开头。不能使用 Windows 设备名（`con`、`prn`、`aux`、`nul`、`com1` 至 `com9`、`lpt1` 至 `lpt9`）。命令 ID 在插件内唯一，可使用大小写 ASCII 字母、数字、连字符和下划线。`entry` 指向插件目录内的 Python 文件。
 

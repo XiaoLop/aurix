@@ -84,7 +84,7 @@ make package
 
 打包默认从随包分发的 Tesseract EXE 和 DLL 副本中移除调试信息。请将 MinGW-w64 Binutils 的 GNU `strip.exe` 加入打包环境的 `PATH`，或将环境变量 `AURIX_OCR_STRIP` 设为它的完整路径。需要保留 OCR 调试信息时，运行 `make package KEEP_OCR_DEBUG=1`。
 
-项目根目录有 `.env` 时，打包会将其原样放入安装包。包含真实密钥的安装包仅供自用。参阅[插件环境变量](docs/plugins.md#插件环境变量)。
+打包时排除项目 `.env` 和插件数据。请在目标机器的「插件与密钥」中配置翻译服务。参阅[插件环境变量](docs/plugins.md#插件环境变量)。
 
 ## 项目文档
 
