@@ -106,7 +106,7 @@ pub(super) fn redact_api_key(text: &str, managed: Option<&str>) -> String {
     }
     redacted
 }
-fn read_optional(path: &Path) -> io::Result<String> {
+pub(super) fn read_optional(path: &Path) -> io::Result<String> {
     match fs::read_to_string(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
         result => result,
@@ -118,7 +118,7 @@ fn assignment(line: &str) -> Option<(&str, &str)> {
     Some((name.trim(), value.trim()))
 }
 
-fn value<'a>(source: &'a str, key: &str) -> Option<&'a str> {
+pub(super) fn value<'a>(source: &'a str, key: &str) -> Option<&'a str> {
     let raw = source
         .trim_start_matches('\u{feff}')
         .lines()
@@ -169,7 +169,7 @@ fn update(source: &str, key: &str) -> String {
     output
 }
 
-fn atomic_write(path: &Path, content: &[u8]) -> io::Result<()> {
+pub(super) fn atomic_write(path: &Path, content: &[u8]) -> io::Result<()> {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

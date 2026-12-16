@@ -1,7 +1,8 @@
 mod config;
-pub mod preferences;
 mod lifecycle;
+pub mod preferences;
 mod scanner;
+mod vault;
 pub use scanner::Scanner;
 mod manifest;
 pub use aurix_plugin_sdk::{panel, valid_id};
@@ -156,6 +157,7 @@ pub struct ReloadReport {
 }
 
 struct Plugin {
+    prefs: preferences::State,
     manifest: Manifest,
     entry: Option<PathBuf>,
     fingerprint: u64,
@@ -167,6 +169,7 @@ impl PartialEq for Plugin {
         self.entry == other.entry
             && self.manifest.id == other.manifest.id
             && self.fingerprint == other.fingerprint
+            && self.prefs == other.prefs
     }
 }
 impl Eq for Plugin {}
@@ -515,7 +518,15 @@ impl Registry {
                 }
             }
             match result {
-                Ok(plugin) => plugins.push(plugin),
+                Ok(mut plugin) => {
+                    plugin.prefs = preferences::State::load(
+                        &plugin.manifest,
+                        source,
+                        &directory,
+                        crate::platform::data_dir().as_deref(),
+                    );
+                    plugins.push(plugin)
+                }
                 Err(error) => {
                     errors.push(format!(
                         "{source:?} {}: {error}",
@@ -1037,6 +1048,7 @@ impl Plugin {
         }
         let Backend::Python { entry: path, .. } = &manifest.backend else {
             return Ok(Self {
+                prefs: Default::default(),
                 manifest,
                 entry: None,
                 fingerprint: scanner::fingerprint(directory)?,
@@ -1056,6 +1068,7 @@ impl Plugin {
         }
 
         Ok(Self {
+            prefs: Default::default(),
             manifest,
             entry: Some(entry),
             fingerprint: scanner::fingerprint(directory)?,
