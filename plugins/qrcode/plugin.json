@@ -1,4 +1,5 @@
 {
+  "icon": "builtin:qr",
   "id": "qrcode",
   "name": "生成二维码",
   "version": "1.0.0",
@@ -11,6 +12,7 @@
   "commands": [
     {
       "id": "generate",
+      "shortTitle": "二维码",
       "quickTool": "generate",
       "title": "生成二维码",
       "description": "输入文字或网址，生成、复制或保存二维码",
@@ -54,6 +56,7 @@
     },
     {
       "id": "generate-clipboard",
+      "shortTitle": "二维码",
       "quickTool": "generate",
       "title": "生成二维码",
       "description": "将剪贴板文字或网址生成二维码",

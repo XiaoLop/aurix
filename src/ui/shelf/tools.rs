@@ -1,20 +1,19 @@
 use super::*;
 use crate::{plugins::Registry, storage::Settings, ui::CaptureMode};
 type Slots = [Option<String>; 8];
-const DEFAULTS: [&str; 6] = [
-    "capture",
-    "ocr",
-    "pin",
-    "color",
-    "translation/translate",
-    "qrcode/generate",
-];
+const DEFAULTS: [&str; 4] = ["capture", "ocr", "pin", "color"];
 fn defaults() -> Slots {
-    std::array::from_fn(|i| DEFAULTS.get(i).map(|s| s.to_string()))
+    let mut entries = DEFAULTS.into_iter().map(String::from).chain(
+        crate::plugins::BUNDLED
+            .iter()
+            .filter_map(|item| Some(format!("{}/{}", item.id, item.default_tool.as_ref()?))),
+    );
+    std::array::from_fn(|_| entries.next())
 }
 pub struct Tools {
     slots: Slots,
     saved: Slots,
+    icons: std::collections::HashMap<String, Icon>,
     choices: Vec<(String, String, String)>,
     revision: Option<u64>,
     filter: String,
@@ -31,6 +30,7 @@ impl Default for Tools {
         Self {
             slots: defaults(),
             saved: defaults(),
+            icons: Default::default(),
             choices: vec![],
             revision: None,
             filter: String::new(),
@@ -86,14 +86,14 @@ impl Tools {
                 )
             })
             .collect();
-        self.choices.extend(r.tools().into_iter().map(|(k, n, d)| {
-            let name = if k == "qrcode/generate" {
-                "二维码".into()
-            } else {
-                n
-            };
-            (k, name, d)
-        }));
+        self.icons.clear();
+        for (key, name, description) in r.tools() {
+            if let Some((plugin, command)) = key.split_once('/') {
+                let icon = Icon::plugin(r.command_icon(&r.command_id(plugin, command)));
+                self.icons.insert(key.clone(), icon);
+            }
+            self.choices.push((key, name, description));
+        }
     }
     pub fn pin(&mut self, i: usize, key: String) {
         if !self.choices.iter().any(|c| c.0 == key) {
@@ -195,10 +195,12 @@ impl Tools {
                 "ocr" => (Icon::Scan, CYAN),
                 "pin" => (Icon::Pin, VIOLET),
                 "color" => (Icon::Dropper, AMBER),
-                "translation/translate" => (Icon::Languages, CYAN),
-                "qrcode/generate" => (Icon::Qr, MINT),
                 "" => (Icon::Plus, MUTED),
-                _ => (Icon::Grid, VIOLET),
+                _ => match self.icons.get(key).copied().unwrap_or(Icon::Grid) {
+                    Icon::Languages => (Icon::Languages, CYAN),
+                    Icon::Qr => (Icon::Qr, MINT),
+                    symbol => (symbol, VIOLET),
+                },
             };
             let color = if info.is_none() { MUTED } else { color };
             let title = info.map_or(

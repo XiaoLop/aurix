@@ -31,7 +31,7 @@
       "type": "string"
     },
     "icon": {
-      "$ref": "#/$defs/path"
+      "$ref": "#/$defs/icon"
     },
     "homepage": {
       "type": "string",
@@ -217,6 +217,12 @@
     }
   ],
   "$defs": {
+    "icon": {
+      "oneOf": [
+        {"$ref": "#/$defs/path"},
+        {"enum": ["builtin:terminal", "builtin:languages", "builtin:qr", "builtin:code"]}
+      ]
+    },
     "path": {
       "type": "string",
       "pattern": "^(?!.*(?:^|[/\\\\])\\.{1,2}(?:[/\\\\]|$))(?!.*[ .](?:[/\\\\]|$))[^:/\\\\]+(?:[/\\\\][^:/\\\\]+)*$"
@@ -296,11 +302,12 @@
           "type": "string"
         },
         "icon": {
-          "$ref": "#/$defs/path"
+          "$ref": "#/$defs/icon"
         },
         "keywords": {
           "$ref": "#/$defs/keywords"
         },
+        "shortTitle": {"type": "string", "pattern": "\\S"},
         "quickTool": {
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]+$"

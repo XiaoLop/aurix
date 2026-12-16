@@ -176,6 +176,17 @@ pub(super) enum Icon {
     Document,
 }
 
+impl Icon {
+    pub(super) fn plugin(name: Option<&str>) -> Self {
+        match name {
+            Some("builtin:languages") => Self::Languages,
+            Some("builtin:qr") => Self::Qr,
+            Some("builtin:code") => Self::Code,
+            _ => Self::Terminal,
+        }
+    }
+}
+
 pub(super) fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
     let unit = size / 24.0;
     let point = |x: f32, y: f32| center + vec2((x - 12.0) * unit, (y - 12.0) * unit);

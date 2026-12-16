@@ -1,3 +1,14 @@
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BundledPlugin {
+    pub id: String,
+    pub default_tool: Option<String>,
+}
+
+pub static BUNDLED: std::sync::LazyLock<Vec<BundledPlugin>> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../plugins/bundled.json")).expect("invalid bundled plugin list")
+});
+
 mod capability;
 mod config;
 mod lifecycle;
@@ -94,6 +105,8 @@ pub enum MatchTier {
 }
 
 pub struct Command<'a> {
+    pub icon: Option<&'a str>,
+    pub short_title: Option<&'a str>,
     pub id: CommandId,
     pub title: &'a str,
     pub description: &'a str,
@@ -260,6 +273,8 @@ pub enum Trigger {
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Declaration {
+    #[serde(rename = "shortTitle")]
+    short_title: Option<String>,
     icon: Option<PathBuf>,
     #[serde(default)]
     keywords: Vec<String>,
@@ -489,9 +504,7 @@ impl Registry {
             Source::Installed => 1,
             Source::Development => 2,
         });
-        let mut reserved: HashSet<_> = ["calculator", "utilities", "translation", "qrcode"]
-            .map(String::from)
-            .into_iter()
+        let mut reserved: HashSet<_> = BUNDLED.iter().map(|item| item.id.clone())
             .collect();
         for (source, directory) in inputs {
             let mut record = Discovery {
@@ -674,6 +687,11 @@ impl Registry {
         Some(format!("{}/{entry}", id.plugin()))
     }
 
+    pub fn command_icon(&self, id: &CommandId) -> Option<&str> {
+        let (plugin, command) = self.command(id).ok()?;
+        command.icon.as_ref().or(plugin.manifest.icon.as_ref())?.to_str()
+    }
+
     pub fn tools(&self) -> Vec<(String, String, String)> {
         self.enabled_plugins()
             .flat_map(|p| {
@@ -682,7 +700,7 @@ impl Registry {
                         return None;
                     }
                     let key = self.tool_key(&self.command_id(&p.manifest.id, &c.id))?;
-                    Some((key, c.title.clone(), c.description.clone()))
+                    Some((key, c.short_title.as_ref().unwrap_or(&c.title).clone(), c.description.clone()))
                 })
             })
             .collect()
@@ -735,6 +753,8 @@ impl Registry {
                     continue;
                 };
                 matches.push(Command {
+                    icon: c.icon.as_ref().or(m.icon.as_ref()).and_then(|v| v.to_str()),
+                    short_title: c.short_title.as_deref(),
                     id: self.command_id(&m.id, &c.id),
                     title: &c.title,
                     description: &c.description,
@@ -1020,7 +1040,7 @@ impl Plugin {
             }
             c.keywords.retain(|k| seen.insert(k.to_lowercase()));
             if let Some(icon) = &c.icon {
-                check_path(directory, icon).map_err(|e| format!("commands[{i}].icon: {e}"))?;
+                manifest::check_icon(directory, icon).map_err(|e| format!("commands[{i}].icon: {e}"))?;
             }
         }
         if manifest.commands.is_empty() {
@@ -1031,6 +1051,9 @@ impl Plugin {
             let field = |name: &str, reason: &str| {
                 format!("commands[{index}].{name}: {reason} ({})", command.id)
             };
+            if command.short_title.as_ref().is_some_and(|s| s.trim().is_empty()) {
+                return Err(field("shortTitle", "短标题不能为空"));
+            }
             if !valid_id(&command.id) {
                 return Err(field("id", "命令 ID 无效"));
             }

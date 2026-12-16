@@ -1025,11 +1025,7 @@ fn draw_detached_viewport(
         return;
     }
 
-    let badge_icon = match session.target.id.plugin() {
-        "translation" => Icon::Document,
-        "qrcode" => Icon::Code,
-        _ => Icon::Terminal,
-    };
+    let badge_icon = Icon::plugin(registry.read().unwrap().command_icon(&session.target.id));
     let outcome = WindowLayout::new((&session.id, "header-drag")).show_titled(
         ctx,
         badge_icon,

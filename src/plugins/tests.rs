@@ -562,6 +562,18 @@ fn a1_shared_schema_cases_and_registered_examples() {
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(plugins.len(), count);
     }
+    let (registry, errors) = Registry::load(&resource_root().unwrap().join("plugins"));
+    assert!(errors.is_empty(), "{errors:?}");
+    let ids: HashSet<_> = BUNDLED.iter().map(|item| &item.id).collect();
+    assert_eq!(ids.len(), BUNDLED.len());
+    assert_eq!(ids, registry.plugins.iter().map(|p| &p.manifest.id).collect());
+    for item in BUNDLED.iter() {
+        if let Some(command) = &item.default_tool {
+            let id = registry.command_id(&item.id, command);
+            assert_eq!(registry.tool_key(&id), Some(format!("{}/{command}", item.id)));
+            assert!(registry.command_icon(&id).is_some());
+        }
+    }
     let root = TaskFiles::for_test();
     let sample: serde_json::Value =
         serde_json::from_str(include_str!("../../examples/uppercase/plugin.json")).unwrap();

@@ -1,5 +1,12 @@
 use super::*;
 
+pub(super) fn check_icon(root: &Path, icon: &Path) -> Result<(), String> {
+    match icon.to_str() {
+        Some("builtin:languages" | "builtin:qr" | "builtin:code" | "builtin:terminal") => Ok(()),
+        _ => check_path(root, icon),
+    }
+}
+
 pub(super) fn check_path(root: &Path, path: &Path) -> Result<(), String> {
     let mut current = root.to_owned();
     for part in path.to_string_lossy().split(['/', '\\']) {
@@ -69,7 +76,7 @@ pub(super) fn read_manifest(root: &Path, id: &mut Option<String>) -> Result<Mani
         }
     }
     if let Some(icon) = &m.icon {
-        check_path(root, icon).map_err(|e| format!("icon: {e}"))?;
+        check_icon(root, icon).map_err(|e| format!("icon: {e}"))?;
     }
     if let Some(url) = &m.homepage
         && !url::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && u.has_host())

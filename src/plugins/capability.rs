@@ -48,6 +48,14 @@ pub(super) struct Provider {
 }
 
 impl Registry {
+    pub fn provides_translation(&self, id: &CommandId) -> bool {
+        self.command(id).is_ok_and(|(plugin, command)| {
+            plugin.manifest.capabilities.iter().any(|cap| {
+                cap.command == command.id || Some(&cap.command) == command.quick_tool.as_ref()
+            })
+        })
+    }
+
     pub fn providers(&self) -> impl Iterator<Item = (&str, &str)> {
         self.plugins
             .iter()
@@ -110,7 +118,7 @@ impl Registry {
         let (plugin, _) = self.command(id)?;
         let manifest = &plugin.manifest;
         let cap = &manifest.capabilities[0];
-        let legacy = matches!(&manifest.frontend,Frontend::NativeRust{ui_id,..} if ui_id=="aurix.translation");
+        let legacy = matches!(&manifest.frontend, Frontend::NativeRust { ui_id, .. } if ui_id == "aurix.translation");
         match method {
             "configured_services" if legacy => self.call(id, method, params, ctx),
             "configured_services" => {
@@ -175,4 +183,66 @@ fn a4_rejects_unknown_protocol_and_missing_command() {
         let manifest: Manifest = serde_json::from_value(value).unwrap();
         assert!(validate(&manifest).is_err());
     }
+}
+
+#[test]
+#[ignore = "requires Python"]
+fn a4_development_provider_requires_consent_and_supports_cancellation() {
+    use std::time::Duration;
+    let root = python::TaskFiles::for_test();
+    let example = resource_root().unwrap().join("examples/local-translate");
+    let (mut registry, errors) = Registry::load_sources(
+        root.path(),
+        UiRegistry::built_in(),
+        vec![(Source::Development, example.clone())],
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    let p = &mut registry.plugins[0];
+    let tmp = python::TaskFiles::for_test();
+    p.prefs =
+        preferences::State::load(&p.manifest, Source::Development, &example, Some(tmp.path()));
+    let mut db = crate::storage::Settings::open(":memory:".into()).unwrap();
+    let id = "local-translate";
+    assert!(registry.select_provider(Some(&mut db), id).is_err());
+    let mut draft = preferences::Draft::default();
+    draft.grants.insert("execute".into());
+    draft.values.insert("delay".into(), json!(5));
+    draft.values.insert("prefix".into(), json!("demo"));
+    registry
+        .save_preferences(id, registry.revision(), draft.clone())
+        .unwrap();
+    assert!(registry.translation_route().is_err());
+    registry.select_provider(Some(&mut db), id).unwrap();
+    let command = registry.translation_route().unwrap();
+    let translate = |r: &Registry| {
+        r.translation_call(
+            &command,
+            "translate",
+            json!({"source":"hello","target":"ja"}),
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let receive = |task: &RpcTask| task.events.recv_timeout(Duration::from_secs(8)).unwrap();
+    let task = translate(&registry);
+    assert!(matches!(receive(&task), RpcEvent::Progress(_)));
+    assert_eq!(
+        receive(&task),
+        RpcEvent::Stream(json!({"sourceLanguage":"auto","targetLanguage":"ja"}))
+    );
+    task.cancel();
+    assert_eq!(receive(&task), RpcEvent::Cancelled);
+    draft.values.insert("delay".into(), json!(0));
+    registry
+        .save_preferences(id, registry.revision(), draft)
+        .unwrap();
+    let task = translate(&registry);
+    assert!(matches!(receive(&task), RpcEvent::Progress(_)));
+    assert!(matches!(receive(&task), RpcEvent::Stream(_)));
+    assert_eq!(
+        receive(&task),
+        RpcEvent::Success(json!({"translation":"demo · hello"}))
+    );
+    registry.development(Some(&mut db), example, false).unwrap();
+    assert!(registry.translation_route().is_err());
 }

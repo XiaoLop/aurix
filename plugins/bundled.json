@@ -1,0 +1,6 @@
+[
+  {"id": "calculator"},
+  {"id": "translation", "defaultTool": "translate"},
+  {"id": "qrcode", "defaultTool": "generate"},
+  {"id": "utilities"}
+]

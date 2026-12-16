@@ -9,7 +9,7 @@ $exe = ($build | ConvertFrom-Json | Where-Object {
 $rows = foreach ($i in 1..$Samples) {
     $root = [IO.Directory]::CreateTempSubdirectory('aurix-a0-').FullName
     New-Item -ItemType File "$root/a0-fixture" | Out-Null
-    foreach ($name in 'calculator','translation','utilities','qrcode') {
+    foreach ($name in (Get-Content plugins/bundled.json -Raw | ConvertFrom-Json).id) {
         $dir = New-Item -ItemType Directory "$root/plugins/$name" -Force
         Copy-Item "plugins/$name/plugin.json" $dir
         if (Test-Path "plugins/$name/main.py") { Copy-Item "plugins/$name/main.py" $dir }

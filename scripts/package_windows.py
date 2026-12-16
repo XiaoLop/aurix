@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON_VERSION = "3.14.10"
 PYTHON_TAG = "314"
 PYTHON_SHA256 = "90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159"
-BUNDLED_PLUGINS = ("calculator", "qrcode", "translation", "utilities")
+BUNDLED_PLUGINS = tuple(item["id"] for item in json.loads((ROOT / "plugins/bundled.json").read_bytes()))
 OCR_LANGUAGES = ("chi_sim", "eng")
 
 
@@ -64,6 +64,18 @@ def build_application(cargo):
     return executable
 
 
+def stage_plugins(destination):
+    for name in BUNDLED_PLUGINS:
+        source = ROOT / "plugins" / name
+        manifest = json.loads((source / "plugin.json").read_bytes())
+        if manifest["id"] != name:
+            raise ValueError(f"Bundled plugin ID mismatch in {source}")
+        shutil.copytree(
+            source, destination / name,
+            ignore=shutil.ignore_patterns("__pycache__", ".env", ".env.*", "plugin-data"),
+        )
+
+
 def stage_runtime(stage):
     archive = stage / "python.zip"
     url = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip"
@@ -87,12 +99,7 @@ def stage_runtime(stage):
         ignore=shutil.ignore_patterns("__pycache__"),
     )
 
-    for name in BUNDLED_PLUGINS:
-        source = ROOT / "plugins" / name
-        shutil.copytree(
-            source, stage / "payload" / "plugins" / name,
-            ignore=shutil.ignore_patterns("__pycache__", ".env", ".env.*", "plugin-data"),
-        )
+    stage_plugins(stage / "payload" / "plugins")
     subprocess.run(
         [
             runtime / "python.exe", "-B", "-c",

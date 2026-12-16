@@ -1,4 +1,5 @@
 {
+  "icon": "builtin:languages",
   "id": "translation",
   "name": "翻译",
   "version": "1.0.0",

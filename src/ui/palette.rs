@@ -221,15 +221,15 @@ impl Candidate<'_> {
             Self::Command(command) => (
                 command.title,
                 command.description,
-                COMMAND_ICON,
+                Icon::plugin(command.icon),
                 "命令",
                 CYAN,
             ),
             Self::Responsive(command, Ok(result)) => {
-                (result, result, COMMAND_ICON, command.title, CYAN)
+                (result, result, Icon::plugin(command.icon), command.title, CYAN)
             }
             Self::Responsive(command, Err(error)) => {
-                (error, error, COMMAND_ICON, command.title, CORAL)
+                (error, error, Icon::plugin(command.icon), command.title, CORAL)
             }
             Self::Capture(mode) => (
                 mode.title(),
@@ -554,8 +554,7 @@ impl Palette {
     ) -> bool {
         let keyword = registry.keyword(&id, &query);
         let consumes_text_attachment = self.commands.has_text_attachment()
-            && (id == registry.command_id("translation", "translate-clipboard")
-                || id == registry.command_id("qrcode", "generate-clipboard"));
+            && registry.tool_key(&id).is_some();
         let Some(mode) = self.commands.start(registry, id.clone(), query, ctx) else {
             return false;
         };
@@ -1646,13 +1645,10 @@ impl Palette {
             let link = crate::files::web_url(text);
             if link.is_some() || crate::files::english(text) {
                 if link.is_some() {
-                    commands.retain(|c| {
-                        c.id != registry.command_id("translation", "translate-clipboard")
-                    });
+                    commands.retain(|c| c.tier != crate::plugins::MatchTier::Attachment
+                        || !registry.provides_translation(&c.id));
                     for c in &mut commands {
-                        if c.id == registry.command_id("qrcode", "generate-clipboard") {
-                            c.title = "二维码";
-                        }
+                        c.title = c.short_title.unwrap_or(c.title);
                     }
                 }
                 if let Some(url) = link {
