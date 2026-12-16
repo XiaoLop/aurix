@@ -35,6 +35,8 @@ pub struct AttachmentChip {
 
 #[derive(Default)]
 pub struct Commands {
+    synced: u64,
+    result_owner: Option<crate::plugins::CommandId>,
     attachments: Vec<Preview>,
     attachment_revision: u64,
     window_context: Option<WindowContext>,
@@ -321,6 +323,34 @@ enum Status {
 }
 
 impl Commands {
+    pub(super) fn sync_plugins(&mut self, registry: &Registry, ctx: &Context) {
+        let previous = self.synced;
+        self.synced = registry.revision();
+        if previous == self.synced {
+            return;
+        }
+        let stale = |id: &crate::plugins::CommandId| registry.worker_revision(id) > previous;
+        if self.result_owner.as_ref().is_some_and(stale)
+            || self.task.as_ref().is_some_and(|t| stale(&t.target.id))
+        {
+            self.invalidate_result();
+        }
+        if self.embedded.as_ref().is_some_and(|s| stale(&s.target.id)) {
+            self.embedded.take().unwrap().close(registry, ctx);
+        }
+        self.detached.retain(|d|{
+            let mut slot=d.slot.lock().unwrap();
+            if matches!(&*slot, DetachedSlot::Open(s)|DetachedSlot::Reattach(s) if stale(&s.target.id)){
+                let prior=std::mem::replace(&mut *slot,DetachedSlot::Closed{close_palette:false});
+                if let DetachedSlot::Open(s)|DetachedSlot::Reattach(s)=prior {s.close(registry,ctx);}
+                ctx.send_viewport_cmd_to(d.viewport,ViewportCommand::Visible(false));
+                return false
+            }
+            true
+        });
+        ctx.request_repaint();
+    }
+
     pub(super) fn set_window_context(&mut self, window: Option<WindowContext>) {
         if self.window_context != window {
             self.window_context = window;
@@ -345,6 +375,7 @@ impl Commands {
     // Each invocation owns a separate receiver. Dropping it cancels the old task
     // and prevents late results from applying even if the same text is typed again.
     pub(super) fn invalidate_result(&mut self) {
+        self.result_owner = None;
         self.task = None;
         self.status = None;
     }
@@ -632,6 +663,7 @@ impl Commands {
             ctx.clone(),
         ) {
             Ok(task) => {
+                self.result_owner = Some(target.id.clone());
                 self.task = Some(Running { task, target });
                 self.status = Some(Status::Running("正在启动命令…".into()));
             }

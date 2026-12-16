@@ -47,6 +47,7 @@ struct Content {
     language: String,
     cleanup: bool,
     source: Source,
+    translation_unavailable: bool,
     showing_translation: bool,
     translation: TranslationUi,
     copied_until: f64,
@@ -123,6 +124,7 @@ impl CaptureResult {
                 language: String::new(),
                 cleanup: false,
                 source,
+                translation_unavailable: false,
                 showing_translation: mode == CaptureMode::Translate,
                 translation: TranslationUi::default(),
                 copied_until: 0.0,
@@ -186,7 +188,10 @@ impl Content {
                 Err(error) => Source::Failed(error),
             };
         }
-        if self.showing_translation
+        self.translation_unavailable = !registry.available("translation");
+        if self.translation_unavailable {
+            self.translation.reset();
+        } else if self.showing_translation
             && let Source::Recognized(text) = &self.source
         {
             let id = registry.command_id("translation", "translate");
@@ -543,6 +548,9 @@ impl Content {
         let (result, pending) = match &self.source {
             Source::Reading(_) => (None, "正在识别截图文字…"),
             Source::Failed(error) => (Some(Err(error.as_str())), ""),
+            Source::Recognized(_) if self.translation_unavailable => {
+                (Some(Err("翻译插件不可用，请在插件设置中启用或重试。")), "")
+            }
             Source::Recognized(text) => (self.translation.output(&text.current), "正在翻译…"),
         };
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {

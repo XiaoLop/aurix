@@ -1,4 +1,5 @@
 mod config;
+mod lifecycle;
 mod manifest;
 pub use aurix_plugin_sdk::{panel, valid_id};
 use manifest::{check_path, read_manifest};
@@ -130,6 +131,7 @@ pub struct Discovery {
 }
 #[derive(Default)]
 pub struct Registry {
+    read_only: bool,
     disabled: HashSet<String>,
     pub discoveries: Vec<Discovery>,
     additional: Vec<(Source, PathBuf)>,
@@ -383,8 +385,6 @@ impl Registry {
         }
     }
 
-    // Session filter. Persistence and management controls belong to A2.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_enabled(&mut self, id: &str, enabled: bool) {
         let changed = if enabled {
             self.disabled.remove(id)
@@ -398,7 +398,7 @@ impl Registry {
     fn enabled_plugins(&self) -> impl Iterator<Item = &Plugin> {
         self.plugins
             .iter()
-            .filter(|p| !self.disabled.contains(&p.manifest.id))
+            .filter(|p| !self.read_only && !self.disabled.contains(&p.manifest.id))
     }
 
     pub fn loaded_plugins(&self) -> impl Iterator<Item = (&str, usize)> {
@@ -786,7 +786,7 @@ impl Registry {
         let plugin = self
             .enabled_plugins()
             .find(|plugin| plugin.manifest.id == id.plugin)
-            .ok_or("找不到所选插件。")?;
+            .ok_or("插件已禁用或不可用，请检查插件设置。")?;
         let command = plugin
             .manifest
             .commands

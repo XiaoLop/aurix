@@ -226,7 +226,7 @@ impl Launcher {
         let plugin_root = resource_root.join("plugins");
         let plugin_settings =
             ui::PluginSettings::new(platform::data_dir().as_deref(), &resource_root);
-        let (plugins, diagnostics) = plugins::Registry::load(&plugin_root);
+        let (plugins, diagnostics) = plugins::Registry::restore(&plugin_root, settings.as_ref().ok());
         plugins::log_diagnostics(&diagnostics);
         if let Some(path) = storage::database_path() {
             palette.load_usage(&path);
@@ -472,6 +472,7 @@ impl eframe::App for Launcher {
             self.change_visibility(true, now);
             ctx.request_repaint();
         }
+        self.palette.sync_plugins(&self.plugins.read().unwrap(), ctx);
         let mut pin_request = None;
         for pin in &self.pinned_captures {
             if matches!(tray_action, Some((platform::TrayAction::RestorePinMouse, _)))

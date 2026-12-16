@@ -307,6 +307,10 @@ pub struct Palette {
 }
 
 impl Palette {
+    pub fn sync_plugins(&mut self, registry: &Registry, ctx: &Context) {
+        self.commands.sync_plugins(registry, ctx);
+    }
+
     pub fn show_plugin_reload(&mut self, report: &crate::plugins::ReloadReport) {
         let message = if !report.applied {
             "无法重新加载插件。请查看 plugins.log。".into()
