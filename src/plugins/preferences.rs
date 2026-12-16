@@ -178,6 +178,7 @@ struct Saved {
 pub struct State {
     path: PathBuf,
     source: String,
+    source_changed: bool,
     saved: Saved,
     pub error: Option<String>,
 }
@@ -233,7 +234,10 @@ impl State {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
                 Ok(saved) if saved.source == source => state.saved = saved,
-                Ok(_) => state.error = Some("同 ID 插件的来源已改变，原配置未授权。".into()),
+                Ok(_) => {
+                    state.source_changed = true;
+                    state.error = Some("同 ID 插件的来源已改变，原配置未授权。".into());
+                }
                 Err(_) => state.error = Some("配置文件损坏，请修复或确认恢复默认。".into()),
             },
             Err(_) => state.error = Some("无法读取插件配置。".into()),
@@ -334,11 +338,7 @@ impl State {
         if self.path.as_os_str().is_empty() {
             return Err("无法定位插件数据目录。".into());
         }
-        if self
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("来源已改变"))
-        {
+        if self.source_changed {
             return Err("请先备份并移走原来源的设置文件。".into());
         }
         if self.error.is_some() && !d.reset {
@@ -424,6 +424,21 @@ impl State {
 }
 
 impl Registry {
+    pub fn redact_diagnostics(&self, text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let mut masks = Payload::default();
+        for plugin in &self.plugins {
+            for (key, version) in &plugin.prefs.saved.secrets {
+                let Ok(secret) = Credential::new(&plugin.manifest.id, key, version).read() else {
+                    return "无法读取脱敏所需的凭据，已隐藏日志。".into();
+                };
+                masks.sensitive.push(secret);
+            }
+        }
+        masks.redact(text)
+    }
     pub fn save_preferences(
         &mut self,
         id: &str,
@@ -461,6 +476,19 @@ fn a3_vault_rollback_and_explicit_clear() {
     state
         .commit(&m, edit("synthetic-old"), config::atomic_write)
         .unwrap();
+    let mut other = State::load(&m, Source::Development, tmp.path(), Some(tmp.path()));
+    assert!(
+        other
+            .commit(
+                &m,
+                Draft {
+                    reset: true,
+                    ..Default::default()
+                },
+                config::atomic_write
+            )
+            .is_err()
+    );
     let old = Credential::new(&m.id, "token", &state.saved.secrets["token"]);
     assert!(
         state
@@ -631,6 +659,14 @@ def run(command_id,attachments,query,progress):
     save(&mut r, "left");
     assert_ne!(left, invoke(&r, "left"));
     assert_eq!(right, invoke(&r, "right"));
+    let mut revoked = Draft::default();
+    revoked.grants.insert("execute".into());
+    r.save_preferences("left", r.revision(), revoked).unwrap();
+    assert!(r.authorize(&r.command_id("left", "check")).is_err());
+    assert_eq!(
+        r.redact_diagnostics("synthetic-left synthetic-right"),
+        "[密钥已隐藏] [密钥已隐藏]"
+    );
     for id in ["left", "right"] {
         r.save_preferences(
             id,

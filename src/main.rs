@@ -916,6 +916,7 @@ impl eframe::App for Launcher {
                 };
                 self.plugin_settings.draw_diagnostics(
                     ui,
+                    &self.plugins.read().unwrap(),
                     match &data_dir {
                         Ok(path) => Ok(*path),
                         Err(error) => Err(error.as_str()),

@@ -239,3 +239,41 @@ impl Editor {
         None
     }
 }
+
+#[test]
+fn a3_editor_renders_all_types_without_submitting() {
+    let fields: Vec<Field> = serde_json::from_value(serde_json::json!([
+    {"key":"name","type":"string","label":"Name"},
+    {"key":"notes","type":"textarea","label":"Notes"},
+    {"key":"enabled","type":"boolean","label":"Enabled"},
+    {"key":"count","type":"number","label":"Count","default":2},
+    {"key":"mode","type":"select","label":"Mode","options":[{"label":"A","value":"a"}]},
+    {"key":"tags","type":"multiselect","label":"Tags","options":[{"label":"B","value":"b"}]},
+    {"key":"token","type":"secret","label":"Token","env":"SERVICE_TOKEN"}
+    ]))
+    .unwrap();
+    let state = State::default();
+    let mut editor = Editor {
+        draft: state.draft(&fields),
+        ..Default::default()
+    };
+    let _ = egui::Context::default().run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            assert!(
+                editor
+                    .draw(
+                        ui,
+                        &fields,
+                        &["network".into()],
+                        &state,
+                        Source::Development,
+                        &Legacy::default()
+                    )
+                    .is_none()
+            );
+        });
+    });
+    assert!(editor.draft.edits["token"].is_empty());
+    assert!(editor.draft.grants.is_empty());
+    assert_eq!(editor.numbers["count"], "2");
+}

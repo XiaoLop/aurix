@@ -205,7 +205,8 @@ impl PluginSettings {
                             );
                         }
                         if let Some(i) = &info {
-                            if !i.fields.is_empty()
+                            if i.prefs.error.is_some()
+                                || !i.fields.is_empty()
                                 || !i.permissions.is_empty()
                                 || d.source != Source::BuiltIn
                             {
@@ -249,7 +250,8 @@ impl PluginSettings {
                                                 Ok(log) if log.is_empty() => {
                                                     "暂无运行诊断。".into()
                                                 }
-                                                Ok(log) => self.legacy.redact(&log),
+                                                Ok(log) => registry
+                                                    .redact_diagnostics(&self.legacy.redact(&log)),
                                                 Err(e) => format!("读取失败：{e}"),
                                             },
                                         );
@@ -364,7 +366,12 @@ impl PluginSettings {
         action
     }
 
-    pub fn draw_diagnostics(&mut self, ui: &mut Ui, data_dir: Result<&Path, &str>) {
+    pub fn draw_diagnostics(
+        &mut self,
+        ui: &mut Ui,
+        registry: &Registry,
+        data_dir: Result<&Path, &str>,
+    ) {
         let now = Instant::now();
         let refresh_interval = Duration::from_secs(1);
         if self
@@ -375,7 +382,7 @@ impl PluginSettings {
                 || Ok(String::new()),
                 |path| {
                     diagnostics_tail(path)
-                        .map(|log| self.legacy.redact(&log))
+                        .map(|log| registry.redact_diagnostics(&self.legacy.redact(&log)))
                         .map_err(|error| error.to_string())
                 },
             );

@@ -15,7 +15,7 @@ $rows = foreach ($i in 1..$Samples) {
         if (Test-Path "plugins/$name/main.py") { Copy-Item "plugins/$name/main.py" $dir }
     }
     Add-Content "$root/plugins/calculator/main.py" @('', 'import os, pathlib',
-        'pathlib.Path(os.environ["AURIX_DATA_DIR"], "worker").write_text(str(os.getpid()))')
+        '(pathlib.Path(__file__).resolve().parents[2] / "worker").write_text(str(os.getpid()))')
     $info = [Diagnostics.ProcessStartInfo]::new($exe, '--ignored a0_palette_process --nocapture')
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $true
