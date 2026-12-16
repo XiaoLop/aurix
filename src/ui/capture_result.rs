@@ -704,17 +704,63 @@ fn handle_window_resize(ctx: &Context, shell: Rect) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a2_disabled_translation_preserves_ocr_text() {
-        let (mut registry, _) = Registry::load(&crate::plugins::resource_root().unwrap().join("plugins"));
-        registry.set_enabled("translation", false);
-        let mut content = Content {
+    fn recognized_content() -> Content {
+        Content {
             pending_preview: None, preview: None, dimensions: String::new(),
             image: Arc::new(RgbaImage::new(1, 1)), languages: vec![], language: String::new(),
             cleanup: false, source: Source::Recognized(RecognizedText::new("text".into(), false)),
             translation_error: None, provider: None, showing_translation: true, translation: TranslationUi::default(),
             copied_until: 0.0, themed: false, placement: None,
-        };
+        }
+    }
+
+    #[test]
+    #[ignore = "requires Python"]
+    fn a4_capture_follows_provider_and_stops_on_disable() {
+        use crate::plugins::python::TaskFiles;
+        use std::time::Instant;
+        let root = TaskFiles::with_translation_echo();
+        let example = crate::plugins::resource_root().unwrap().join("examples/local-translate");
+        let local = root.path().join("local-translate");
+        std::fs::create_dir(&local).unwrap();
+        for name in ["main.py", "plugin.json"] {
+            std::fs::copy(example.join(name), local.join(name)).unwrap();
+        }
+        let (mut registry, errors) = Registry::load(root.path());
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut db = crate::storage::Settings::open(":memory:".into()).unwrap();
+        let ctx = Context::default();
+        let mut content = recognized_content();
+        content.update(&ctx, &registry);
+        assert!(content.translation_error.is_some());
+        assert!(!content.translation.is_pending());
+        for (id, expected) in [("translation", "echo:text"), ("local-translate", "本地 · text")] {
+            registry.select_provider(Some(&mut db), id).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                content.update(&ctx, &registry);
+                if let Some(result) = content.translation.output("text") {
+                    assert_eq!(result, Ok(expected));
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+        registry.set_enabled("local-translate", false);
+        content.update(&ctx, &registry);
+        assert!(content.provider.is_none());
+        assert!(!content.translation.is_pending());
+        assert!(content.copy_text().is_none());
+        content.showing_translation = false;
+        assert_eq!(content.copy_text(), Some("text"));
+    }
+
+    #[test]
+    fn a2_disabled_translation_preserves_ocr_text() {
+        let (mut registry, _) = Registry::load(&crate::plugins::resource_root().unwrap().join("plugins"));
+        registry.set_enabled("translation", false);
+        let mut content = recognized_content();
         content.update(&Context::default(), &registry);
         assert!(content.translation_error.is_some());
         assert!(!content.translation.is_pending());

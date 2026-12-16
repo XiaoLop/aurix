@@ -1,3 +1,4 @@
+from xl_tools_runtime import get_setting
 from xl_tools_runtime.protocol import PluginError
 
 
@@ -5,7 +6,9 @@ FRUITS = ("apple", "apricot", "banana", "grape", "mango", "orange", "pear")
 CHANGE = {"actionId": "filter", "debounceMs": 250}
 
 
-def panel(query="", case="insensitive"):
+def panel(query="", case=None):
+    if case is None:
+        case = "sensitive" if get_setting("caseSensitive", False) else "insensitive"
     needle = query if case == "sensitive" else query.casefold()
     matches = [fruit for fruit in FRUITS if needle in fruit]
     return {

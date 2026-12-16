@@ -1,0 +1,17 @@
+{
+  "id": "local-translate",
+  "name": "本地模拟翻译",
+  "version": "1.0.0",
+  "backend": {"runtime": "python", "entry": "main.py"},
+  "settings": [
+    {"key": "prefix", "type": "string", "label": "结果前缀", "default": "本地", "maxLength": 32},
+    {"key": "delay", "type": "number", "label": "模拟耗时（秒）", "min": 0, "max": 10, "default": 0}
+  ],
+  "capabilities": [
+    {"id": "text.translate", "version": 1, "command": "preview", "method": "local_echo"}
+  ],
+  "commands": [{
+    "id": "preview", "title": "本地模拟翻译", "keywords": ["/local"],
+    "match": {"query": "^/local .+", "attachments": {"max": 0}}
+  }]
+}

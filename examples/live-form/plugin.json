@@ -2,6 +2,9 @@
   "id": "live-form",
   "name": "实时筛选示例",
   "version": "1.0.0",
+  "settings": [
+    {"key": "caseSensitive", "type": "boolean", "label": "默认区分大小写", "default": false}
+  ],
   "frontend": {
     "kind": "declarative"
   },
