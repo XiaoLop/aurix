@@ -173,6 +173,8 @@ struct Launcher {
     palette: ui::Palette,
     invocation_target: Option<platform::WindowTarget>,
     window_list: platform::WindowList,
+    tray_scan: bool,
+    scanner: plugins::Scanner,
     plugins: Arc<RwLock<plugins::Registry>>,
     app_index: platform::AppIndex,
     catalog: catalog::Catalog,
@@ -226,8 +228,10 @@ impl Launcher {
         let plugin_root = resource_root.join("plugins");
         let plugin_settings =
             ui::PluginSettings::new(platform::data_dir().as_deref(), &resource_root);
-        let (plugins, diagnostics) = plugins::Registry::restore(&plugin_root, settings.as_ref().ok());
+        let (plugins, diagnostics) = plugins::Registry::prepare(&plugin_root, settings.as_ref().ok());
         plugins::log_diagnostics(&diagnostics);
+        let scanner = plugins::Scanner::new(&plugins, cc.egui_ctx.clone())?;
+        scanner.request(&plugins);
         if let Some(path) = storage::database_path() {
             palette.load_usage(&path);
         }
@@ -257,6 +261,8 @@ impl Launcher {
             palette,
             invocation_target,
             window_list: platform::WindowList::default(),
+            tray_scan: false,
+            scanner,
             plugins: Arc::new(RwLock::new(plugins)),
             app_index,
             catalog,
@@ -467,10 +473,16 @@ impl eframe::App for Launcher {
             return;
         }
         if matches!(tray_action, Some((platform::TrayAction::ReloadPlugins, _))) {
-            let report = self.plugins.write().unwrap().reload();
-            self.palette.show_plugin_reload(&report);
+            self.tray_scan = true;
+            self.scanner.request(&self.plugins.read().unwrap());
             self.change_visibility(true, now);
             ctx.request_repaint();
+        }
+        if let Some(report) = self.scanner.poll(&mut self.plugins.write().unwrap()) {
+            if std::mem::take(&mut self.tray_scan) {
+                self.palette.show_plugin_reload(&report);
+            }
+            self.plugin_settings.report_reload(report.applied, report.diagnostics.len());
         }
         self.palette.sync_plugins(&self.plugins.read().unwrap(), ctx);
         let mut pin_request = None;
@@ -906,9 +918,7 @@ impl eframe::App for Launcher {
         });
         match plugin_action {
             Some(ui::PluginSettingsAction::Reload) => {
-                let report = self.plugins.write().unwrap().reload();
-                self.plugin_settings
-                    .report_reload(report.applied, report.diagnostics.len());
+                self.scanner.request(&self.plugins.read().unwrap());
                 ctx.request_repaint();
             }
             Some(ui::PluginSettingsAction::CredentialsChanged) => {

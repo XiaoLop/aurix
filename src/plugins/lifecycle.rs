@@ -10,7 +10,14 @@ struct Preferences {
 }
 
 impl Registry {
+    #[cfg(test)]
     pub fn restore(root: &Path, settings: Option<&Settings>) -> (Self, Vec<String>) {
+        let (mut r, mut errors) = Self::prepare(root, settings);
+        errors.extend(r.reload().diagnostics);
+        (r, errors)
+    }
+
+    pub fn prepare(root: &Path, settings: Option<&Settings>) -> (Self, Vec<String>) {
         let saved = settings
             .ok_or_else(|| io::Error::other("设置数据库不可用"))
             .and_then(|s| s.get(KEY))
@@ -21,11 +28,13 @@ impl Registry {
         let prefs = match saved {
             Ok(value) => value.unwrap_or_default(),
             Err(error) => {
-                let (mut registry, mut errors) = Self::load(root);
+                let mut registry = Self {
+                    root: root.to_owned(),
+                    ui: UiRegistry::built_in(),
+                    ..Self::default()
+                };
+                let mut errors = Vec::new();
                 registry.read_only = true;
-                registry
-                    .disabled
-                    .extend(registry.plugins.iter().map(|p| p.manifest.id.clone()));
                 errors.push(format!("插件状态读取失败，已暂停加载：{error}"));
                 return (registry, errors);
             }
@@ -35,7 +44,13 @@ impl Registry {
             .into_iter()
             .map(|p| (Source::Development, p))
             .collect();
-        let (mut registry, errors) = Self::load_sources(root, UiRegistry::built_in(), sources);
+        let mut registry = Self {
+            root: root.to_owned(),
+            ui: UiRegistry::built_in(),
+            additional: sources,
+            ..Self::default()
+        };
+        let errors = vec![];
         registry.disabled = prefs.disabled;
         (registry, errors)
     }
@@ -119,4 +134,45 @@ fn a2_disabled_state_is_atomic_and_survives_restart() {
     let (r, _) = Registry::restore(&root, Some(&Settings::open(path).unwrap()));
     assert!(!r.available("translation"));
     assert!(r.available("qrcode"));
+}
+
+impl Registry {
+    pub fn development(
+        &mut self,
+        settings: Option<&mut Settings>,
+        path: PathBuf,
+        add: bool,
+    ) -> Result<(), String> {
+        let mut next = self.additional.clone();
+        if add {
+            if !path.is_absolute() || !path.join("plugin.json").is_file() {
+                return Err("请输入含 plugin.json 的插件绝对目录。".into());
+            }
+            let path = path.canonicalize().map_err(|e| e.to_string())?;
+            if next.iter().any(|(_, p)| p == &path) {
+                return Err("目录已关联。".into());
+            }
+            next.push((Source::Development, path));
+        } else {
+            next.retain(|(s, p)| !(*s == Source::Development && p == &path));
+        }
+        self.persist(settings, &self.disabled, &next)?;
+        self.additional = next;
+        if !add {
+            if let Some(id) = self
+                .discoveries
+                .iter()
+                .find(|d| {
+                    d.directory == path && d.source == Source::Development && d.error.is_none()
+                })
+                .and_then(|d| d.id.clone())
+            {
+                self.plugins.retain(|p| p.manifest.id != id);
+                self.refresh_workers(Some(&[&id]));
+            }
+            self.discoveries
+                .retain(|d| d.source != Source::Development || d.directory != path);
+        }
+        Ok(())
+    }
 }

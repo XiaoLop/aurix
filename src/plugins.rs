@@ -1,5 +1,7 @@
 mod config;
 mod lifecycle;
+mod scanner;
+pub use scanner::Scanner;
 mod manifest;
 pub use aurix_plugin_sdk::{panel, valid_id};
 use manifest::{check_path, read_manifest};
@@ -155,7 +157,7 @@ pub struct ReloadReport {
 struct Plugin {
     manifest: Manifest,
     entry: Option<PathBuf>,
-    entry_stamp: Option<FileStamp>,
+    fingerprint: u64,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -531,8 +533,20 @@ impl Registry {
         Ok((plugins, errors, discoveries))
     }
 
+    #[cfg(test)]
     pub fn reload(&mut self) -> ReloadReport {
-        let report = match Self::scan(&self.root, &self.ui, &self.additional) {
+        self.apply_scan(
+            Self::scan(&self.root, &self.ui, &self.additional),
+            environment_stamps(&self.root),
+        )
+    }
+
+    fn apply_scan(
+        &mut self,
+        result: scanner::Scan,
+        environment: Vec<(PathBuf, Option<FileStamp>)>,
+    ) -> ReloadReport {
+        let report = match result {
             Ok((plugins, diagnostics, discoveries)) => {
                 self.discoveries = discoveries;
                 let changed: BTreeSet<_> = self
@@ -545,7 +559,7 @@ impl Registry {
                 self.plugins = plugins;
                 let changed: Vec<_> = changed.into_iter().collect();
                 let mut workers: BTreeSet<_> = changed.iter().cloned().collect();
-                let environment = environment_stamps(&self.root);
+
                 if self.environment != environment {
                     self.environment = environment;
                     workers.extend(
@@ -569,7 +583,7 @@ impl Registry {
                 diagnostics: vec![error],
             },
         };
-        log_diagnostics(&report.diagnostics);
+
         report
     }
 
@@ -964,7 +978,7 @@ impl Plugin {
             return Ok(Self {
                 manifest,
                 entry: None,
-                entry_stamp: None,
+                fingerprint: scanner::fingerprint(directory)?,
             });
         };
         check_path(directory, path).map_err(|e| format!("backend.entry: {e}"))?;
@@ -979,11 +993,11 @@ impl Plugin {
         {
             return Err("backend.entry: 入口必须是 Python 文件".into());
         }
-        let entry_stamp = file_stamp(&entry);
+
         Ok(Self {
             manifest,
             entry: Some(entry),
-            entry_stamp,
+            fingerprint: scanner::fingerprint(directory)?,
         })
     }
 }

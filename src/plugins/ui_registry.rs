@@ -10,7 +10,7 @@ mod qrcode;
 pub type UiFactory = fn() -> Box<dyn PluginUi>;
 pub type RustBackend = fn(&str, Value, &TaskSender<RpcEvent>) -> Result<Value, String>;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct UiRegistry {
     factories: HashMap<String, UiFactory>,
     backends: HashMap<String, RustBackend>,

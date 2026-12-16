@@ -101,7 +101,7 @@ fn a1_invalid_quick_tools_report_the_source_field() {
 }
 
 #[test]
-fn a0_helper_edit_is_invisible_to_plugin_comparison() {
+fn a2_helper_edit_changes_content_fingerprint() {
     let root = TaskFiles::for_test();
     fixture(
         root.path(),
@@ -118,9 +118,8 @@ fn a0_helper_edit_is_invisible_to_plugin_comparison() {
     fs::write(&helper, "value = 1").unwrap();
     let ui = UiRegistry::built_in();
     let before = Plugin::load(&directory, &ui).unwrap();
-    fs::write(helper, "value = 222").unwrap();
-    // A2 should invalidate the worker even though the entry is unchanged.
-    assert!(before == Plugin::load(&directory, &ui).unwrap());
+    fs::write(helper, "value = 2").unwrap();
+    assert!(before != Plugin::load(&directory, &ui).unwrap());
 }
 
 #[test]
@@ -641,4 +640,46 @@ fn a1_discovery_and_reload_preserve_trusted_identity() {
     assert_eq!(r.reload().changed, ["dev"]);
     assert_eq!(r.matching(" y ", &[], None).len(), 1);
     assert!(r.matching("y", &[], None).is_empty());
+}
+
+#[test]
+fn a2_development_watcher_persists_debounces_and_detaches() {
+    let temp = TaskFiles::for_test();
+    let root = temp.path().join("plugins");
+    fs::create_dir(&root).unwrap();
+    fixture(
+        temp.path(),
+        "dev",
+        manifest(
+            "dev",
+            "main.py",
+            serde_json::json!([{"id":"run","title":"Run"}]),
+        ),
+    );
+    let dev = temp.path().join("dev");
+    let mut settings = crate::storage::Settings::open(temp.path().join("settings.db")).unwrap();
+    let (mut r, _) = Registry::restore(&root, Some(&settings));
+    let scanner = Scanner::new(&r, Default::default()).unwrap();
+    r.development(Some(&mut settings), dev.clone(), true)
+        .unwrap();
+    scanner.request(&r);
+    let wait = |r: &mut Registry| {
+        for _ in 0..200 {
+            if let Some(report) = scanner.poll(r) {
+                return report;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("scanner timeout")
+    };
+    assert_eq!(wait(&mut r).changed, ["dev"]);
+    assert!(Registry::restore(&root, Some(&settings)).0.available("dev"));
+    fs::write(dev.join("helper.py"), "value=2").unwrap();
+    fs::write(dev.join("helper.py"), "value=3").unwrap();
+    assert_eq!(wait(&mut r).changed, ["dev"]);
+    r.development(Some(&mut settings), dev.canonicalize().unwrap(), false)
+        .unwrap();
+    assert!(!r.available("dev"));
+    assert!(!Registry::restore(&root, Some(&settings)).0.available("dev"));
+    assert!(dev.exists());
 }
