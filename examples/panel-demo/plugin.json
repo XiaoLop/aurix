@@ -1,17 +1,28 @@
 {
-  "schemaVersion": 1,
   "id": "panel-demo",
-  "runtime": "python",
-  "entry": "main.py",
+  "name": "面板示例",
+  "version": "1.0.0",
   "commands": [
     {
       "id": "demo",
       "title": "面板示例",
       "description": "使用合成数据验证插件控件和动作",
       "match": {
-        "attachments": { "max": 0 },
-        "query": { "mode": "exact", "values": ["面板示例", "panel demo"] }
-      }
+        "attachments": {
+          "max": 0
+        }
+      },
+      "keywords": [
+        "面板示例",
+        "panel demo"
+      ]
     }
-  ]
+  ],
+  "backend": {
+    "runtime": "python",
+    "entry": "main.py"
+  },
+  "frontend": {
+    "kind": "declarative"
+  }
 }

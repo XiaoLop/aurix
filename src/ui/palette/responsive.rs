@@ -7,7 +7,7 @@ use std::{
 use eframe::egui::{Color32, Context};
 
 use super::commands::Commands;
-use crate::plugins::{CommandId, PreviewKind, Registry, Task, TaskEvent, Trigger};
+use crate::plugins::{CommandId, PreviewKind, Registry, Task, TaskEvent};
 
 const INPUT_DELAY: Duration = Duration::from_millis(120);
 
@@ -78,7 +78,6 @@ impl ResponsiveCommands {
         registry: &Registry,
         ctx: &Context,
     ) {
-        let query = query.map(str::trim).filter(|query| !query.is_empty());
         let now = Instant::now();
         let input_changed = query != self.query.as_deref()
             || commands.attachment_revision() != self.attachment_revision;
@@ -99,7 +98,7 @@ impl ResponsiveCommands {
                 let ids: Vec<_> = registry
                     .matching(query, &commands.attachments(), commands.window_context())
                     .into_iter()
-                    .filter(|command| command.trigger == Trigger::Responsive)
+                    .filter(|command| command.auto_preview)
                     .map(|command| command.id)
                     .filter(|id| {
                         !self.results.contains_key(id)

@@ -1,7 +1,12 @@
 {
-  "schemaVersion": 2,
   "id": "qrcode",
-  "frontend": { "kind": "native_rust", "uiId": "aurix.qrcode", "mode": "detached" },
+  "name": "生成二维码",
+  "version": "1.0.0",
+  "frontend": {
+    "kind": "native_rust",
+    "uiId": "aurix.qrcode",
+    "mode": "detached"
+  },
   "commands": [
     {
       "id": "generate",
@@ -9,9 +14,15 @@
       "title": "生成二维码",
       "description": "输入文字或网址，生成、复制或保存二维码",
       "match": {
-        "attachments": { "max": 0 },
-        "query": { "mode": "exact", "values": ["生成二维码", "二维码", "qrcode"] }
-      }
+        "attachments": {
+          "max": 0
+        }
+      },
+      "keywords": [
+        "生成二维码",
+        "二维码",
+        "qrcode"
+      ]
     },
     {
       "id": "generate-from-query",
@@ -19,9 +30,14 @@
       "title": "生成二维码",
       "description": "/qr <文字或网址>",
       "match": {
-        "attachments": { "max": 0 },
-        "query": { "mode": "keyword", "values": ["/qr"] }
-      }
+        "attachments": {
+          "max": 0
+        },
+        "query": "(?is)^\\s*(?:/qr)\\s+\\S.*$"
+      },
+      "keywords": [
+        "/qr"
+      ]
     },
     {
       "id": "generate-from-text",
@@ -29,8 +45,10 @@
       "title": "生成二维码",
       "description": "将当前输入的文字或网址生成二维码",
       "match": {
-        "attachments": { "max": 0 },
-        "query": { "mode": "text" }
+        "attachments": {
+          "max": 0
+        },
+        "query": "(?s)^\\s*(?:[^/\\s@].*)?[\\p{L}\\p{N}]"
       }
     },
     {
@@ -39,9 +57,19 @@
       "title": "生成二维码",
       "description": "将剪贴板文字或网址生成二维码",
       "match": {
-        "attachments": { "kinds": ["text"], "min": 1, "max": 1 },
-        "query": { "mode": "exact", "values": ["生成二维码", "二维码", "qrcode"], "allowEmpty": true }
-      }
+        "attachments": {
+          "kinds": [
+            "text"
+          ],
+          "min": 1,
+          "max": 1
+        }
+      },
+      "keywords": [
+        "生成二维码",
+        "二维码",
+        "qrcode"
+      ]
     }
   ]
 }

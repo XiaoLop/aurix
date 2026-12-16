@@ -799,7 +799,11 @@ impl eframe::App for Launcher {
             }
             Some(ui::Action::CompleteCommand) => self.finish_command(ctx, now),
             Some(ui::Action::CopyCommandResult(id, text)) => {
-                if self.palette.copied(id, platform::copy_command_result(text)) {
+                if self.palette.copied(
+                    &self.plugins.read().unwrap(),
+                    id,
+                    platform::copy_command_result(text),
+                ) {
                     self.finish_command(ctx, now);
                 } else {
                     ctx.request_repaint();

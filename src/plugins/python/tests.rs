@@ -9,8 +9,8 @@ fn rpc_streams_structured_values_and_recovers_after_cancellation() {
     fs::create_dir(&directory).unwrap();
     fs::write(
         directory.join("plugin.json"),
-        r#"{"schemaVersion":1,"id":"rpc-fixture","runtime":"python","entry":"main.py",
-            "commands":[{"id":"echo","title":"Echo","match":{"query":{"mode":"any"}}}]}"#,
+        r#"{"name":"RPC","version":"1.0.0","id":"rpc-fixture","frontend":{"kind":"declarative"},"backend":{"runtime":"python","entry":"main.py"},
+            "commands":[{"id":"echo","title":"Echo","match":{"query":"(?s).*"}}]}"#,
     )
     .unwrap();
     fs::write(

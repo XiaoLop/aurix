@@ -1,11 +1,22 @@
 {
-  "schemaVersion": 2,
   "id": "live-form",
-  "frontend": { "kind": "declarative" },
-  "backend": { "runtime": "python", "entry": "main.py" },
-  "commands": [{
-    "id": "filter",
-    "title": "实时筛选示例",
-    "match": { "query": { "mode": "exact", "values": ["实时筛选示例", "live form"] } }
-  }]
+  "name": "实时筛选示例",
+  "version": "1.0.0",
+  "frontend": {
+    "kind": "declarative"
+  },
+  "backend": {
+    "runtime": "python",
+    "entry": "main.py"
+  },
+  "commands": [
+    {
+      "id": "filter",
+      "title": "实时筛选示例",
+      "keywords": [
+        "实时筛选示例",
+        "live form"
+      ]
+    }
+  ]
 }

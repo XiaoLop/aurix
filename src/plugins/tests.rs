@@ -3,13 +3,158 @@ use std::{fs, path::Path};
 use super::*;
 use crate::plugins::python::TaskFiles;
 
+impl Registry {
+    pub(crate) fn scan_fixture(root: &Path) -> Self {
+        let ui = UiRegistry::built_in();
+        let (plugins, errors, _) = Self::scan(root, &ui, &[]).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        Self {
+            plugins,
+            ui,
+            root: root.to_owned(),
+            ..Self::default()
+        }
+    }
+}
+
+#[test]
+fn a1_plugin_identity_does_not_restrict_command_ids() {
+    let root = TaskFiles::for_test();
+    let commands = serde_json::json!([{"id":"Run","title":"Run","match":{"query":"(?s).*"}}]);
+    for (index, id) in [
+        "Mixed",
+        "-start",
+        "_start",
+        "con",
+        "nul",
+        "aux",
+        "prn",
+        "lpt9",
+        "com1",
+        &"a".repeat(65),
+    ]
+    .iter()
+    .enumerate()
+    {
+        fixture(
+            root.path(),
+            &format!("bad{index}"),
+            manifest(id, "main.py", commands.clone()),
+        );
+    }
+    for id in ["0-test_ok", "computer", "com10", &"a".repeat(64)] {
+        fixture(root.path(), id, manifest(id, "main.py", commands.clone()));
+    }
+    let (plugins, errors, _) = Registry::scan(root.path(), &UiRegistry::built_in(), &[]).unwrap();
+    assert_eq!(plugins.len(), 4);
+    assert_eq!(errors.len(), 10);
+    assert!(errors.iter().all(|e| e.contains("id:")));
+}
+
+#[test]
+fn a1_invalid_quick_tools_report_the_source_field() {
+    let root = TaskFiles::for_test();
+    for case in [
+        "missing",
+        "not-self",
+        "embedded",
+        "attachment",
+        "declarative",
+    ] {
+        let mut sample: serde_json::Value =
+            serde_json::from_str(include_str!("../../plugins/translation/plugin.json")).unwrap();
+        sample["id"] = case.into();
+        let field = match case {
+            "missing" => {
+                sample["commands"][1]["quickTool"] = "missing".into();
+                1
+            }
+            "not-self" => {
+                sample["commands"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("quickTool");
+                1
+            }
+            "embedded" => {
+                sample["frontend"]["mode"] = "embedded".into();
+                0
+            }
+            "attachment" => {
+                sample["commands"][0]["match"]["attachments"] = serde_json::json!({"min":1});
+                0
+            }
+            _ => {
+                sample["frontend"] = serde_json::json!({"kind":"declarative"});
+                0
+            }
+        };
+        fixture(root.path(), case, sample);
+        let error = Plugin::load(&root.path().join(case), &UiRegistry::built_in())
+            .err()
+            .expect("invalid quickTool accepted");
+        assert!(
+            error.contains(&format!("commands[{field}].quickTool")),
+            "{case}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a0_helper_edit_is_invisible_to_plugin_comparison() {
+    let root = TaskFiles::for_test();
+    fixture(
+        root.path(),
+        "edit",
+        manifest(
+            "edit",
+            "main.py",
+            serde_json::json!([{"id":"run","title":"Run","match":{"query":"(?s).*"}}]),
+        ),
+    );
+    let directory = root.path().join("edit");
+    fs::write(directory.join("main.py"), "import helper\n").unwrap();
+    let helper = directory.join("helper.py");
+    fs::write(&helper, "value = 1").unwrap();
+    let ui = UiRegistry::built_in();
+    let before = Plugin::load(&directory, &ui).unwrap();
+    fs::write(helper, "value = 222").unwrap();
+    // A2 should invalidate the worker even though the entry is unchanged.
+    assert!(before == Plugin::load(&directory, &ui).unwrap());
+}
+
+#[test]
+fn a1_scan_rejects_v1_and_v2_beside_malformed_manifest() {
+    let root = TaskFiles::for_test();
+    for (name, sample) in [
+        ("calculator", include_str!("fixtures/v1.json")),
+        ("translation", include_str!("fixtures/v2.json")),
+        ("broken", "{"),
+    ] {
+        let dir = root.path().join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("plugin.json"), sample).unwrap();
+        fs::write(dir.join("main.py"), "# fixture").unwrap();
+    }
+    let (plugins, errors, _) = Registry::scan(root.path(), &UiRegistry::built_in(), &[]).unwrap();
+    assert_eq!(errors.len(), 3);
+    assert!(plugins.is_empty());
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| e.contains("schemaVersion"))
+            .count(),
+        2
+    );
+}
+
 #[test]
 fn native_frontends_validate_registration_and_can_call_a_registered_rust_backend() {
     use aurix_plugin_sdk::{RpcEvent, egui::Context};
     use serde_json::json;
 
     let root = TaskFiles::for_test();
-    let commands = json!([{"id":"echo", "title":"Echo", "match":{"query":{"mode":"any"}}}]);
+    let commands = json!([{"id":"echo", "title":"Echo", "match":{"query":"(?s).*"}}]);
     fixture(
         root.path(),
         "legacy",
@@ -19,7 +164,7 @@ fn native_frontends_validate_registration_and_can_call_a_registered_rust_backend
         root.path(),
         "native",
         json!({
-            "schemaVersion":2, "id":"native", "commands":commands,
+            "name":"Native","version":"1.0.0", "id":"native", "commands":commands,
             "frontend":{"kind":"native_rust", "uiId":"test.native"},
             "backend":{"runtime":"rust"}
         }),
@@ -28,7 +173,7 @@ fn native_frontends_validate_registration_and_can_call_a_registered_rust_backend
         root.path(),
         "unknown",
         json!({
-            "schemaVersion":2, "id":"unknown", "commands":commands,
+            "name":"Native","version":"1.0.0", "id":"unknown", "commands":commands,
             "frontend":{"kind":"native_rust", "uiId":"test.missing"}
         }),
     );
@@ -36,7 +181,7 @@ fn native_frontends_validate_registration_and_can_call_a_registered_rust_backend
         root.path(),
         "absent",
         json!({
-            "schemaVersion":2, "id":"absent", "commands":commands,
+            "name":"Native","version":"1.0.0", "id":"absent", "commands":commands,
             "frontend":{"kind":"native_rust"}
         }),
     );
@@ -69,7 +214,7 @@ fn reload_applies_valid_manifest_changes_and_keeps_unrelated_commands() {
     let root = TaskFiles::for_test();
     let commands = |title| {
         serde_json::json!([{
-            "id": "run", "title": title, "match": {"query": {"mode": "any"}}
+            "id": "run", "title": title, "match": {"query": "(?s).*"}
         }])
     };
     fixture(
@@ -140,10 +285,9 @@ fn reload_applies_valid_manifest_changes_and_keeps_unrelated_commands() {
 }
 fn manifest(id: &str, entry: &str, commands: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
-        "schemaVersion": 1,
-        "id": id,
-        "runtime": "python",
-        "entry": entry,
+        "name": "Sample", "version": "1.0.0", "id": id,
+        "frontend": {"kind": "declarative"},
+        "backend": {"runtime": "python", "entry": entry},
         "commands": commands
     })
 }
@@ -164,15 +308,15 @@ fn registry_isolates_bad_plugins_and_matches_entire_attachment_group() {
             "title": "提取",
             "match": {
                 "attachments": { "kinds": ["file"], "extensions": [".pdf"], "min": 1, "max": 1 },
-                "query": { "mode": "any" }
+                "query": "(?s).*"
             }
         },
         {
             "id": "summary",
-            "title": "汇总",
+            "title": "汇总","keywords":["总结"],
             "match": {
                 "attachments": { "kinds": ["file"], "extensions": [".pdf"], "min": 1, "max": 1 },
-                "query": { "mode": "prefix", "values": ["总结", "Sum"] }
+                "query": "(?i)^ *(总结|sum|zj )"
             }
         }
     ]);
@@ -223,7 +367,7 @@ fn registry_isolates_bad_plugins_and_matches_entire_attachment_group() {
             .into_iter()
             .map(|candidate| candidate.id.command)
             .collect();
-        let expected = if query == "hz" {
+        let expected = if query == "hz" || query == "zongjie" {
             ["summary", "extract"]
         } else {
             ["extract", "summary"]
@@ -234,38 +378,38 @@ fn registry_isolates_bad_plugins_and_matches_entire_attachment_group() {
 
 #[test]
 fn exact_and_empty_queries_can_match_text_attachments() {
-    let rules = |mode| {
-        serde_json::from_value::<Rules>(serde_json::json!({
-            "attachments": { "kinds": ["text"], "min": 1, "max": 2 },
-            "query": mode
-        }))
-        .unwrap()
-    };
-    let exact = rules(serde_json::json!({ "mode": "exact", "values": [" Format "] }));
-    let exact_or_empty = rules(serde_json::json!({ "mode": "exact", "values": [" Format "], "allowEmpty": true }));
-    let empty = rules(serde_json::json!({ "mode": "empty" }));
+    let root = TaskFiles::for_test();
+    fixture(
+        root.path(),
+        "format",
+        manifest(
+            "format",
+            "main.py",
+            serde_json::json!([{"id":"fmt","title":"格式化","keywords":[" Format "],"match":{"attachments":{"kinds":["text"],"min":1,"max":2}}}]),
+        ),
+    );
+    let registry = Registry::scan_fixture(root.path());
     let input = Attachment::Text("你好".into());
-    assert!(exact.matches("", "format", &[&input], None));
-    assert!(!exact.matches("", "", &[&input], None));
-    assert!(exact_or_empty.matches("", "", &[&input], None));
-    assert!(exact_or_empty.matches("", "format", &[&input], None));
-    assert!(!exact_or_empty.matches("", "other", &[&input], None));
-    assert!(!exact.matches("", "format json", &[&input], None));
-    assert!(exact.matches("格式化", "gsh", &[&input], None));
-    assert!(!exact.matches("格式化", "gsh", &[], None));
-    assert!(empty.matches("", "", &[&input, &input], None));
-    assert!(!empty.matches("", "", &[&input, &input, &input], None));
-    assert!(!empty.matches("", "format", &[&input], None));
+    for q in ["", "format", "gsh"] {
+        assert_eq!(registry.matching(q, &[&input], None).len(), 1);
+        assert!(registry.matching(q, &[], None).is_empty());
+    }
+    assert!(
+        registry
+            .matching("", &[&input, &input, &input], None)
+            .is_empty()
+    );
+    assert!(registry.matching("format json", &[&input], None).is_empty());
 }
 
 #[test]
 fn window_context_filters_matches_and_preserves_normal_attachment_counts() {
     let fixture_root = TaskFiles::for_test();
     let commands = serde_json::json!([
-        {"id":"generic","title":"普通命令","match":{"attachments":{"max":0},"query":{"mode":"empty"}}},
-        {"id":"app-only","title":"仅应用","match":{"attachments":{"appIds":["editor.EXE"],"max":0},"query":{"mode":"empty"}}},
-        {"id":"window","title":"窗口命令","match":{"attachments":{"kinds":["window"],"appIds":["Synthesis.Editor_123!App"],"min":1,"max":1},"query":{"mode":"empty"}}},
-        {"id":"window-file","title":"窗口与文件","match":{"attachments":{"kinds":["window","file"],"extensions":[".txt"],"appIds":["c:/tools/editor.exe"],"min":2,"max":2},"query":{"mode":"empty"}}}
+        {"id":"generic","title":"普通命令","match":{"attachments":{"max":0},"query":"^$"}},
+        {"id":"app-only","title":"仅应用","match":{"attachments":{"appIds":["editor.EXE"],"max":0},"query":"^$"}},
+        {"id":"window","title":"窗口命令","match":{"attachments":{"kinds":["window"],"appIds":["Synthesis.Editor_123!App"],"min":1,"max":1},"query":"^$"}},
+        {"id":"window-file","title":"窗口与文件","match":{"attachments":{"kinds":["window","file"],"extensions":[".txt"],"appIds":["c:/tools/editor.exe"],"min":2,"max":2},"query":"^$"}}
     ]);
     fixture(
         fixture_root.path(),
@@ -296,7 +440,7 @@ fn window_context_filters_matches_and_preserves_normal_attachment_counts() {
 
     assert_eq!(ids(&[], None), ["generic"]);
     assert_eq!(ids(&[], Some(&other)), ["generic"]);
-    assert_eq!(ids(&[], Some(&editor)), ["generic", "app-only", "window"]);
+    assert_eq!(ids(&[], Some(&editor)), ["app-only", "generic", "window"]);
     assert_eq!(ids(&[&text], Some(&editor)), ["window-file"]);
     assert!(ids(&[&pdf], Some(&editor)).is_empty());
     assert!(ids(&[&text], Some(&other)).is_empty());
@@ -314,7 +458,7 @@ fn batch_fixture(root: &Path) -> Registry {
                 "title": "批量处理",
                 "match": {
                     "attachments": { "kinds": ["file"], "min": 2, "max": 3 },
-                    "query": { "mode": "any" }
+                    "query": "(?s).*"
                 }
             }]),
         ),
@@ -400,4 +544,101 @@ def run(command_id, attachments, query, progress):
             TaskEvent::View(_) => panic!("batch fixture unexpectedly returned a view"),
         }
     }
+}
+
+#[path = "../../examples/native-echo/lib.rs"]
+mod native_echo;
+
+#[test]
+fn a1_shared_schema_cases_and_registered_examples() {
+    let mut ui = UiRegistry::built_in();
+    ui.register("example.echo", native_echo::create);
+    for (folder, count) in [("plugins", 4), ("examples", 4)] {
+        let (plugins, errors, _) = Registry::scan(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join(folder),
+            &ui,
+            &[],
+        )
+        .unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(plugins.len(), count);
+    }
+    let root = TaskFiles::for_test();
+    let sample: serde_json::Value =
+        serde_json::from_str(include_str!("../../examples/uppercase/plugin.json")).unwrap();
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("fixtures/invalid.json")).unwrap();
+    for (i, case) in cases.iter().enumerate() {
+        let mut data = sample.clone();
+        let mut cursor = &mut data;
+        for part in case["path"].as_str().unwrap().split('.') {
+            cursor = if let Ok(n) = part.parse::<usize>() {
+                &mut cursor[n]
+            } else {
+                &mut cursor[part]
+            };
+        }
+        *cursor = case["value"].clone();
+        let dir = i.to_string();
+        fixture(root.path(), &dir, data);
+        let err = Plugin::load(&root.path().join(dir), &ui)
+            .err()
+            .unwrap_or_else(|| panic!("accepted {case}"));
+        let field = case["path"].as_str().unwrap().rsplit('.').next().unwrap();
+        assert!(
+            err.contains(field) || field == "frontend" && err.contains("trigger"),
+            "{case} {err}"
+        );
+    }
+}
+
+#[test]
+fn a1_discovery_and_reload_preserve_trusted_identity() {
+    use serde_json::json;
+    let builtins = TaskFiles::for_test();
+    let external = TaskFiles::for_test();
+    let sample = |id, pattern: &str| {
+        manifest(
+            id,
+            "main.py",
+            json!([{"id":"run","title":"Run","keywords":[" common "],"match":{"query":pattern}}]),
+        )
+    };
+    fixture(builtins.path(), "core", sample("core", "^x$"));
+    fixture(external.path(), "shadow", sample("core", "^y$"));
+    fixture(external.path(), "user", sample("user", "^common$"));
+    fixture(external.path(), "dev", sample("dev", "["));
+    let extra = vec![
+        (Source::Development, external.path().join("shadow")),
+        (Source::Development, external.path().join("dev")),
+        (Source::Installed, external.path().join("user")),
+    ];
+    let (mut r, errors) = Registry::load_sources(builtins.path(), UiRegistry::built_in(), extra);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(r.discoveries.len(), 4);
+    assert_eq!(r.discoveries[1].source, Source::Installed);
+    assert_eq!(r.discoveries[2].directory, external.path().join("shadow"));
+    assert!(
+        r.discoveries[3]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("commands[0].match.query")
+    );
+    let hits = r.matching("common", &[], None);
+    assert_eq!(hits.len(), 2);
+    assert!(
+        hits.iter()
+            .all(|c| c.tier == MatchTier::Exact && c.conflict)
+    );
+    assert_eq!(r.matching("x", &[], None).len(), 1);
+    assert!(r.matching("y", &[], None).is_empty());
+    fs::write(
+        external.path().join("dev/plugin.json"),
+        sample("dev", "^ y $").to_string(),
+    )
+    .unwrap();
+    assert_eq!(r.reload().changed, ["dev"]);
+    assert_eq!(r.matching(" y ", &[], None).len(), 1);
+    assert!(r.matching("y", &[], None).is_empty());
 }

@@ -1,8 +1,7 @@
 {
-  "schemaVersion": 1,
   "id": "calculator",
-  "runtime": "python",
-  "entry": "main.py",
+  "name": "计算器",
+  "version": "1.0.0",
   "commands": [
     {
       "id": "calculate",
@@ -10,12 +9,15 @@
       "description": "输入公式即可计算，选中结果可复制",
       "trigger": "responsive",
       "match": {
-        "attachments": { "max": 0 },
-        "query": {
-          "mode": "characters",
-          "allowed": "0123456789.()+-*/%^=eE×÷−０１２３４５６７８９．（）＋－＊／％＾＝Ｅｅ"
-        }
+        "attachments": {
+          "max": 0
+        },
+        "query": "^\\s*[0123456789.()+\\-*/%^=eE×÷−０１２３４５６７８９．（）＋－＊／％＾＝Ｅｅ][0123456789.()+\\-*/%^=eE×÷−０１２３４５６７８９．（）＋－＊／％＾＝Ｅｅ\\s]*$"
       }
     }
-  ]
+  ],
+  "backend": {
+    "runtime": "python",
+    "entry": "main.py"
+  }
 }

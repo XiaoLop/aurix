@@ -57,29 +57,87 @@ impl SearchUsage {
     }
 
     pub fn record(&mut self, key: String, now: u64) -> io::Result<()> {
-        let entry = if let Some((path, connection)) = &self.database {
-            connection.query_row(
-                "INSERT INTO search_usage (target_key, launch_count, last_used) VALUES (?1, 1, ?2)
-                 ON CONFLICT (target_key) DO UPDATE SET
-                     launch_count = MIN(search_usage.launch_count, 9223372036854775806) + 1,
-                     last_used = MAX(search_usage.last_used, excluded.last_used)
-                 RETURNING launch_count, last_used",
-                params![key, now],
-                |row| Ok(Entry { launch_count: row.get(0)?, last_used: row.get(1)? }),
-            ).map_err(|error| super::database_error("保存搜索使用记录", path, error))?
-        } else if let Some(previous) = self.entries.get(&key) {
-            Entry {
-                launch_count: previous.launch_count.saturating_add(1),
-                last_used: previous.last_used.max(now),
+        self.record_keys(vec![key], now)
+    }
+    pub fn record_command(
+        &mut self,
+        key: String,
+        keyword: Option<&str>,
+        now: u64,
+    ) -> io::Result<()> {
+        let mut keys = vec![];
+        if let Some(k) = keyword {
+            keys.push(format!("keyword:{key}:{}", k.to_lowercase()));
+        }
+        keys.push(key);
+        self.record_keys(keys, now)
+    }
+    fn record_keys(&mut self, keys: Vec<String>, now: u64) -> io::Result<()> {
+        let mut entries = Vec::new();
+        if let Some((path, connection)) = &mut self.database {
+            let err = |e| super::database_error("保存搜索使用记录", path, e);
+            let tx = connection.transaction().map_err(err)?;
+            for key in keys {
+                let entry=tx.query_row(
+ "INSERT INTO search_usage (target_key, launch_count, last_used) VALUES (?1, 1, ?2)
+ ON CONFLICT (target_key) DO UPDATE SET
+ launch_count = MIN(search_usage.launch_count, 9223372036854775806) + 1,
+ last_used = MAX(search_usage.last_used, excluded.last_used)
+ RETURNING launch_count, last_used",
+ params![key,now],|row|Ok(Entry{launch_count:row.get(0)?,last_used:row.get(1)?})
+ ).map_err(err)?;
+                entries.push((key, entry));
             }
+            tx.commit().map_err(err)?;
         } else {
-            Entry {
-                launch_count: 1,
-                last_used: now,
+            for key in keys {
+                let old = self.entries.get(&key);
+                let entry = Entry {
+                    launch_count: old.map_or(1, |e| e.launch_count.saturating_add(1)),
+                    last_used: old.map_or(now, |e| e.last_used.max(now)),
+                };
+                entries.push((key, entry));
             }
-        };
-        self.entries.insert(key, entry);
+        }
+        self.entries.extend(entries);
         Ok(())
+    }
+    pub fn pinned(&self, key: &str) -> bool {
+        self.entries.contains_key(&format!("pin:{key}"))
+    }
+    pub fn toggle_pin(&mut self, key: &str) -> io::Result<()> {
+        let pin = format!("pin:{key}");
+        if !self.entries.contains_key(&pin) {
+            return self.record(pin, 0);
+        }
+        if let Some((path, conn)) = &self.database {
+            conn.execute("DELETE FROM search_usage WHERE target_key=?1", [&pin])
+                .map_err(|e| super::database_error("取消置顶", path, e))?;
+        }
+        self.entries.remove(&pin);
+        Ok(())
+    }
+    pub fn clear_commands(&mut self) -> io::Result<()> {
+        if let Some((path, conn)) = &self.database {
+            conn.execute("DELETE FROM search_usage WHERE target_key GLOB 'command:*' OR target_key GLOB 'keyword:command:*'",[]).map_err(|e|super::database_error("清空命令历史",path,e))?;
+        }
+        self.entries
+            .retain(|k, _| !k.starts_with("command:") && !k.starts_with("keyword:command:"));
+        Ok(())
+    }
+    pub fn command_score(&self, key: &str, keyword: Option<&str>) -> (u64, u64, u64) {
+        let total = self.entries.get(key);
+        let count = keyword
+            .and_then(|k| {
+                self.entries
+                    .get(&format!("keyword:{key}:{}", k.to_lowercase()))
+            })
+            .map_or(0, |e| e.launch_count);
+        (
+            count,
+            total.map_or(0, |e| e.launch_count),
+            total.map_or(0, |e| e.last_used),
+        )
     }
 
     pub fn boost(&self, key: &str, now: u64) -> usize {

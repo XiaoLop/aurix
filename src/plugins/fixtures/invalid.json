@@ -1,0 +1,73 @@
+[
+  {
+    "path": "schemaVersion",
+    "value": 2
+  },
+  {
+    "path": "commands.0.priority",
+    "value": 2
+  },
+  {
+    "path": "commands.0.match.query",
+    "value": {
+      "mode": "any"
+    }
+  },
+  {
+    "path": "commands.0.match.query",
+    "value": "  "
+  },
+  {
+    "path": "frontend",
+    "value": {
+      "kind": "declarative"
+    }
+  },
+  {
+    "path": "backend.entry",
+    "value": "../main.py"
+  },
+  {
+    "path": "id",
+    "value": "con"
+  },
+  {
+    "path": "keywords",
+    "value": []
+  },
+  {
+    "path": "version",
+    "value": "1.2"
+  },
+  {
+    "path": "commands.0.extra",
+    "value": 1
+  },
+  {
+    "path": "backend",
+    "value": {
+      "runtime": "none",
+      "entry": "main.py"
+    }
+  },
+  {
+    "path": "commands.0.keywords",
+    "value": [
+      " "
+    ]
+  },
+  {
+    "path": "commands.0.match.attachments.kinds",
+    "value": [
+      "video"
+    ]
+  },
+  {
+    "path": "backend.timeout",
+    "value": 301
+  },
+  {
+    "path": "backend.idleTimeout",
+    "value": 1801
+  }
+]

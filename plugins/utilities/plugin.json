@@ -1,50 +1,99 @@
 {
-  "schemaVersion": 1,
   "id": "utilities",
-  "runtime": "python",
-  "entry": "main.py",
+  "name": "实用工具",
+  "version": "1.0.0",
   "commands": [
     {
       "id": "unit",
       "title": "单位换算",
       "description": "/unit <number> <单位> to <单位>",
       "trigger": "responsive",
-      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["/unit"] } }
+      "match": {
+        "attachments": {
+          "max": 0
+        },
+        "query": "(?is)^\\s*(?:/unit)\\s+\\S.*$"
+      },
+      "keywords": [
+        "/unit"
+      ]
     },
     {
       "id": "base",
       "title": "进制转换",
       "description": "/base <数值> [源进制] to <目标进制>",
       "trigger": "responsive",
-      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["/base"] } }
+      "match": {
+        "attachments": {
+          "max": 0
+        },
+        "query": "(?is)^\\s*(?:/base)\\s+\\S.*$"
+      },
+      "keywords": [
+        "/base"
+      ]
     },
     {
       "id": "timestamp",
       "title": "时间戳",
       "description": "/ts <时间戳或日期>",
       "trigger": "responsive",
-      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["/ts", "/tsms"] } }
+      "match": {
+        "attachments": {
+          "max": 0
+        },
+        "query": "(?is)^\\s*(?:/ts|/tsms)\\s+\\S.*$"
+      },
+      "keywords": [
+        "/ts",
+        "/tsms"
+      ]
     },
     {
       "id": "base64",
       "title": "Base64",
       "description": "/b64 <encode|decode> <文本>",
       "trigger": "responsive",
-      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["/b64", "/base64"] } }
+      "match": {
+        "attachments": {
+          "max": 0
+        },
+        "query": "(?is)^\\s*(?:/b64|/base64)\\s+\\S.*$"
+      },
+      "keywords": [
+        "/b64",
+        "/base64"
+      ]
     },
     {
       "id": "url",
       "title": "URL 编解码",
       "description": "/url <encode|decode> <文本>",
       "trigger": "responsive",
-      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["/url"] } }
+      "match": {
+        "attachments": {
+          "max": 0
+        },
+        "query": "(?is)^\\s*(?:/url)\\s+\\S.*$"
+      },
+      "keywords": [
+        "/url"
+      ]
     },
     {
       "id": "json",
       "title": "JSON 格式化",
       "description": "/json <JSON文本>",
       "trigger": "responsive",
-      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["/json"] } }
+      "match": {
+        "attachments": {
+          "max": 0
+        },
+        "query": "(?is)^\\s*(?:/json)\\s+\\S.*$"
+      },
+      "keywords": [
+        "/json"
+      ]
     },
     {
       "id": "color",
@@ -52,7 +101,19 @@
       "description": "/color <#HEX|rgb|hsl>",
       "trigger": "responsive",
       "preview": "color",
-      "match": { "attachments": { "max": 0 }, "query": { "mode": "keyword", "values": ["/color"] } }
+      "match": {
+        "attachments": {
+          "max": 0
+        },
+        "query": "(?is)^\\s*(?:/color)\\s+\\S.*$"
+      },
+      "keywords": [
+        "/color"
+      ]
     }
-  ]
+  ],
+  "backend": {
+    "runtime": "python",
+    "entry": "main.py"
+  }
 }

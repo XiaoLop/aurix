@@ -50,6 +50,7 @@ struct DetachedSession {
     viewport: ViewportId,
     title: String,
     window_size: Vec2,
+    resizable: bool,
     slot: Arc<Mutex<DetachedSlot>>,
 }
 
@@ -60,11 +61,19 @@ enum DetachedSlot {
 }
 
 impl DetachedSession {
-    fn new(mut session: Session) -> Self {
+    fn new(mut session: Session, registry: &Registry) -> Self {
         let viewport = session.viewport();
         let title = session.ui.title().to_owned();
         let area = WorkArea::for_cursor(std::ptr::null_mut()).logical().size();
-        let window_size = session.ui.window_size().min(area * 0.9);
+        let (width, height, resizable) = registry.window_options(&session.target.id);
+        let mut size = session.ui.window_size();
+        if let Some(w) = width {
+            size.x = w as f32;
+        }
+        if let Some(h) = height {
+            size.y = h as f32;
+        }
+        let window_size = size.max(sdk::MIN_WINDOW_SIZE).min(area * 0.9);
         session.focus_on_open = true;
         session.placed = false;
         session.themed = false;
@@ -73,6 +82,7 @@ impl DetachedSession {
             viewport,
             title,
             window_size,
+            resizable,
             slot: Arc::new(Mutex::new(DetachedSlot::Open(session))),
         }
     }
@@ -551,7 +561,7 @@ impl Commands {
             window: None,
         };
         let session = Session::new(target, FrontendMode::Detached, factory(), 0);
-        self.detached.push(DetachedSession::new(session));
+        self.detached.push(DetachedSession::new(session, registry));
         ctx.request_repaint();
         true
     }
@@ -591,6 +601,10 @@ impl Commands {
             window,
         };
         if let Some((factory, display)) = registry.frontend(&target.id) {
+            if !registry.accepts_attachments(&target.id, &self.attachments(), target.window.as_ref()) {
+                self.set_notice("当前附件已不符合命令条件。".into());
+                return None;
+            }
             let mut session = Session::new(target, display, factory(), self.attachment_revision);
             self.status = None;
             if display != FrontendMode::Detached {
@@ -602,7 +616,7 @@ impl Commands {
                 FrontendMode::EmbeddedOrDetached => session.ui.preferred_panel_mode(),
             };
             if mode == PanelMode::Detached {
-                self.detached.push(DetachedSession::new(session));
+                self.detached.push(DetachedSession::new(session, registry));
             } else {
                 self.embedded = Some(session);
             }
@@ -690,7 +704,7 @@ impl Commands {
             match event {
                 UiDirective::Detach => {
                     let session = self.embedded.take().unwrap();
-                    self.detached.push(DetachedSession::new(session));
+                    self.detached.push(DetachedSession::new(session, registry));
                     ui.ctx().request_repaint();
                 }
                 UiDirective::ClosePanel => {
@@ -787,7 +801,7 @@ impl Commands {
             let size = entry.window_size;
             let min_size = sdk::MIN_WINDOW_SIZE.min(size);
             let can_reattach = idle && self.embedded.is_none() && self.task.is_none();
-            let window = borderless_viewport(&title, size, min_size);
+            let window = borderless_viewport(&title, size, min_size).with_resizable(entry.resizable);
             let placed = entry.is_placed();
             let duplicate_title = !placed && placed_titles.iter().any(|item| item == &title);
             if !placed && !duplicate_title {

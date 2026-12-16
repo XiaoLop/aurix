@@ -238,6 +238,19 @@ pub trait PluginUi: Send {
     fn on_close(&mut self, _host: &mut HostContext<'_>) {}
 }
 
+/// Plugin IDs also serve as case-insensitive directory names on Windows.
+pub fn valid_plugin_id(id: &str) -> bool {
+    id.len() <= 64
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && valid_id(id)
+        && !id.bytes().any(|ch| ch.is_ascii_uppercase())
+        && !matches!(id, "con" | "prn" | "aux" | "nul")
+        && !matches!(
+            id.as_bytes(),
+            [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9']
+        )
+}
+
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id

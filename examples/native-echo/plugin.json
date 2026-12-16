@@ -1,11 +1,23 @@
 {
-  "schemaVersion": 2,
   "id": "native-echo",
-  "frontend": { "kind": "native_rust", "uiId": "example.echo" },
-  "backend": { "runtime": "python", "entry": "main.py" },
-  "commands": [{
-    "id": "echo",
-    "title": "原生回显",
-    "match": { "query": { "mode": "exact", "values": ["原生回显", "native echo"] } }
-  }]
+  "name": "原生回显",
+  "version": "1.0.0",
+  "frontend": {
+    "kind": "native_rust",
+    "uiId": "example.echo"
+  },
+  "backend": {
+    "runtime": "python",
+    "entry": "main.py"
+  },
+  "commands": [
+    {
+      "id": "echo",
+      "title": "原生回显",
+      "keywords": [
+        "原生回显",
+        "native echo"
+      ]
+    }
+  ]
 }

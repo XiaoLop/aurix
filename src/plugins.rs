@@ -1,5 +1,7 @@
 mod config;
+mod manifest;
 pub use aurix_plugin_sdk::{panel, valid_id};
+use manifest::{check_path, read_manifest};
 pub(crate) mod python;
 mod ui_registry;
 pub use ui_registry::UiRegistry;
@@ -76,14 +78,24 @@ impl CommandId {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MatchTier {
+    Exact,
+    Regex,
+    Prefix,
+    Contains,
+    Attachment,
+}
+
 pub struct Command<'a> {
     pub id: CommandId,
     pub title: &'a str,
     pub description: &'a str,
     pub trigger: Trigger,
-    pub is_fallback: bool,
-    pub is_text_fallback: bool,
-    pub uses_keyword: bool,
+    pub tier: MatchTier,
+    pub keyword: Option<&'a str>,
+    pub auto_preview: bool,
+    pub conflict: bool,
     pub preview: Option<PreviewKind>,
 }
 
@@ -92,17 +104,35 @@ pub struct SlashCommand<'a> {
     pub title: &'a str,
     pub description: &'a str,
     pub keywords: &'a [String],
+    pub conflict: bool,
 }
 
-impl Command<'_> {
-    pub fn matches_title(&self, normalized_query: &str) -> bool {
-        self.title.to_lowercase() == normalized_query
-            || matches_pinyin(self.title, normalized_query, false)
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "additional trusted roots are supplied by management and installation"
+    )
+)]
+pub enum Source {
+    BuiltIn,
+    Installed,
+    Development,
 }
 
+#[derive(Debug)]
+pub struct Discovery {
+    pub source: Source,
+    pub directory: PathBuf,
+    pub id: Option<String>,
+    pub error: Option<String>,
+}
 #[derive(Default)]
 pub struct Registry {
+    disabled: HashSet<String>,
+    pub discoveries: Vec<Discovery>,
+    additional: Vec<(Source, PathBuf)>,
     root: PathBuf,
     plugins: Vec<Plugin>,
     workers: python::WorkerPool,
@@ -126,30 +156,25 @@ struct Plugin {
     entry_stamp: Option<FileStamp>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Manifest {
     id: String,
+    name: String,
+    version: String,
+    description: Option<String>,
+    author: Option<String>,
+    category: Option<String>,
+    icon: Option<PathBuf>,
+    homepage: Option<String>,
+    min_app_version: Option<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
+    #[serde(default)]
     frontend: Frontend,
+    #[serde(default)]
     backend: Backend,
     commands: Vec<Declaration>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ManifestFile {
-    schema_version: u32,
-    id: String,
-    runtime: Option<LegacyRuntime>,
-    entry: Option<PathBuf>,
-    frontend: Option<Frontend>,
-    backend: Option<Backend>,
-    commands: Vec<Declaration>,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum LegacyRuntime {
-    Python,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -161,24 +186,34 @@ pub enum FrontendMode {
     EmbeddedOrDetached,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
 enum Frontend {
     NativeRust {
         #[serde(rename = "uiId")]
         ui_id: String,
         #[serde(default)]
         mode: FrontendMode,
+        width: Option<u32>,
+        height: Option<u32>,
+        resizable: Option<bool>,
     },
     Declarative,
+    #[default]
     None,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(tag = "runtime", rename_all = "snake_case")]
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, tag = "runtime", rename_all = "snake_case")]
 enum Backend {
-    Python { entry: PathBuf },
+    Python {
+        entry: PathBuf,
+        timeout: Option<u64>,
+        #[serde(rename = "idleTimeout")]
+        idle_timeout: Option<u64>,
+    },
     Rust,
+    #[default]
     None,
 }
 
@@ -197,7 +232,13 @@ pub enum Trigger {
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Declaration {
+    icon: Option<PathBuf>,
+    #[serde(default)]
+    keywords: Vec<String>,
+    #[serde(skip)]
+    conflict: bool,
     #[serde(rename = "quickTool")]
     quick_tool: Option<String>,
     id: String,
@@ -207,19 +248,20 @@ struct Declaration {
     #[serde(default)]
     trigger: Trigger,
     preview: Option<PreviewKind>,
-    #[serde(rename = "match")]
+    #[serde(default, rename = "match")]
     rules: Rules,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Rules {
     #[serde(default)]
     attachments: AttachmentRule,
-    query: QueryRule,
+    query: Option<Pattern>,
 }
 
 #[derive(Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct AttachmentRule {
     #[serde(default)]
     kinds: Vec<Kind>,
@@ -232,27 +274,26 @@ struct AttachmentRule {
     max: Option<usize>,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(tag = "mode", rename_all = "lowercase")]
-enum QueryRule {
-    Any,
-    Empty,
-    Text,
-    Exact {
-        values: Vec<String>,
-        #[serde(default, rename = "allowEmpty")]
-        allow_empty: bool,
-    },
-    Prefix { values: Vec<String> },
-    Keyword { values: Vec<String> },
-    Characters { allowed: String },
-    Language { language: QueryLanguage },
+struct Pattern(regex::Regex);
+impl Eq for Pattern {}
+impl PartialEq for Pattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_str() == other.0.as_str()
+    }
+}
+impl<'de> Deserialize<'de> for Pattern {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if s.trim().is_empty() {
+            return Err(serde::de::Error::custom("正则不能为空"));
+        }
+        regex::Regex::new(&s)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
 enum QueryLanguage {
-    Any,
     Zh,
     En,
 }
@@ -288,10 +329,24 @@ impl Registry {
         }
     }
 
+    pub fn window_options(&self, id: &CommandId) -> (Option<u32>, Option<u32>, bool) {
+        if let Ok((p, _)) = self.command(id)
+            && let Frontend::NativeRust {
+                width,
+                height,
+                resizable,
+                ..
+            } = p.manifest.frontend
+        {
+            (width, height, resizable.unwrap_or(true))
+        } else {
+            (None, None, true)
+        }
+    }
     pub fn frontend(&self, id: &CommandId) -> Option<(ui_registry::UiFactory, FrontendMode)> {
         let (plugin, _) = self.command(id).ok()?;
         match &plugin.manifest.frontend {
-            Frontend::NativeRust { ui_id, mode } => Some((self.ui.factory(ui_id)?, *mode)),
+            Frontend::NativeRust { ui_id, mode, .. } => Some((self.ui.factory(ui_id)?, *mode)),
             _ => None,
         }
     }
@@ -328,9 +383,26 @@ impl Registry {
         }
     }
 
-    pub fn loaded_plugins(&self) -> impl Iterator<Item = (&str, usize)> {
+    // Session filter. Persistence and management controls belong to A2.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) {
+        let changed = if enabled {
+            self.disabled.remove(id)
+        } else {
+            self.disabled.insert(id.to_owned())
+        };
+        if changed {
+            self.refresh_workers(Some(&[id]));
+        }
+    }
+    fn enabled_plugins(&self) -> impl Iterator<Item = &Plugin> {
         self.plugins
             .iter()
+            .filter(|p| !self.disabled.contains(&p.manifest.id))
+    }
+
+    pub fn loaded_plugins(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.enabled_plugins()
             .map(|plugin| (plugin.manifest.id.as_str(), plugin.manifest.commands.len()))
     }
 
@@ -339,12 +411,20 @@ impl Registry {
     }
 
     pub fn load_with_ui(root: &Path, ui: UiRegistry) -> (Self, Vec<String>) {
-        let (plugins, errors) = match Self::scan(root, &ui) {
-            Ok(result) => result,
-            Err(error) => (Vec::new(), vec![error]),
-        };
+        Self::load_sources(root, ui, Vec::new())
+    }
+    // Only explicit, trusted directories. Installation pointers are resolved by the caller.
+    pub fn load_sources(
+        root: &Path,
+        ui: UiRegistry,
+        additional: Vec<(Source, PathBuf)>,
+    ) -> (Self, Vec<String>) {
+        let (plugins, errors, discoveries) = Self::scan(root, &ui, &additional)
+            .unwrap_or_else(|error| (vec![], vec![error], vec![]));
         (
             Self {
+                additional,
+                discoveries,
                 root: root.to_owned(),
                 plugins,
                 ui,
@@ -355,13 +435,17 @@ impl Registry {
         )
     }
 
-    fn scan(root: &Path, ui: &UiRegistry) -> Result<(Vec<Plugin>, Vec<String>), String> {
+    fn scan(
+        root: &Path,
+        ui: &UiRegistry,
+        additional: &[(Source, PathBuf)],
+    ) -> Result<(Vec<Plugin>, Vec<String>, Vec<Discovery>), String> {
         let mut errors = Vec::new();
         let entries = fs::read_dir(root).map_err(|error| format!("{}: {error}", root.display()))?;
         let mut directories = Vec::new();
         for entry in entries {
             match entry.and_then(|entry| Ok((entry.file_type()?, entry.path()))) {
-                Ok((kind, path)) if kind.is_dir() => directories.push(path),
+                Ok((kind, path)) if kind.is_dir() || kind.is_symlink() => directories.push(path),
                 Ok(_) => {}
                 Err(error) => errors.push(error.to_string()),
             }
@@ -369,23 +453,88 @@ impl Registry {
         directories.sort();
         let mut plugins = Vec::new();
         let mut ids = HashSet::new();
-        for directory in directories {
-            match Plugin::load(&directory, ui) {
-                Ok(plugin) if ids.insert(plugin.manifest.id.clone()) => plugins.push(plugin),
-                Ok(plugin) => errors.push(format!(
-                    "{}: 插件 ID 重复 ({})",
-                    directory.display(),
-                    plugin.manifest.id
-                )),
-                Err(error) => errors.push(format!("{}: {error}", directory.display())),
+        let mut discoveries = Vec::new();
+        let mut inputs: Vec<_> = directories
+            .into_iter()
+            .map(|p| (Source::BuiltIn, p))
+            .collect();
+        inputs.extend_from_slice(additional);
+        inputs.sort_by_key(|(source, _)| match source {
+            Source::BuiltIn => 0,
+            Source::Installed => 1,
+            Source::Development => 2,
+        });
+        let mut reserved: HashSet<_> = ["calculator", "utilities", "translation", "qrcode"]
+            .map(String::from)
+            .into_iter()
+            .collect();
+        for (source, directory) in inputs {
+            let mut record = Discovery {
+                source,
+                directory: directory.clone(),
+                id: None,
+                error: None,
+            };
+            let result = Plugin::load_record(&directory, ui, &mut record.id).and_then(|plugin| {
+                let id = &plugin.manifest.id;
+
+                if source != Source::BuiltIn && reserved.contains(id) || ids.contains(id) {
+                    return Err(format!("id: 插件 ID 重复 ({id})"));
+                }
+                if source != Source::BuiltIn
+                    && matches!(plugin.manifest.frontend, Frontend::NativeRust { .. })
+                {
+                    return Err("frontend.kind: 外部插件不能绑定原生 UI".into());
+                }
+                ids.insert(id.clone());
+                Ok(plugin)
+            });
+            if record.source == Source::BuiltIn {
+                if let Some(id) = &record.id {
+                    reserved.insert(id.to_lowercase());
+                }
+                if let Some(name) = directory.file_name().and_then(|s| s.to_str()) {
+                    reserved.insert(name.to_lowercase());
+                }
+            }
+            match result {
+                Ok(plugin) => plugins.push(plugin),
+                Err(error) => {
+                    errors.push(format!(
+                        "{source:?} {}: {error}",
+                        record.directory.display()
+                    ));
+                    record.error = Some(error);
+                }
+            }
+            discoveries.push(record);
+        }
+        let mut owners: HashMap<String, HashSet<String>> = HashMap::new();
+        for p in &plugins {
+            for c in &p.manifest.commands {
+                for k in &c.keywords {
+                    owners
+                        .entry(k.to_lowercase())
+                        .or_default()
+                        .insert(p.manifest.id.clone());
+                }
             }
         }
-        Ok((plugins, errors))
+        for p in &mut plugins {
+            for c in &mut p.manifest.commands {
+                c.conflict = c
+                    .keywords
+                    .iter()
+                    .any(|k| owners[&k.to_lowercase()].len() > 1);
+            }
+        }
+        Ok((plugins, errors, discoveries))
     }
 
     pub fn reload(&mut self) -> ReloadReport {
-        let report = match Self::scan(&self.root, &self.ui) {
-            Ok((plugins, diagnostics)) => {
+        let report = match Self::scan(&self.root, &self.ui, &self.additional) {
+            Ok((plugins, diagnostics, discoveries)) => {
+                self.discoveries = discoveries;
                 let changed: BTreeSet<_> = self
                     .plugins
                     .iter()
@@ -457,19 +606,12 @@ impl Registry {
     pub fn tool_key(&self, id: &CommandId) -> Option<String> {
         let (_, declaration) = self.command(id).ok()?;
         let entry = declaration.quick_tool.as_deref()?;
-        let target = self.command_id(id.plugin(), entry);
-        let (_, command) = self.command(&target).ok()?;
-        let (_, mode) = self.frontend(&target)?;
-        (command.quick_tool.as_deref() == Some(entry)
-            && command.rules.attachments.min == 0
-            && command.trigger == Trigger::Invoke
-            && mode != FrontendMode::Embedded)
-            .then(|| format!("{}/{entry}", id.plugin()))
+        // Targets and window modes are validated before registration.
+        Some(format!("{}/{entry}", id.plugin()))
     }
 
     pub fn tools(&self) -> Vec<(String, String, String)> {
-        self.plugins
-            .iter()
+        self.enabled_plugins()
             .flat_map(|p| {
                 p.manifest.commands.iter().filter_map(move |c| {
                     if c.quick_tool.as_ref() != Some(&c.id) {
@@ -482,15 +624,11 @@ impl Registry {
             .collect()
     }
     pub fn slash_commands(&self) -> Vec<SlashCommand<'_>> {
-        self.plugins
-            .iter()
+        self.enabled_plugins()
             .flat_map(|plugin| {
                 plugin.manifest.commands.iter().filter_map(move |command| {
-                    let QueryRule::Keyword { values } = &command.rules.query else {
-                        return None;
-                    };
-                    if command.rules.attachments.min > 0
-                        || command.rules.attachments.kinds.contains(&Kind::Window)
+                    let values = &command.keywords;
+                    if !command.rules.accepts(&[], None)
                         || !values.iter().any(|value| value.trim().starts_with('/'))
                     {
                         return None;
@@ -503,6 +641,7 @@ impl Registry {
                         title: &command.title,
                         description: &command.description,
                         keywords: values,
+                        conflict: command.conflict,
                     })
                 })
             })
@@ -515,39 +654,52 @@ impl Registry {
         attachments: &[&Attachment],
         window: Option<&WindowContext>,
     ) -> Vec<Command<'_>> {
-        let query = query.trim().to_lowercase();
-        let mut matches: Vec<_> = self
-            .plugins
-            .iter()
-            .flat_map(|plugin| {
-                let query = &query;
-                plugin.manifest.commands.iter().filter_map(move |command| {
-                    command
-                        .rules
-                        .matches(&command.title, query, attachments, window)
-                        .then(|| Command {
-                            id: CommandId {
-                                plugin: plugin.manifest.id.clone(),
-                                command: command.id.clone(),
-                            },
-                            title: &command.title,
-                            description: &command.description,
-                            trigger: command.trigger,
-                            is_fallback: matches!(
-                                command.rules.query,
-                                QueryRule::Language { .. } | QueryRule::Text
-                            ),
-                            is_text_fallback: matches!(command.rules.query, QueryRule::Text),
-                            preview: command.preview,
-                            uses_keyword: matches!(command.rules.query, QueryRule::Keyword { .. }),
-                        })
-                })
-            })
-            .collect();
-        if !query.is_empty() {
-            matches.sort_by_cached_key(|command| !command.matches_title(&query));
+        let normalized = query.trim().to_lowercase();
+        let mut matches = Vec::new();
+        for plugin in self.enabled_plugins() {
+            let m = &plugin.manifest;
+            for c in &m.commands {
+                if !c.rules.accepts(attachments, window) {
+                    continue;
+                }
+                let Some((tier, regex)) = c.rank(
+                    &m.name,
+                    query,
+                    &normalized,
+                    !attachments.is_empty() || c.rules.attachments.kinds.contains(&Kind::Window),
+                ) else {
+                    continue;
+                };
+                matches.push(Command {
+                    id: self.command_id(&m.id, &c.id),
+                    title: &c.title,
+                    description: &c.description,
+                    trigger: c.trigger,
+                    preview: c.preview,
+                    tier,
+                    keyword: c.keyword(query),
+                    auto_preview: c.trigger == Trigger::Responsive
+                        && (c.rules.query.is_none() || regex),
+                    conflict: c.conflict,
+                });
+            }
         }
+        matches.sort_by(|a, b| {
+            (a.tier, &a.id.plugin, &a.id.command).cmp(&(b.tier, &b.id.plugin, &b.id.command))
+        });
         matches
+    }
+    pub fn accepts_attachments(
+        &self,
+        id: &CommandId,
+        attachments: &[&Attachment],
+        window: Option<&WindowContext>,
+    ) -> bool {
+        self.command(id)
+            .is_ok_and(|(_, c)| c.rules.accepts(attachments, window))
+    }
+    pub fn keyword(&self, id: &CommandId, query: &str) -> Option<&str> {
+        self.command(id).ok()?.1.keyword(query)
     }
 
     pub fn start(
@@ -591,12 +743,16 @@ impl Registry {
     ) -> Result<Task, String> {
         let (plugin, command) = self.command(&id)?;
         let inputs: Vec<_> = attachments.iter().collect();
-        if !command.rules.matches(
-            &command.title,
-            &query.trim().to_lowercase(),
-            &inputs,
-            window,
-        ) {
+        if !command.rules.accepts(&inputs, window)
+            || command
+                .rank(
+                    &plugin.manifest.name,
+                    &query,
+                    &query.trim().to_lowercase(),
+                    !inputs.is_empty() || command.rules.attachments.kinds.contains(&Kind::Window),
+                )
+                .is_none()
+        {
             return Err("当前附件或输入已不符合命令条件。".into());
         }
         if command.rules.attachments.kinds.contains(&Kind::Window)
@@ -628,8 +784,7 @@ impl Registry {
     }
     fn command(&self, id: &CommandId) -> Result<(&Plugin, &Declaration), String> {
         let plugin = self
-            .plugins
-            .iter()
+            .enabled_plugins()
             .find(|plugin| plugin.manifest.id == id.plugin)
             .ok_or("找不到所选插件。")?;
         let command = plugin
@@ -662,93 +817,167 @@ fn environment_stamps(root: &Path) -> Vec<(PathBuf, Option<FileStamp>)> {
         .collect()
 }
 
-impl Plugin {
-    fn load(directory: &Path, ui: &UiRegistry) -> Result<Self, String> {
-        let file: ManifestFile = serde_json::from_slice(
-            &fs::read(directory.join("plugin.json")).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        let (frontend, backend) = match file.schema_version {
-            1 => {
-                let (Some(LegacyRuntime::Python), Some(entry)) = (file.runtime, file.entry) else {
-                    return Err("旧版清单需要 Python runtime 和 entry。".into());
-                };
-                (Frontend::Declarative, Backend::Python { entry })
-            }
-            2 => (
-                file.frontend.unwrap_or(Frontend::None),
-                file.backend.unwrap_or(Backend::None),
-            ),
-            _ => return Err("插件清单版本不受支持。".into()),
+impl Manifest {
+    fn validate_quick_tool(&self, entry: &str) -> Result<(), &'static str> {
+        let Frontend::NativeRust { mode, .. } = &self.frontend else {
+            return Err("快捷工具需要原生界面");
         };
-        if let Frontend::NativeRust { ui_id, .. } = &frontend
+        if *mode == FrontendMode::Embedded {
+            return Err("快捷工具需要支持独立窗口");
+        }
+        let target = self
+            .commands
+            .iter()
+            .find(|c| c.id == entry)
+            .ok_or("目标命令不存在")?;
+        if target.quick_tool.as_deref() != Some(entry) {
+            return Err("目标命令的 quickTool 必须指向自身");
+        }
+        if target.trigger != Trigger::Invoke || !target.rules.accepts(&[], None) {
+            return Err("目标必须是允许无附件启动的 invoke 命令");
+        }
+        Ok(())
+    }
+}
+
+impl Plugin {
+    #[cfg(test)]
+    fn load(directory: &Path, ui: &UiRegistry) -> Result<Self, String> {
+        Self::load_record(directory, ui, &mut None)
+    }
+    fn load_record(
+        directory: &Path,
+        ui: &UiRegistry,
+        id: &mut Option<String>,
+    ) -> Result<Self, String> {
+        let mut manifest = read_manifest(directory, id)?;
+        let frontend = &manifest.frontend;
+        let backend = &manifest.backend;
+        if let Frontend::NativeRust { ui_id, .. } = frontend
             && ui.factory(ui_id).is_none()
         {
-            return Err(format!("未注册的原生插件 UI：{ui_id}。"));
+            return Err(format!("frontend.uiId: 未注册的原生插件 UI：{ui_id}。"));
+        }
+        if let Frontend::NativeRust { width, height, .. } = frontend {
+            if *width == Some(0) {
+                return Err("frontend.width: 宽度必须为正".into());
+            }
+            if *height == Some(0) {
+                return Err("frontend.height: 高度必须为正".into());
+            }
+        }
+        if let Backend::Python {
+            timeout,
+            idle_timeout,
+            ..
+        } = backend
+        {
+            if timeout.is_some_and(|n| !(1..=300).contains(&n)) {
+                return Err("backend.timeout: 允许 1–300 秒".into());
+            }
+            if idle_timeout.is_some_and(|n| n > 1800) {
+                return Err("backend.idleTimeout: 允许 0–1800 秒".into());
+            }
         }
         if matches!(backend, Backend::Rust) {
-            if !ui.has_backend(&file.id) {
-                return Err(format!("未注册的 Rust 插件后端：{}。", file.id));
+            if !ui.has_backend(&manifest.id) {
+                return Err(format!(
+                    "backend.runtime: 未注册的 Rust 插件后端：{}。",
+                    manifest.id
+                ));
             }
             if !matches!(frontend, Frontend::NativeRust { .. }) {
-                return Err("Rust 后端需要原生插件 UI。".into());
+                return Err("frontend.kind: Rust 后端需要原生插件 UI。".into());
             }
         }
         if matches!(frontend, Frontend::None) && matches!(backend, Backend::None) {
-            return Err("插件至少需要注册原生 UI 或提供 Python 后端。".into());
+            return Err("backend.runtime: 插件至少需要注册原生 UI 或提供 Python 后端。".into());
         }
         if matches!(frontend, Frontend::Declarative) && !matches!(backend, Backend::Python { .. }) {
-            return Err("声明式面板需要 Python 后端。".into());
+            return Err("frontend.kind: 声明式面板需要 Python 后端。".into());
         }
-        let manifest = Manifest {
-            id: file.id,
-            frontend,
-            backend,
-            commands: file.commands,
-        };
-        if !valid_id(&manifest.id) || manifest.commands.is_empty() {
-            return Err("插件版本、ID 或命令列表无效。".into());
-        }
-        let mut ids = HashSet::new();
-        for command in &manifest.commands {
-            if !valid_id(&command.id)
-                || !ids.insert(&command.id)
-                || command.title.trim().is_empty()
-                || !command.rules.valid()
-                || (command.trigger == Trigger::Responsive
-                    && (!matches!(manifest.backend, Backend::Python { .. })
-                        || matches!(manifest.frontend, Frontend::NativeRust { .. })))
-            {
-                return Err(format!("命令声明无效 ({})。", command.id));
+        for (i, c) in manifest.commands.iter_mut().enumerate() {
+            let mut seen = HashSet::new();
+            c.keywords.extend(manifest.keywords.iter().cloned());
+            for (j, k) in c.keywords.iter_mut().enumerate() {
+                *k = k.trim().to_owned();
+                if k.is_empty() {
+                    return Err(format!("commands[{i}].keywords[{j}]: 空关键词"));
+                }
+            }
+            c.keywords.retain(|k| seen.insert(k.to_lowercase()));
+            if let Some(icon) = &c.icon {
+                check_path(directory, icon).map_err(|e| format!("commands[{i}].icon: {e}"))?;
             }
         }
-        let Backend::Python { entry: path } = &manifest.backend else {
+        if manifest.commands.is_empty() {
+            return Err("commands: 命令列表不能为空。".into());
+        }
+        let mut ids = HashSet::new();
+        for (index, command) in manifest.commands.iter().enumerate() {
+            let field = |name: &str, reason: &str| {
+                format!("commands[{index}].{name}: {reason} ({})", command.id)
+            };
+            if !valid_id(&command.id) {
+                return Err(field("id", "命令 ID 无效"));
+            }
+            if !ids.insert(&command.id) {
+                return Err(field("id", "命令 ID 重复"));
+            }
+            if command.title.trim().is_empty() {
+                return Err(field("title", "标题不能为空"));
+            }
+            let rule = &command.rules.attachments;
+            if rule.max.is_some_and(|max| max < rule.min) {
+                return Err(field("match.attachments.max", "上限小于下限"));
+            }
+            if let Some(i) = rule.extensions.iter().position(|ext| {
+                !ext.starts_with('.')
+                    || ext.len() < 2
+                    || ext.contains(['/', '\\'])
+                    || ext.trim() != ext
+            }) {
+                return Err(field(
+                    &format!("match.attachments.extensions[{i}]"),
+                    "扩展名必须以点开头且不含路径",
+                ));
+            }
+            if let Some(i) = rule.app_ids.iter().position(|id| id.trim().is_empty()) {
+                return Err(field(
+                    &format!("match.attachments.appIds[{i}]"),
+                    "应用 ID 不能为空",
+                ));
+            }
+            if command.trigger == Trigger::Responsive
+                && (!matches!(manifest.backend, Backend::Python { .. })
+                    || !matches!(manifest.frontend, Frontend::None))
+            {
+                return Err(field("trigger", "responsive 需要无面板的 Python 后端"));
+            }
+            if let Some(entry) = &command.quick_tool {
+                manifest
+                    .validate_quick_tool(entry)
+                    .map_err(|reason| field("quickTool", &format!("{reason}，目标为 {entry}")))?;
+            }
+        }
+        let Backend::Python { entry: path, .. } = &manifest.backend else {
             return Ok(Self {
                 manifest,
                 entry: None,
                 entry_stamp: None,
             });
         };
-        if !path
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)))
-        {
-            return Err("入口必须是插件目录内的相对路径。".into());
-        }
-        let directory = directory
-            .canonicalize()
-            .map_err(|error| error.to_string())?;
+        check_path(directory, path).map_err(|e| format!("backend.entry: {e}"))?;
         let entry = directory
             .join(path)
             .canonicalize()
-            .map_err(|error| error.to_string())?;
-        if !entry.starts_with(&directory)
-            || !entry.is_file()
+            .map_err(|e| format!("backend.entry: {e}"))?;
+        if !entry.is_file()
             || entry
                 .extension()
                 .is_none_or(|ext| !ext.eq_ignore_ascii_case("py"))
         {
-            return Err("入口必须是插件目录内的 Python 文件。".into());
+            return Err("backend.entry: 入口必须是 Python 文件".into());
         }
         let entry_stamp = file_stamp(&entry);
         Ok(Self {
@@ -760,38 +989,7 @@ impl Plugin {
 }
 
 impl Rules {
-    fn valid(&self) -> bool {
-        let rule = &self.attachments;
-        rule.max.is_none_or(|max| max >= rule.min)
-            && rule
-                .extensions
-                .iter()
-                .all(|ext| ext.starts_with('.') && ext.len() > 1)
-            && rule.app_ids.iter().all(|id| !id.trim().is_empty())
-            && match &self.query {
-                QueryRule::Exact { values, .. } | QueryRule::Prefix { values } => {
-                    !values.is_empty() && values.iter().all(|value| !value.trim().is_empty())
-                }
-                QueryRule::Keyword { values } => {
-                    !values.is_empty()
-                        && values
-                            .iter()
-                            .all(|value| value.split_whitespace().count() == 1)
-                }
-                QueryRule::Characters { allowed } => !allowed.trim().is_empty(),
-                QueryRule::Any | QueryRule::Empty | QueryRule::Text | QueryRule::Language { .. } => {
-                    true
-                }
-            }
-    }
-
-    fn matches(
-        &self,
-        title: &str,
-        query: &str,
-        attachments: &[&Attachment],
-        window: Option<&WindowContext>,
-    ) -> bool {
+    fn accepts(&self, attachments: &[&Attachment], window: Option<&WindowContext>) -> bool {
         let rule = &self.attachments;
         let wants_window = rule.kinds.contains(&Kind::Window);
         let count = attachments.len() + usize::from(wants_window && window.is_some());
@@ -806,46 +1004,51 @@ impl Rules {
                         if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
                             rule.extensions.iter().any(|declared| ext.eq_ignore_ascii_case(&declared[1..])))))
             })
-            && match &self.query {
-                QueryRule::Any => true,
-                QueryRule::Empty => query.is_empty(),
-                QueryRule::Text => query.chars().any(char::is_alphanumeric),
-                QueryRule::Exact {
-                    values,
-                    allow_empty,
-                } => {
-                    (*allow_empty && query.is_empty())
-                        || values.iter().any(|value| query == value.trim().to_lowercase())
-                        || matches_pinyin(title, query, false)
-                        || values.iter().any(|value| matches_pinyin(value, query, false))
-                }
-                QueryRule::Prefix { values } => values.iter().any(|value| query.starts_with(&value.trim().to_lowercase()))
-                    || matches_pinyin(title, query, false)
-                    || values.iter().any(|value| matches_pinyin(value, query, true)),
-                QueryRule::Keyword { values } => query.split_whitespace().next().is_some_and(|keyword| {
-                    values.iter().any(|value| keyword == value.trim().to_lowercase())
-                }),
-                QueryRule::Characters { allowed } => !query.is_empty()
-                    && query.chars().all(|ch| ch.is_whitespace() || allowed.contains(ch)),
-                QueryRule::Language { language: QueryLanguage::Any } => query.chars().any(char::is_alphabetic),
-                QueryRule::Language { language } => QueryLanguage::detect(query).as_ref() == Some(language),
-            }
     }
 }
 
-fn matches_pinyin(name: &str, query: &str, prefix: bool) -> bool {
-    pinyin_forms(name).is_some_and(|(full, initials)| {
-        [full, initials].iter().any(|form| {
-            if prefix {
-                query == form
-                    || query
-                        .strip_prefix(form)
-                        .is_some_and(|rest| rest.starts_with(char::is_whitespace))
-            } else {
-                query == form
+impl Declaration {
+    fn keyword(&self, query: &str) -> Option<&str> {
+        let q = query.trim().to_lowercase();
+        self.keywords
+            .iter()
+            .filter(|k| {
+                q.strip_prefix(&k.to_lowercase())
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with(char::is_whitespace))
+            })
+            .max_by_key(|k| k.len())
+            .map(String::as_str)
+    }
+    fn rank(&self, name: &str, raw: &str, q: &str, attached: bool) -> Option<(MatchTier, bool)> {
+        let regex = self.rules.query.as_ref().is_some_and(|p| p.0.is_match(raw));
+        let mut tier = regex.then_some(MatchTier::Regex);
+        if !q.is_empty() {
+            for value in [name, self.title.as_str()]
+                .into_iter()
+                .chain(self.keywords.iter().map(String::as_str))
+            {
+                let text = value.to_lowercase();
+                if text == q
+                    || pinyin_forms(value)
+                        .is_some_and(|(full, initials)| q == full || q == initials)
+                {
+                    tier = Some(MatchTier::Exact);
+                    break;
+                }
+                if text.starts_with(q) {
+                    tier = Some(MatchTier::Prefix.min(tier.unwrap_or(MatchTier::Prefix)));
+                } else if text.contains(q) {
+                    tier.get_or_insert(MatchTier::Contains);
+                }
             }
-        })
-    })
+        } else if self.rules.query.is_none()
+            && attached
+            && self.rules.attachments != AttachmentRule::default()
+        {
+            tier = Some(MatchTier::Attachment);
+        }
+        tier.map(|t| (t, regex))
+    }
 }
 
 pub fn log_diagnostics(messages: &[String]) {

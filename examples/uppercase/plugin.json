@@ -1,0 +1,16 @@
+{
+  "id": "uppercase",
+  "name": "转为大写",
+  "version": "1.0.0",
+  "backend": { "runtime": "python", "entry": "main.py" },
+  "commands": [{
+    "id": "convert",
+    "title": "转为大写",
+    "trigger": "responsive",
+    "keywords": ["/upper", "大写"],
+    "match": {
+      "query": "^/upper\\s+.+$",
+      "attachments": { "max": 0 }
+    }
+  }]
+}

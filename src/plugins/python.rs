@@ -214,6 +214,9 @@ impl WorkerPool {
             data_dir.as_deref(),
             plugin_root.parent().unwrap_or(&working_dir),
         );
+        let super::Backend::Python { timeout, idle_timeout, .. } = plugin.manifest.backend else {
+            return Err("缺少 Python 后端。".into());
+        };
         self.submit(
             plugin.manifest.id.clone(),
             Execution {
@@ -228,8 +231,8 @@ impl WorkerPool {
                 invocation,
             },
             ctx,
-            TIMEOUT,
-            IDLE_TIMEOUT,
+            timeout.map(Duration::from_secs).unwrap_or(TIMEOUT),
+            idle_timeout.map(Duration::from_secs).unwrap_or(IDLE_TIMEOUT),
             map,
         )
     }
@@ -371,6 +374,9 @@ fn run_worker(
                     redact_api_key(message, managed)
                 )],
             );
+        }
+        if idle_timeout.is_zero() {
+            process = None;
         }
         notify(event);
     }

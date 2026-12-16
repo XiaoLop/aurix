@@ -16,6 +16,9 @@ edition = "2024"
 packaged = []
 
 [dependencies]
+regex = "1"
+semver = "1"
+serde_path_to_error = "0.1"
 aurix-plugin-sdk = { path = "crates/aurix-plugin-sdk" }
 aurix-plugin-translation = { path = "crates/aurix-plugin-translation" }
 arboard = "3.7.0"

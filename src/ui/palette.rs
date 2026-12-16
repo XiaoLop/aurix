@@ -33,11 +33,11 @@ use crate::{
 };
 
 use app_icons::AppIcons;
+use aurix_plugin_sdk::UiDirective;
 use commands::Commands;
+use commands::FrameInput;
 use responsive::ResponsiveCommands;
 use search_templates::{SearchMatch, SearchTemplates};
-use aurix_plugin_sdk::UiDirective;
-use commands::FrameInput;
 
 const PILL_WIDTH: f32 = 228.0;
 const PILL_HEIGHT: f32 = 44.0;
@@ -335,7 +335,11 @@ impl Palette {
         false
     }
     pub fn tool(&mut self, registry: &Registry, key: &str, ctx: &Context) -> bool {
-        self.commands.open_tool(registry, key, ctx)
+        let opened = self.commands.open_tool(registry, key, ctx);
+        if opened && let Some((plugin, command)) = key.split_once('/') {
+            self.record_command_use(&registry.command_id(plugin, command), None);
+        }
+        opened
     }
     pub fn notice(&mut self, message: String) {
         self.commands.set_notice(message);
@@ -369,8 +373,13 @@ impl Palette {
         self.record_usage(target.usage_key());
     }
 
-    fn record_command_use(&mut self, id: &CommandId) {
-        self.record_usage(id.usage_key());
+    fn record_command_use(&mut self, id: &CommandId, keyword: Option<&str>) {
+        if let Err(e) = self
+            .usage
+            .record_command(id.usage_key(), keyword, timestamp())
+        {
+            self.commands.set_notice(e.to_string());
+        }
     }
 
     fn record_usage(&mut self, key: String) {
@@ -414,13 +423,18 @@ impl Palette {
         ctx.request_repaint();
     }
 
-    pub fn copied(&mut self, id: Option<CommandId>, result: Result<(), arboard::Error>) -> bool {
+    pub fn copied(
+        &mut self,
+        registry: &Registry,
+        id: Option<CommandId>,
+        result: Result<(), arboard::Error>,
+    ) -> bool {
         if let Err(error) = result {
             self.commands.set_notice(format!("复制失败，请重试：{error}"));
             return false;
         }
         if let Some(id) = id {
-            self.record_command_use(&id);
+            self.record_command_use(&id, registry.keyword(&id, &self.query));
         }
         true
     }
@@ -534,11 +548,11 @@ impl Palette {
         query: String,
         ctx: &Context,
     ) -> bool {
-        let key = id.usage_key();
+        let keyword = registry.keyword(&id, &query);
         let consumes_text_attachment = self.commands.has_text_attachment()
             && (id == registry.command_id("translation", "translate-clipboard")
                 || id == registry.command_id("qrcode", "generate-clipboard"));
-        let Some(mode) = self.commands.start(registry, id, query, ctx) else {
+        let Some(mode) = self.commands.start(registry, id.clone(), query, ctx) else {
             return false;
         };
         if consumes_text_attachment {
@@ -548,7 +562,7 @@ impl Palette {
             self.query = text.to_owned();
             ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
         }
-        self.record_usage(key);
+        self.record_command_use(&id, keyword);
         if mode == aurix_plugin_sdk::PanelMode::Detached {
             self.finish_command(registry, ctx);
             return true;
@@ -705,9 +719,16 @@ impl Palette {
         // A held Enter must not confirm a panel opened by the first keypress.
         if enabled {
             ctx.input_mut(|input| {
-                input.events.retain(|event| !matches!(event, egui::Event::Key {
-                    key: Key::Enter, repeat: true, ..
-                }));
+                input.events.retain(|event| {
+                    !matches!(
+                        event,
+                        egui::Event::Key {
+                            key: Key::Enter,
+                            repeat: true,
+                            ..
+                        }
+                    )
+                });
             });
         }
         self.commands.update_previews(ctx, enabled);
@@ -1136,7 +1157,7 @@ impl Palette {
                                 if matches!(
                                     results.get(self.selected),
                                     Some(Candidate::Command(command) | Candidate::Responsive(command, _))
-                                        if command.is_fallback
+                                        if command.tier == crate::plugins::MatchTier::Regex
                                 ) {
                                     self.selected_key = None;
                                 }
@@ -1295,6 +1316,7 @@ impl Palette {
                                                     if response.drag_started_by(egui::PointerButton::Primary) {
                                                         self.drag = result.payload(registry);
                                                     }
+                                                    Self::command_menu(&mut self.usage, &mut self.commands, result, &response);
                                                     if let Candidate::File(f, Op::Result) = result {
                                                         response.context_menu(|ui| {
                                                             for op in Op::BASIC.into_iter().chain([Op::Send]) {
@@ -1509,6 +1531,47 @@ impl Palette {
         action
     }
 
+    fn command_menu(
+        usage: &mut SearchUsage,
+        commands: &mut Commands,
+        result: &Candidate<'_>,
+        response: &egui::Response,
+    ) {
+        let (key, conflict) = match result {
+            Candidate::Command(c) | Candidate::Responsive(c, _) => (c.id.usage_key(), c.conflict),
+            Candidate::SlashGuide(g) => {
+                let Some(key) = g.key.strip_prefix("cmd:") else {
+                    return;
+                };
+                (key.to_owned(), false)
+            }
+            _ => return,
+        };
+        response.context_menu(|ui| {
+            ui.label(&key);
+            if conflict {
+                ui.label("多个插件使用相同关键词");
+            }
+            let outcome = if ui
+                .button(if usage.pinned(&key) {
+                    "取消置顶"
+                } else {
+                    "置顶命令"
+                })
+                .clicked()
+            {
+                usage.toggle_pin(&key)
+            } else if ui.button("清空所有插件命令历史（保留置顶）").clicked() {
+                usage.clear_commands()
+            } else {
+                return;
+            };
+            if let Err(e) = outcome {
+                commands.set_notice(e.to_string());
+            }
+            ui.close();
+        });
+    }
     fn results<'a>(&self, registry: &'a Registry, apps: &'a [IndexedApp]) -> Vec<Candidate<'a>> {
         let attachments = self.commands.attachments();
         if attachments.is_empty()
@@ -1518,33 +1581,14 @@ impl Palette {
         }
         let mut commands =
             registry.matching(&self.query, &attachments, self.commands.window_context());
-        if self.query.trim_start().starts_with('/')
-            || commands
-                .iter()
-                .any(|command| command.uses_keyword && command.trigger == Trigger::Responsive)
-        {
-            commands.retain(|command| !command.is_fallback);
-        } else {
-            let non_fallback_plugins: Vec<_> = commands
-                .iter()
-                .filter(|command| !command.is_fallback)
-                .map(|command| command.id.plugin().to_owned())
-                .collect();
-            commands.retain(|command| {
-                !command.is_fallback
-                    || !non_fallback_plugins
-                        .iter()
-                        .any(|plugin| plugin == command.id.plugin())
-            });
-        }
         let now = timestamp();
         let normalized_query = self.query.trim().to_lowercase();
-        commands.sort_by_cached_key(|command| {
+        commands.sort_by_cached_key(|c| {
+            let key = c.id.usage_key();
             (
-                !normalized_query.is_empty() && !command.matches_title(&normalized_query),
-                Reverse(self.usage.boost(&command.id.usage_key(), now)),
-                command.is_text_fallback,
-                command.id.plugin() != "translation",
+                !self.usage.pinned(&key),
+                c.tier,
+                Reverse(self.usage.command_score(&key, c.keyword)),
             )
         });
         let apps = if attachments.is_empty() {
@@ -1597,17 +1641,14 @@ impl Palette {
         {
             let link = crate::files::web_url(text);
             if link.is_some() || crate::files::english(text) {
-                let mut qr = None;
-                for mut c in commands {
-                    if c.id == registry.command_id("translation", "translate-clipboard")
-                        && link.is_none()
-                    {
-                        results.push(Candidate::Command(c));
-                    } else if c.id == registry.command_id("qrcode", "generate-clipboard") {
-                        if link.is_some() {
+                if link.is_some() {
+                    commands.retain(|c| {
+                        c.id != registry.command_id("translation", "translate-clipboard")
+                    });
+                    for c in &mut commands {
+                        if c.id == registry.command_id("qrcode", "generate-clipboard") {
                             c.title = "二维码";
                         }
-                        qr = Some(Candidate::Command(c));
                     }
                 }
                 if let Some(url) = link {
@@ -1622,8 +1663,6 @@ impl Palette {
                     m.title = "搜索".into();
                     results.push(Candidate::SearchTemplate(m));
                 }
-                results.extend(qr);
-                return results;
             }
         }
         let show_files = attachments.is_empty()
@@ -1631,23 +1670,7 @@ impl Palette {
             && !normalized_query.starts_with('/')
             && !commands
                 .iter()
-                .any(|c| c.trigger == Trigger::Responsive || c.uses_keyword);
-        let mut fallback = Vec::new();
-        for command in commands {
-            let candidates = if command.is_fallback {
-                &mut fallback
-            } else {
-                &mut results
-            };
-            match command.trigger {
-                Trigger::Invoke => candidates.push(Candidate::Command(command)),
-                Trigger::Responsive => {
-                    if let Some(result) = self.responsive.result(&command.id) {
-                        candidates.push(Candidate::Responsive(command, result.clone()));
-                    }
-                }
-            }
-        }
+                .any(|c| c.trigger == Trigger::Responsive || c.keyword.is_some());
         results.extend(apps.into_iter().map(Candidate::App));
         if show_files {
             results.extend(
@@ -1657,7 +1680,16 @@ impl Palette {
                     .map(|f| Candidate::File(f, Op::Result)),
             );
         }
-        results.extend(fallback);
+        for command in commands {
+            if command.auto_preview {
+                if let Some(result) = self.responsive.result(&command.id) {
+                    results.push(Candidate::Responsive(command, result.clone()));
+                }
+            } else {
+                results.push(Candidate::Command(command));
+            }
+        }
+
         results
     }
 
@@ -1686,8 +1718,25 @@ impl Palette {
             }));
         }
 
-        for command in registry.slash_commands() {
-            let Some(primary) = command.keywords.first().map(|keyword| keyword.trim()) else {
+        let mut commands = registry.slash_commands();
+        let query = format!("/{filter}");
+        commands.sort_by_cached_key(|c| {
+            let key = c.id.usage_key();
+            let keyword = registry.keyword(&c.id, &query);
+            (
+                !self.usage.pinned(&key),
+                keyword.is_none(),
+                Reverse(self.usage.command_score(&key, keyword)),
+                key,
+            )
+        });
+        for command in commands {
+            let Some(primary) = command
+                .keywords
+                .iter()
+                .map(|keyword| keyword.trim())
+                .find(|keyword| keyword.starts_with('/'))
+            else {
                 continue;
             };
             if !matches_slash_filter(&filter, command.keywords, command.title) {
@@ -1697,6 +1746,11 @@ impl Palette {
                 format!("{primary}   {}", command.title)
             } else {
                 format!("{primary}   {}  {}", command.title, command.description)
+            };
+            let title = if command.conflict {
+                format!("{title} · {}（同词）", command.id.plugin())
+            } else {
+                title
             };
             let description = if command.description.is_empty() {
                 format!("用法：{primary} <参数>\n回车或点击填入 {primary} ")
@@ -1893,6 +1947,233 @@ fn draw_inline_attachment_chip(
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "run via scripts/benchmark_palette.ps1"]
+    fn a0_palette_process() {
+        use std::time::{Duration, Instant};
+        let data = PathBuf::from(std::env::var_os("AURIX_DATA_DIR").unwrap());
+        assert!(data.join("a0-fixture").is_file());
+        let registry = Registry::scan_fixture(&data.join("plugins"));
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        frame(&ctx, &mut palette, &registry, Default::default());
+        println!("A0_READY");
+        for n in 1..=2 {
+            let start = Instant::now();
+            palette.query = format!("{n}+2");
+            loop {
+                frame(&ctx, &mut palette, &registry, Default::default());
+                if let Some(candidate @ Candidate::Responsive(..)) =
+                    palette.results(&registry, &[]).first()
+                {
+                    assert_eq!(candidate.row().0, (n + 2).to_string());
+                    println!("A0_PREVIEW {}", start.elapsed().as_micros());
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+
+    #[test]
+    #[ignore = "requires a fresh AURIX_DATA_DIR and the Python runtime"]
+    fn a0_registry_and_preview_timings() {
+        use std::time::{Duration, Instant};
+        let data = std::path::PathBuf::from(std::env::var_os("AURIX_DATA_DIR").unwrap());
+        assert!(data.is_absolute());
+        std::fs::create_dir(&data).expect("use a new test data directory");
+        let temp = crate::plugins::python::TaskFiles::for_test();
+        let root = temp.path().join("plugins");
+        let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
+        for name in ["calculator", "qrcode", "translation", "utilities"] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            for file in ["plugin.json", "main.py"] {
+                let source = bundled.join(name).join(file);
+                if source.is_file() {
+                    std::fs::copy(source, dir.join(file)).unwrap();
+                }
+            }
+        }
+        let mut scans = Vec::new();
+        for _ in 0..20 {
+            let start = Instant::now();
+            let registry = Registry::scan_fixture(&root);
+            assert!(!registry.matching("1+2", &[], None).is_empty());
+            scans.push(start.elapsed());
+        }
+        let registry = Registry::scan_fixture(&root);
+        let id = registry.command_id("calculator", "calculate");
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        let mut previews = Vec::new();
+        for n in 0..=20 {
+            let query = format!("{n}+2");
+            let start = Instant::now();
+            loop {
+                palette
+                    .responsive
+                    .update(Some(&query), &palette.commands, &registry, &ctx);
+                if let Some(result) = palette.responsive.result(&id) {
+                    let elapsed = start.elapsed();
+                    assert_eq!(result.as_ref().unwrap(), &(n + 2).to_string());
+                    if n == 0 {
+                        println!("first preview {elapsed:?}");
+                    } else {
+                        previews.push(elapsed);
+                    }
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        for (name, mut samples) in [("scan", scans), ("preview", previews)] {
+            samples.sort();
+            println!("{name} P50 {:?} P95 {:?}", samples[9], samples[18]);
+        }
+    }
+
+    #[test]
+    fn a1_slash_guide_prefills_first_slash_alias() {
+        let root = crate::plugins::python::TaskFiles::for_test();
+        let dir = root.path().join("mixed");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("main.py"), "# fixture").unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            r#"{"name":"mixed","version":"1.0.0","id":"mixed","backend":{"runtime":"python","entry":"main.py"},
+                "commands":[{"id":"upper","title":"Upper","keywords":["plain","/upper","/up"]}]}"#,
+        )
+        .unwrap();
+        let registry = Registry::scan_fixture(root.path());
+        let guides = Palette::default().slash_guides(&registry, "/upper");
+        assert_eq!(guides.len(), 1);
+        assert_eq!(guides[0].prefill(), Some("/upper "));
+    }
+
+    #[test]
+    fn a1_order_history_pin_and_removal() {
+        let root = crate::plugins::python::TaskFiles::for_test();
+        let path = root.path().join("rank");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("main.py"), "").unwrap();
+        let manifest = serde_json::json!({
+            "name":"Group","id":"rank","version":"1.0.0",
+            "backend":{"runtime":"python","entry":"main.py"},
+            "commands":[
+                {"id":"a","title":"First","keywords":["go","other"]},
+                {"id":"b","title":"Second","keywords":["go","other"]},
+                {"id":"c","title":"Third","match":{"query":"^go$"}},
+                {"id":"d","title":"Going"},
+                {"id":"e","title":"Logo"}
+            ]
+        });
+        let file = path.join("plugin.json");
+        std::fs::write(&file, manifest.to_string()).unwrap();
+        let mut r = Registry::scan_fixture(root.path());
+        let db = root.path().join("usage.db");
+        let mut p = Palette {
+            query: "go".into(),
+            ..Default::default()
+        };
+        p.load_usage(&db);
+        let names = |p: &Palette, r: &Registry| {
+            p.results(r, &[])
+                .iter()
+                .map(|c| c.row().0.to_owned())
+                .collect::<Vec<_>>()
+        };
+        let default = ["First", "Second", "Third", "Going", "Logo"];
+        assert_eq!(names(&p, &r), default);
+        assert_eq!(r.matching("Group", &[], None).len(), 5);
+        let key = |c| r.command_id("rank", c).usage_key();
+        p.usage.record_command(key("a"), Some("other"), 10).unwrap();
+        p.usage.record_command(key("b"), Some("other"), 20).unwrap();
+        assert_eq!(names(&p, &r)[0], "Second");
+        p.usage.record_command(key("a"), Some("other"), 21).unwrap();
+        assert_eq!(names(&p, &r)[0], "First");
+        p.usage.record_command(key("a"), Some("other"), 22).unwrap();
+        p.usage.record_command(key("b"), Some("go"), 23).unwrap();
+        p.usage.record_command(key("c"), None, 24).unwrap();
+        assert_eq!(names(&p, &r)[0], "Second");
+        p.usage.toggle_pin(&key("e")).unwrap();
+        p.load_usage(&db);
+        assert_eq!(names(&p, &r), ["Logo", "Second", "First", "Third", "Going"]);
+        p.usage.clear_commands().unwrap();
+        p.usage.toggle_pin(&key("e")).unwrap();
+        p.load_usage(&db);
+        assert_eq!(names(&p, &r), default);
+        p.usage.toggle_pin(&key("e")).unwrap();
+        r.set_enabled("rank", false);
+        assert!(names(&p, &r).is_empty());
+        r.set_enabled("rank", true);
+        assert_eq!(names(&p, &r)[0], "Logo");
+        std::fs::write(file, "{}").unwrap();
+        assert!(r.reload().applied);
+        assert!(names(&p, &r).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires the Python runtime described in README"]
+    fn a1_upper_preview_counts_only_successful_adoption() {
+        let root = crate::plugins::python::TaskFiles::for_test();
+        let path = root.path().join("uppercase");
+        std::fs::create_dir(&path).unwrap();
+        for file in ["main.py", "plugin.json"] {
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("examples/uppercase")
+                    .join(file),
+                path.join(file),
+            )
+            .unwrap();
+        }
+        let r = Registry::scan_fixture(root.path());
+        let id = r.command_id("uppercase", "convert");
+        let key = id.usage_key();
+        let mut p = Palette {
+            query: "/upper".into(),
+            ..Default::default()
+        };
+        let db = root.path().join("usage.db");
+        p.load_usage(&db);
+        assert!(!r.matching("/upper", &[], None)[0].auto_preview);
+        assert!(matches!(
+            p.results(&r, &[]).as_slice(),
+            [Candidate::SlashGuide(_)]
+        ));
+        p.query = "/upper hello".into();
+        let ctx = Context::default();
+        let start = std::time::Instant::now();
+        loop {
+            p.responsive.update(Some(&p.query), &p.commands, &r, &ctx);
+            if let Some(result) = p.responsive.result(&id) {
+                assert_eq!(result.as_deref(), Ok("HELLO"));
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!p.copied(&r, Some(id.clone()), Err(arboard::Error::ClipboardOccupied)));
+        assert_eq!(p.usage.command_score(&key, Some("/upper")), (0, 0, 0));
+        assert!(p.copied(&r, Some(id), Ok(())));
+        p.load_usage(&db);
+        let (count, total, _) = p.usage.command_score(&key, Some("/upper"));
+        assert_eq!((count, total), (1, 1));
+        let conn = rusqlite::Connection::open(db).unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM search_usage WHERE target_key LIKE '%hello%'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+    }
     fn registry() -> Registry {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
         let (registry, errors) = Registry::load(&root);
@@ -1919,9 +2200,16 @@ mod tests {
         let mut action = None;
         let mut input = input;
         // Test key presses represent distinct taps unless a test explicitly holds Enter.
-        if input.events.iter().any(|e| matches!(e, egui::Event::Key {
-            key: Key::Enter, pressed: true, ..
-        })) {
+        if input.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    ..
+                }
+            )
+        }) {
             let mut release = key(Key::Enter);
             if let egui::Event::Key { pressed, .. } = &mut release {
                 *pressed = false;
@@ -2355,14 +2643,14 @@ mod tests {
                 .iter()
                 .map(|result| result.row().0)
                 .collect::<Vec<_>>(),
-            ["翻译", "生成二维码"]
+            ["生成二维码", "翻译"]
         );
         let action = frame(
             &ctx,
             &mut palette,
             &registry,
             egui::RawInput {
-                events: vec![key(Key::ArrowDown), key(Key::Enter)],
+                events: vec![key(Key::Enter)],
                 ..Default::default()
             },
         );
@@ -2453,7 +2741,7 @@ mod tests {
             },
         );
         assert!(
-            matches!(action, Some(Action::RunCommand(id, payload)) if id == qr_id && payload == "https://example.com")
+            matches!(action, Some(Action::RunCommand(id, payload)) if id == tr_id && payload == "https://example.com")
         );
 
         let action = frame(
@@ -2466,7 +2754,7 @@ mod tests {
             },
         );
         assert!(
-            matches!(action, Some(Action::RunCommand(id, payload)) if id == tr_id && payload == "https://example.com")
+            matches!(action, Some(Action::RunCommand(id, payload)) if id == qr_id && payload == "https://example.com")
         );
 
         let action = frame(
@@ -2479,7 +2767,7 @@ mod tests {
             },
         );
         assert!(
-            matches!(action, Some(Action::RunCommand(id, payload)) if id == tr_id && payload == "https://example.com")
+            matches!(action, Some(Action::RunCommand(id, payload)) if id == qr_id && payload == "https://example.com")
         );
     }
 
@@ -2565,14 +2853,14 @@ mod tests {
                     .iter()
                     .map(|result| result.row().0)
                     .collect::<Vec<_>>(),
-                ["翻译", "生成二维码"]
+                ["生成二维码", "翻译"]
             );
             let action = frame(
                 &ctx,
                 &mut palette,
                 &registry,
                 egui::RawInput {
-                    events: vec![key(Key::Enter)],
+                    events: vec![key(Key::ArrowDown), key(Key::Enter)],
                     ..Default::default()
                 },
             );
@@ -2585,6 +2873,7 @@ mod tests {
             assert!(palette.commands.query_editor().is_some());
             palette.commands.dismiss_editor();
             palette.query.clear();
+            palette.usage.clear_commands().unwrap();
         }
     }
 
@@ -2623,7 +2912,7 @@ mod tests {
         ));
         assert!(palette.commands.has_panel());
         assert!(!palette.query.is_empty());
-        assert!(!palette.copied(None, Err(arboard::Error::ClipboardOccupied)));
+        assert!(!palette.copied(&registry, None, Err(arboard::Error::ClipboardOccupied)));
         assert!(palette.commands.can_submit());
         assert!(matches!(
             frame(&ctx, &mut palette, &registry, input(vec![key(Key::Enter)])),
@@ -2789,13 +3078,13 @@ mod tests {
             registry
                 .matching("/unitary", &[], None)
                 .iter()
-                .all(|command| !command.uses_keyword)
+                .all(|command| command.keyword.is_none())
         );
         assert!(
             registry
                 .matching("/unit", &[], None)
                 .iter()
-                .any(|command| command.uses_keyword)
+                .any(|command| command.keyword.is_some())
         );
     }
 
@@ -2887,7 +3176,14 @@ mod tests {
                 .iter()
                 .map(|result| result.row().0)
                 .collect::<Vec<_>>(),
-            ["Code", "Code Editor", "Visual Studio Code", "翻译", "生成二维码"]
+            [
+                "Code",
+                "Code Editor",
+                "Visual Studio Code",
+                "生成二维码",
+                "翻译",
+                "生成二维码"
+            ]
         );
         let action = app_frame(
             &ctx,
@@ -2922,13 +3218,13 @@ mod tests {
         .map(|(id, title)| {
             serde_json::json!({
                 "id": id, "title": title,
-                "match": { "query": { "mode": "exact", "values": ["fixture"] } },
+
             })
         })
         .collect();
         let manifest = serde_json::json!({
-            "schemaVersion": 1, "id": "fixture", "runtime": "python",
-            "entry": "main.py", "commands": commands,
+            "name":"Example","version":"1.0.0", "id": "fixture", "backend":{"runtime": "python",
+            "entry": "main.py"}, "commands": commands,
         });
         std::fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
         let (registry, errors) = Registry::load(&directory);
@@ -2938,10 +3234,9 @@ mod tests {
             query: "fixture".into(),
             ..Default::default()
         };
-        let matches = registry.matching(&palette.query, &[], None);
-        palette.record_command_use(&matches[2].id);
+        palette.record_command_use(&registry.command_id("fixture", "recent"), None);
         for _ in 0..4 {
-            palette.record_command_use(&matches[3].id);
+            palette.record_command_use(&registry.command_id("fixture", "frequent"), None);
         }
         let results = palette.results(&registry, &[]);
         assert_eq!(
@@ -3141,9 +3436,9 @@ mod tests {
                     .map(|result| result.row().0)
                     .collect::<Vec<_>>(),
                 if crate::files::english(&source) {
-                    vec!["翻译", "搜索", "生成二维码"]
+                    vec!["搜索", "生成二维码", "翻译"]
                 } else {
-                    vec!["翻译", "生成二维码"]
+                    vec!["生成二维码", "翻译"]
                 }
             );
             palette.query = "@edge".into();
@@ -3176,7 +3471,9 @@ mod tests {
 
         let ctx = Context::default();
         let mut palette = Palette::default();
-        palette.prefill_clipboard(&ctx, || Some(Attachment::Text("https://example.com".into())));
+        palette.prefill_clipboard(&ctx, || {
+            Some(Attachment::Text("https://example.com".into()))
+        });
         let results = palette.results(&registry, &[]);
         assert_eq!(
             results
@@ -3379,10 +3676,10 @@ mod tests {
         let results = p.results(&r, &[]);
         assert_eq!(
             results.iter().map(|c| c.row().0).collect::<Vec<_>>(),
-            ["翻译", "搜索", "生成二维码"]
+            ["搜索", "生成二维码", "翻译"]
         );
         assert!(
-            matches!(results[1].action(""),Some(Action::OpenSearchUrl(url)) if url.contains("hello%20%26%20world"))
+            matches!(results[0].action(""),Some(Action::OpenSearchUrl(url)) if url.contains("hello%20%26%20world"))
         );
         p.remove_attachment();
         p.query = "draft".into();
