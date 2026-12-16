@@ -925,6 +925,11 @@ impl eframe::App for Launcher {
             }
         });
         match plugin_action {
+            Some(ui::PluginSettingsAction::Provider(id)) => {
+                let result = self.plugins.write().unwrap().select_provider(self.settings.as_mut().ok(), &id);
+                self.plugin_settings.report_change(result, false);
+                ctx.request_repaint();
+            }
             Some(ui::PluginSettingsAction::Toggle(id, enabled)) => {
                 let result = self.plugins.write().unwrap().toggle(self.settings.as_mut().ok(), &id, enabled);
                 self.plugin_settings.report_change(result, false);

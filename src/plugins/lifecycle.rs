@@ -5,6 +5,8 @@ const KEY: &str = "plugins.lifecycle";
 
 #[derive(Clone, Default, serde::Serialize, Deserialize)]
 struct Preferences {
+    #[serde(default)]
+    provider: Option<capability::Provider>,
     disabled: HashSet<String>,
     development: Vec<PathBuf>,
 }
@@ -52,6 +54,7 @@ impl Registry {
         };
         let errors = vec![];
         registry.disabled = prefs.disabled;
+        registry.provider = prefs.provider;
         (registry, errors)
     }
 
@@ -65,6 +68,7 @@ impl Registry {
             return Err("无法读取插件状态，请修复设置后重启应用。".into());
         }
         let prefs = Preferences {
+            provider: self.provider.clone(),
             disabled: disabled.clone(),
             development: sources
                 .iter()
@@ -77,6 +81,21 @@ impl Registry {
             .ok_or("设置数据库不可用")?
             .save(&[(KEY, &data)])
             .map_err(|e| e.to_string())
+    }
+
+    pub fn select_provider(
+        &mut self,
+        settings: Option<&mut Settings>,
+        id: &str,
+    ) -> Result<(), String> {
+        let next = self.provider_for(id)?;
+        let old = self.provider.replace(next);
+        if let Err(error) = self.persist(settings, &self.disabled, &self.additional) {
+            self.provider = old;
+            return Err(error);
+        }
+        self.revision = self.revision.wrapping_add(1);
+        Ok(())
     }
 
     pub fn toggle(
@@ -96,6 +115,7 @@ impl Registry {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn available(&self, id: &str) -> bool {
         self.enabled_plugins().any(|p| p.manifest.id == id)
     }

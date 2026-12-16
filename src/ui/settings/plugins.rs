@@ -20,6 +20,7 @@ use super::{
 };
 
 pub enum PluginSettingsAction {
+    Provider(String),
     Toggle(String, bool),
     Restart(String),
     Directory(PathBuf, bool),
@@ -117,6 +118,28 @@ impl PluginSettings {
                 reload = secondary_button(ui, "重新扫描", true).clicked();
             }),
             |ui| {
+                ui.label("截图翻译提供者");
+                let route = registry.translation_route();
+                if let Err(message) = &route {
+                    ui.small(*message);
+                }
+                for (id, name) in registry.providers() {
+                    let active = route.as_ref().is_ok_and(|cmd| cmd.plugin() == id);
+                    let saved = registry.selected_provider() == Some(id);
+                    let suffix = if saved && !active {
+                        " · 已选但不可用"
+                    } else if active && !saved {
+                        " · 自动"
+                    } else {
+                        ""
+                    };
+                    if ui.radio(active, format!("{name} ({id}){suffix}")).clicked()
+                        && (!active || !saved)
+                    {
+                        action = Some(PluginSettingsAction::Provider(id.to_owned()));
+                    }
+                }
+                ui.separator();
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("搜索插件、命令或关键词")

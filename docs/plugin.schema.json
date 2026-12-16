@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AURIX A3",
+  "title": "AURIX A4",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -55,6 +55,18 @@
     },
     "backend": {
       "$ref": "#/$defs/backend"
+    },
+    "capabilities": {
+      "type": "array", "maxItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "version", "command", "method"],
+        "properties": {
+          "id": {"const": "text.translate"}, "version": {"const": 1},
+          "command": {"type": "string", "pattern": "^[A-Za-z0-9_-]+$"},
+          "method": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}
+        }
+      }
     },
     "permissions": {
       "type": "array",

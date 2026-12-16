@@ -244,6 +244,9 @@ impl State {
         }
         state
     }
+    pub(super) fn origin(&self) -> &str {
+        &self.source
+    }
     pub fn has_secret(&self, key: &str) -> bool {
         self.saved.secrets.contains_key(key)
     }

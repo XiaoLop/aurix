@@ -1,3 +1,4 @@
+mod capability;
 mod config;
 mod lifecycle;
 pub mod preferences;
@@ -135,6 +136,7 @@ pub struct Discovery {
 }
 #[derive(Default)]
 pub struct Registry {
+    provider: Option<capability::Provider>,
     read_only: bool,
     paused: HashSet<String>,
     disabled: HashSet<String>,
@@ -177,6 +179,8 @@ impl Eq for Plugin {}
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Manifest {
+    #[serde(default)]
+    capabilities: Vec<capability::Capability>,
     #[serde(default)]
     settings: Vec<preferences::Field>,
     #[serde(default)]

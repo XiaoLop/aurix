@@ -168,7 +168,7 @@ impl TranslationUi {
         }
         if self.services.is_empty() {
             self.state = Status::Error(self.services_error.clone().unwrap_or_else(|| {
-                "未配置翻译服务密钥，请在设置与工具中心或 .env 中配置。".into()
+                "未配置翻译服务密钥，请在插件与密钥中配置。".into()
             }));
             return;
         }

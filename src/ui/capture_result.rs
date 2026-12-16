@@ -47,7 +47,8 @@ struct Content {
     language: String,
     cleanup: bool,
     source: Source,
-    translation_unavailable: bool,
+    translation_error: Option<&'static str>,
+    provider: Option<crate::plugins::CommandId>,
     showing_translation: bool,
     translation: TranslationUi,
     copied_until: f64,
@@ -124,7 +125,8 @@ impl CaptureResult {
                 language: String::new(),
                 cleanup: false,
                 source,
-                translation_unavailable: false,
+                translation_error: None,
+                provider: None,
                 showing_translation: mode == CaptureMode::Translate,
                 translation: TranslationUi::default(),
                 copied_until: 0.0,
@@ -192,17 +194,24 @@ impl Content {
                 Err(error) => Source::Failed(error),
             };
         }
-        let available = registry.available("translation") && registry.authorize(&registry.command_id("translation", "translate")).is_ok();
-        if !available && !self.translation_unavailable {
+        let route = registry.translation_route();
+        self.translation_error = route.as_ref().err().copied();
+        let provider = route.ok();
+        if self.provider != provider {
             self.translation = TranslationUi::default();
+            self.provider = provider;
         }
-        self.translation_unavailable = !available;
-        if available && self.showing_translation
+        if self.showing_translation
+            && let Some(id) = &self.provider
             && let Source::Recognized(text) = &self.source
         {
-            let id = registry.command_id("translation", "translate");
-            let call = |method: &str, params, ctx| registry.call(&id, method, params, ctx);
-            self.translation.update(&text.current, &PluginBackend::new(&call), registry.worker_revision(&id), ctx);
+            let call = |method: &str, params, ctx| registry.translation_call(id, method, params, ctx);
+            self.translation.update(
+                &text.current,
+                &PluginBackend::new(&call),
+                registry.worker_revision(id),
+                ctx,
+            );
         }
         if matches!(self.source, Source::Reading(_))
             || self.showing_translation && self.translation.is_pending()
@@ -554,8 +563,8 @@ impl Content {
         let (result, pending) = match &self.source {
             Source::Reading(_) => (None, "正在识别截图文字…"),
             Source::Failed(error) => (Some(Err(error.as_str())), ""),
-            Source::Recognized(_) if self.translation_unavailable => {
-                (Some(Err("翻译插件不可用，请检查启用状态、配置和授权。")), "")
+            Source::Recognized(_) if self.translation_error.is_some() => {
+                (self.translation_error.map(Err), "")
             }
             Source::Recognized(text) => (self.translation.output(&text.current), "正在翻译…"),
         };
@@ -703,11 +712,11 @@ mod tests {
             pending_preview: None, preview: None, dimensions: String::new(),
             image: Arc::new(RgbaImage::new(1, 1)), languages: vec![], language: String::new(),
             cleanup: false, source: Source::Recognized(RecognizedText::new("text".into(), false)),
-            translation_unavailable: false, showing_translation: true, translation: TranslationUi::default(),
+            translation_error: None, provider: None, showing_translation: true, translation: TranslationUi::default(),
             copied_until: 0.0, themed: false, placement: None,
         };
         content.update(&Context::default(), &registry);
-        assert!(content.translation_unavailable);
+        assert!(content.translation_error.is_some());
         assert!(!content.translation.is_pending());
         assert_eq!(content.copy_text(), None);
         content.showing_translation = false;
