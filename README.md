@@ -70,6 +70,10 @@ Codex 创建本地托管工作树时，会按根目录的 `.worktreeinclude` 将
 
 在命令面板输入 `1+2`，命令列表直接显示 `3`，点击或按回车可复制结果。输入原文后选择「翻译」，中文默认译成英文，其他受支持语言默认译成中文。截图翻译可以在「插件与密钥」里[选择提供者](docs/plugins.md#截图翻译提供者)。也可以用 `AURIX_PYTHON` 指定 Python 解释器的绝对路径。
 
+## 开发插件包
+
+在仓库根目录执行 `.urix-plugin.cmd create hello-world` 创建 Python 插件。使用 `.urix-plugin.cmd pack hello-world` 生成 `hello-world/dist/hello-world-0.1.0.aurix`。开发时可直接关联源码目录，应用内导入尚未开放。详见[开发工具与插件包规范](docs/plugin-packaging.md)。
+
 ## 构建 Windows 安装包
 
 在 x64 Windows 上准备上文的 Rust 构建工具、uv，以及 [Inno Setup 6.3 或以上版本](https://jrsoftware.org/inno-setup/downloads)。打包时由 uv 运行构建脚本，构建脚本会联网下载随安装包分发的嵌入式 Python。

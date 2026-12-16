@@ -2,7 +2,7 @@
 
 设计草案 · 2026-12-16 · 代码基线 `9d9d46c` · [分阶段改造计划](plugin-system-v3-roadmap.md)
 
-本文约定目标行为。第 1 节记录改造前基线。A1 已完成统一清单、发现与路由，见[A1 验收记录](plugin-system-a1-acceptance.md)。A2 已接入生命周期、管理页和可信开发目录，见[A2 自动化验收及未覆盖项](plugin-system-a2-acceptance.md)。A3 已接入独立配置、凭据管理、授权与翻译迁移，见[A3 验收记录](plugin-system-a3-acceptance.md)。A4 已接入截图翻译提供者选择与 Python 能力协议，见[A4 验收记录](plugin-system-a4-acceptance.md)。后续阶段的能力仍以路线图为准。当前可运行的写法见[本地命令插件](../docs/plugins.md)和[插件交互说明](../docs/plugin-development.md)。V3 仅标识本轮设计稿。正式发布前只维护一套清单结构，开发目录和安装包共用校验规则。
+本文约定目标行为。第 1 节记录改造前基线。A1 已完成统一清单、发现与路由，见[A1 验收记录](plugin-system-a1-acceptance.md)。A2 已接入生命周期、管理页和可信开发目录，见[A2 自动化验收及未覆盖项](plugin-system-a2-acceptance.md)。A3 已接入独立配置、凭据管理、授权与翻译迁移，见[A3 验收记录](plugin-system-a3-acceptance.md)。A4 已接入截图翻译提供者选择与 Python 能力协议，见[A4 验收记录](plugin-system-a4-acceptance.md)。B1 已实现开发工具与归档校验，见[B1 验收记录](plugin-system-b1-acceptance.md)。后续阶段的能力仍以路线图为准。当前可运行的写法见[本地命令插件](../docs/plugins.md)和[插件交互说明](../docs/plugin-development.md)。V3 仅标识本轮设计稿。正式发布前只维护一套清单结构，开发目录和安装包共用校验规则。
 
 ## 1. 现有能力与设计边界
 
@@ -140,6 +140,7 @@ def run(command_id, attachments, query, progress):
 
 | 嵌套字段 | 约定 |
 |---|---|
+| resources | 可选文件和目录数组，使用包内相对路径。入口与文件图标自动纳入 |
 | backend.runtime、entry | Python 必填包内 .py 入口。Rust 按内置注册表查找。none 禁止入口 |
 | backend.requirements | 可选，指向锁定的依赖清单，详见第 7 节 |
 | backend.timeout、idleTimeout | 单位秒，默认 60、300。初始允许范围分别为 1–300、0–1800，0 空闲时间表示完成后回收。超限报错 |
@@ -255,7 +256,7 @@ def run(command_id, attachments, query, progress):
 
 `.aurix` 为 ZIP。根目录必须有唯一 UTF-8 `plugin.json`，入口、模块、图标、静态页面和可选 `wheels/` 均使用包内相对路径。生成 `checksums.json` 记录载荷文件 SHA-256，排除摘要文件自身和保留签名文件。摘要用于发现损坏，不能证明作者身份。打包工具按统一清单校验，不补写格式版本或排序权重。
 
-拟提供 `aurix-plugin create <id>`、`validate`、`dev`、`pack`。打包只收录声明的入口、资源和显式纳入的业务目录，显示最终文件清单。拒绝 .env、凭据、用户数据、虚拟环境、缓存和开发依赖目录。按路径稳定排序，固定归档时间，输出 `dist/<id>-<version>.aurix`。开发目录加载无需打包。
+B1 已提供 `create`、`validate`、`dev` 和 `pack`，具体命令与归档契约见[打包指南](../docs/plugin-packaging.md)。当前仅支持标准库 Python、宿主 SDK 和显式声明的自有模块。静态页面、第三方依赖与签名留待后续阶段。使用固定元数据的无压缩 ZIP，文件上限 5000，包体 100 MiB，展开 500 MiB。原始清单和载荷按字节保留，生成确定性摘要。默认输出 `dist/<id>-<version>.aurix`，开发目录无需打包。
 
 ### 安装、更新和回退
 
