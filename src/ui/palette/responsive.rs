@@ -140,7 +140,7 @@ impl ResponsiveCommands {
             let attachments = commands.attachments();
             for id in ids {
                 let revision = registry.worker_revision(&id);
-                match registry.start(
+                match registry.preview(
                     id.clone(),
                     query.to_owned(),
                     attachments.iter().map(|item| (*item).clone()).collect(),

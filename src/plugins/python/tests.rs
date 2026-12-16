@@ -590,3 +590,31 @@ fn panel_demo_round_trips_views_and_actions_with_fresh_request_ids() {
     );
     assert!(matches!(receive(&reset), TaskEvent::Result(result) if result.is_empty()));
 }
+
+#[test]
+fn a2_inbox_prioritizes_explicit_work_and_replaces_previews() {
+    let inbox = Inbox::default();
+    let item = |number, preview| {
+        let mut execution = execution(PathBuf::from("sample/main.py"), "run", vec![]);
+        if preview {
+            execution.invocation.kind = RequestKind::Preview
+        }
+        Pending {
+            execution,
+            number,
+            cancel: Arc::default(),
+            deadline: Instant::now() + TIMEOUT,
+            notify: Box::new(|_| {}),
+        }
+    };
+    inbox.enqueue(item(0, true)).unwrap();
+    inbox.enqueue(item(1, true)).unwrap();
+    for i in 2..17 {
+        inbox.enqueue(item(i, false)).unwrap()
+    }
+    assert!(inbox.enqueue(item(17, false)).is_err());
+    let queued = inbox.waiting.lock().unwrap();
+    assert_eq!(queued.len(), 16);
+    assert_eq!(queued.front().unwrap().number, 2);
+    assert_eq!(queued.back().unwrap().number, 1);
+}

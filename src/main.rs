@@ -291,6 +291,7 @@ impl Launcher {
 
     fn quit(&mut self, ctx: &Context) {
         self.quitting = true;
+        self.plugins.read().unwrap().shutdown();
         ctx.send_viewport_cmd(WindowCommand::Close);
     }
 
@@ -484,6 +485,7 @@ impl eframe::App for Launcher {
             }
             self.plugin_settings.report_reload(report.applied, report.diagnostics.len());
         }
+        self.plugins.write().unwrap().collect_crashes();
         self.palette.sync_plugins(&self.plugins.read().unwrap(), ctx);
         let mut pin_request = None;
         for pin in &self.pinned_captures {

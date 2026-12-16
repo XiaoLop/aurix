@@ -176,3 +176,16 @@ impl Registry {
         Ok(())
     }
 }
+
+impl Registry {
+    pub fn collect_crashes(&mut self) {
+        for id in self.workers.crashed() {
+            self.refresh_workers(Some(&[&id]));
+            self.paused.insert(id);
+        }
+    }
+    pub fn shutdown(&self) {
+        self.ui.retire(None);
+        self.workers.shutdown();
+    }
+}

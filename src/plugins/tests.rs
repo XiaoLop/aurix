@@ -683,3 +683,98 @@ fn a2_development_watcher_persists_debounces_and_detaches() {
     assert!(!Registry::restore(&root, Some(&settings)).0.available("dev"));
     assert!(dev.exists());
 }
+
+#[test]
+#[ignore = "requires Python"]
+fn a2_helper_reload_crash_retry_disable_and_shutdown() {
+    use std::{
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        time::Duration,
+    };
+    use windows_sys::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+    let temp = TaskFiles::for_test();
+    let root = temp.path().join("plugins");
+    fs::create_dir(&root).unwrap();
+    for name in ["edit", "keep"] {
+        fixture(
+            &root,
+            name,
+            manifest(
+                name,
+                "main.py",
+                serde_json::json!([{"id":"run","title":"Run","match":{"query":".+"}}]),
+            ),
+        );
+        fs::write(root.join(name).join("helper.py"), "value=1").unwrap();
+        fs::write(
+            root.join(name).join("main.py"),
+            r#"
+import helper,os,time
+def run(command_id,attachments,query,progress):
+    if query=="crash":os._exit(7)
+    if query=="slow":
+        progress("ready")
+        time.sleep(20)
+    return f"{os.getpid()}:{helper.value}"
+"#,
+        )
+        .unwrap();
+    }
+    let (mut r, errors) = Registry::load(&root);
+    assert!(errors.is_empty(), "{errors:?}");
+    let start = |r: &Registry, name: &str, q: &str| {
+        r.start(
+            r.command_id(name, "run"),
+            q.into(),
+            vec![],
+            None,
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let recv = |t: &Task| t.events.recv_timeout(Duration::from_secs(8)).unwrap();
+    let result = |r: &Registry, name: &str| match recv(&start(r, name, "test")) {
+        TaskEvent::Result(text) => text,
+        TaskEvent::Error(e) => panic!("{e}"),
+        _ => panic!("unexpected response"),
+    };
+    let first = result(&r, "edit");
+    let stable = result(&r, "keep");
+    assert!(first.ends_with(":1"));
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE,
+            0,
+            stable.split_once(':').unwrap().0.parse().unwrap(),
+        )
+    };
+    assert!(!handle.is_null());
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    fs::write(root.join("edit/helper.py"), "value=2").unwrap();
+    assert_eq!(r.reload().changed, ["edit"]);
+    assert!(result(&r, "edit").ends_with(":2"));
+    assert_eq!(result(&r, "keep"), stable);
+    let task = start(&r, "edit", "slow");
+    assert!(matches!(recv(&task), TaskEvent::Progress(_)));
+    r.set_enabled("edit", false);
+    assert!(matches!(recv(&task), TaskEvent::Cancelled));
+    r.set_enabled("edit", true);
+    for _ in 0..3 {
+        assert!(matches!(
+            recv(&start(&r, "edit", "crash")),
+            TaskEvent::Error(_)
+        ))
+    }
+    r.collect_crashes();
+    assert!(!r.available("edit"));
+    r.refresh_workers(Some(&["edit"]));
+    assert!(result(&r, "edit").ends_with(":2"));
+    r.shutdown();
+    assert_eq!(
+        unsafe { WaitForSingleObject(handle.as_raw_handle(), 2000) },
+        WAIT_OBJECT_0
+    );
+}

@@ -134,6 +134,7 @@ pub struct Discovery {
 #[derive(Default)]
 pub struct Registry {
     read_only: bool,
+    paused: HashSet<String>,
     disabled: HashSet<String>,
     pub discoveries: Vec<Discovery>,
     additional: Vec<(Source, PathBuf)>,
@@ -398,9 +399,11 @@ impl Registry {
         }
     }
     fn enabled_plugins(&self) -> impl Iterator<Item = &Plugin> {
-        self.plugins
-            .iter()
-            .filter(|p| !self.read_only && !self.disabled.contains(&p.manifest.id))
+        self.plugins.iter().filter(|p| {
+            !self.read_only
+                && !self.paused.contains(&p.manifest.id)
+                && !self.disabled.contains(&p.manifest.id)
+        })
     }
 
     pub fn loaded_plugins(&self) -> impl Iterator<Item = (&str, usize)> {
@@ -592,6 +595,9 @@ impl Registry {
         if ids.is_some_and(|ids| ids.is_empty()) {
             return;
         }
+        self.paused
+            .retain(|id| ids.is_some_and(|ids| !ids.contains(&id.as_str())));
+        self.ui.retire(ids);
         self.workers.retire(ids);
         self.revision = self.revision.wrapping_add(1);
         if let Some(ids) = ids {
@@ -724,7 +730,32 @@ impl Registry {
         window: Option<&WindowContext>,
         ctx: eframe::egui::Context,
     ) -> Result<Task, String> {
-        self.submit(id, query, attachments, window, None, ctx)
+        self.submit(
+            id,
+            query,
+            attachments,
+            window,
+            python::RequestKind::Invoke,
+            ctx,
+        )
+    }
+
+    pub fn preview(
+        &self,
+        id: CommandId,
+        query: String,
+        attachments: Vec<Attachment>,
+        window: Option<&WindowContext>,
+        ctx: eframe::egui::Context,
+    ) -> Result<Task, String> {
+        self.submit(
+            id,
+            query,
+            attachments,
+            window,
+            python::RequestKind::Preview,
+            ctx,
+        )
     }
 
     pub fn act(
@@ -743,7 +774,14 @@ impl Registry {
         {
             return Err("插件面板动作无效。".into());
         }
-        self.submit(id, query, attachments, window, Some(action), ctx)
+        self.submit(
+            id,
+            query,
+            attachments,
+            window,
+            python::RequestKind::Action { action },
+            ctx,
+        )
     }
 
     fn submit(
@@ -752,7 +790,7 @@ impl Registry {
         query: String,
         mut attachments: Vec<Attachment>,
         window: Option<&WindowContext>,
-        action: Option<PanelAction>,
+        kind: python::RequestKind,
         ctx: eframe::egui::Context,
     ) -> Result<Task, String> {
         let (plugin, command) = self.command(&id)?;
@@ -785,9 +823,7 @@ impl Registry {
                             command_id: id.command,
                             query,
                             attachments,
-                            kind: action.map_or(python::RequestKind::Invoke, |action| {
-                                python::RequestKind::Action { action }
-                            }),
+                            kind,
                         },
                         ctx,
                     )

@@ -95,8 +95,15 @@ struct Request {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub(super) enum RequestKind {
     Invoke,
-    Action { action: PanelAction },
-    Rpc { method: String, params: Value },
+    #[serde(skip)]
+    Preview,
+    Action {
+        action: PanelAction,
+    },
+    Rpc {
+        method: String,
+        params: Value,
+    },
 }
 
 #[derive(Serialize)]
@@ -140,10 +147,12 @@ enum Message {
 #[derive(Default)]
 pub(super) struct WorkerPool {
     queues: Mutex<HashMap<String, WorkerQueue>>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
 struct WorkerQueue {
-    requests: Sender<Pending>,
+    requests: Arc<Inbox>,
+    wake: mpsc::SyncSender<()>,
     retired: Arc<AtomicBool>,
 }
 
@@ -214,7 +223,12 @@ impl WorkerPool {
             data_dir.as_deref(),
             plugin_root.parent().unwrap_or(&working_dir),
         );
-        let super::Backend::Python { timeout, idle_timeout, .. } = plugin.manifest.backend else {
+        let super::Backend::Python {
+            timeout,
+            idle_timeout,
+            ..
+        } = plugin.manifest.backend
+        else {
             return Err("缺少 Python 后端。".into());
         };
         self.submit(
@@ -232,7 +246,9 @@ impl WorkerPool {
             },
             ctx,
             timeout.map(Duration::from_secs).unwrap_or(TIMEOUT),
-            idle_timeout.map(Duration::from_secs).unwrap_or(IDLE_TIMEOUT),
+            idle_timeout
+                .map(Duration::from_secs)
+                .unwrap_or(IDLE_TIMEOUT),
             map,
         )
     }
@@ -256,7 +272,7 @@ impl WorkerPool {
     ) -> Result<aurix_plugin_sdk::Task<E>, String> {
         let number = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
         let (task, sender) = aurix_plugin_sdk::Task::channel(number.to_string(), ctx);
-        let mut pending = Pending {
+        let pending = Pending {
             execution,
             number,
             cancel: sender.cancellation(),
@@ -264,29 +280,105 @@ impl WorkerPool {
             notify: Box::new(move |event| sender.send(map(event))),
         };
         let mut queues = self.queues.lock().unwrap();
+
         if let Some(queue) = queues.get(&plugin_id) {
-            match queue.requests.send(pending) {
-                Ok(()) => return Ok(task),
-                Err(error) => pending = error.0,
-            }
+            queue.requests.enqueue(pending)?;
+            let _ = queue.wake.try_send(());
+            return Ok(task);
         }
-        let (queue, requests) = mpsc::channel();
+        let requests = Arc::new(Inbox::default());
+        requests.enqueue(pending)?;
+        let (wake, rx) = mpsc::sync_channel(1);
         let retired = Arc::new(AtomicBool::new(false));
-        let worker_retired = Arc::clone(&retired);
-        let worker_id = plugin_id.clone();
-        queue.send(pending).map_err(|_| "无法排入 Python 请求。")?;
-        thread::Builder::new()
-            .name(format!("python-{plugin_id}"))
-            .spawn(move || run_worker(&worker_id, requests, idle_timeout, &worker_retired))
+        let queue = WorkerQueue {
+            requests: requests.clone(),
+            wake,
+            retired: retired.clone(),
+        };
+        let id = plugin_id.clone();
+        let handle = thread::Builder::new()
+            .name(format!("python-{id}"))
+            .spawn(move || run_worker(&id, requests, rx, idle_timeout, &retired))
             .map_err(|error| format!("无法启动任务：{error}"))?;
-        queues.insert(
-            plugin_id,
-            WorkerQueue {
-                requests: queue,
-                retired,
-            },
-        );
+        let mut threads = self.threads.lock().unwrap();
+        threads.retain(|t| !t.is_finished());
+        threads.push(handle);
+        queues.insert(plugin_id, queue);
         Ok(task)
+    }
+
+    pub(super) fn crashed(&self) -> Vec<String> {
+        self.queues
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, q)| q.requests.paused.load(Ordering::Acquire))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub(super) fn shutdown(&self) {
+        self.retire(None);
+        for thread in self.threads.lock().unwrap().drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for WorkerPool {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[derive(Default)]
+struct Inbox {
+    waiting: Mutex<std::collections::VecDeque<Pending>>,
+    paused: AtomicBool,
+}
+
+impl Pending {
+    fn preview(&self) -> bool {
+        matches!(self.execution.invocation.kind, RequestKind::Preview)
+    }
+    fn cancel(&self) {
+        (self.notify)(WorkerEvent::Legacy(TaskEvent::Cancelled))
+    }
+}
+
+impl Inbox {
+    fn enqueue(&self, pending: Pending) -> Result<(), String> {
+        let mut items = self.waiting.lock().unwrap();
+        if self.paused.load(Ordering::Acquire) {
+            return Err("插件连续异常退出，请在插件设置中重试。".into());
+        }
+        // The launcher has one responsive session per command.
+        items.retain(|old| {
+            if old.cancel.load(Ordering::Relaxed)
+                || (old.preview()
+                    && pending.preview()
+                    && old.execution.invocation.command_id
+                        == pending.execution.invocation.command_id)
+            {
+                old.cancel();
+                false
+            } else {
+                true
+            }
+        });
+        if items.len() >= 16 {
+            return Err("插件繁忙，请稍后重试。".into());
+        }
+        let index = if pending.preview() {
+            items.len()
+        } else {
+            items
+                .iter()
+                .position(Pending::preview)
+                .unwrap_or(items.len())
+        };
+        items.insert(index, pending);
+        Ok(())
     }
 }
 
@@ -333,24 +425,41 @@ struct Pending {
 
 fn run_worker(
     plugin_id: &str,
-    requests: Receiver<Pending>,
+    requests: Arc<Inbox>,
+    wake: Receiver<()>,
     idle_timeout: Duration,
     retired: &AtomicBool,
 ) {
     let mut process = None;
+    let mut crashes = std::collections::VecDeque::new();
     loop {
-        let request = match requests.recv_timeout(idle_timeout) {
-            Ok(request) => request,
-            Err(RecvTimeoutError::Timeout) => {
-                process = None;
-                match requests.recv() {
-                    Ok(request) => request,
+        let request = requests.waiting.lock().unwrap().pop_front();
+        let Some(request) = request else {
+            if retired.load(Ordering::Relaxed) {
+                return;
+            }
+            if process.is_some() {
+                match wake.recv_timeout(idle_timeout) {
+                    Ok(()) => (),
+                    Err(RecvTimeoutError::Timeout) => process = None,
                     Err(_) => return,
                 }
+            } else if wake.recv().is_err() {
+                return;
             }
-            Err(RecvTimeoutError::Disconnected) => return,
+            continue;
         };
-        let notify = |event| (request.notify)(event);
+        if requests.paused.load(Ordering::Acquire) || retired.load(Ordering::Relaxed) {
+            request.cancel();
+            continue;
+        }
+        let notify = |event| {
+            (request.notify)(if retired.load(Ordering::Relaxed) {
+                WorkerEvent::Legacy(TaskEvent::Cancelled)
+            } else {
+                event
+            })
+        };
         let log_path = request.execution.launch.log_path.clone();
         let event = match execute(
             request.execution,
@@ -361,7 +470,18 @@ fn run_worker(
             &notify,
         ) {
             Ok(event) => event,
-            Err(error) => WorkerEvent::Legacy(TaskEvent::Error(error)),
+            Err(error) => {
+                if error.contains("进程已停止") || error.contains("无法写入 Python 请求")
+                {
+                    let now = Instant::now();
+                    crashes.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+                    crashes.push_back(now);
+                    if crashes.len() >= 3 {
+                        requests.paused.store(true, Ordering::Release);
+                    }
+                }
+                WorkerEvent::Legacy(TaskEvent::Error(error))
+            }
         };
         if let WorkerEvent::Legacy(TaskEvent::Error(message)) = &event {
             let managed = process
@@ -431,7 +551,10 @@ fn execute(
         command_id: invocation.command_id,
         attachments: inputs,
         query: invocation.query,
-        kind: invocation.kind,
+        kind: match invocation.kind {
+            RequestKind::Preview => RequestKind::Invoke,
+            kind => kind,
+        },
     };
 
     let mut line = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
