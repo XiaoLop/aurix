@@ -7,6 +7,7 @@ import sys
 import traceback
 from pathlib import Path
 
+from . import _configure
 from .protocol import PluginError, Reporter, read_request
 
 
@@ -95,6 +96,10 @@ def main():
         reporter = Reporter(request["requestId"], output)
         try:
             with contextlib.redirect_stdout(sys.stderr):
+                config = request.pop("configuration", None)
+                if plugin is None and config is not None:
+                    _configure(config.get("settings", {}))
+                    os.environ.update(config.get("environment", {}))
                 if plugin is None:
                     load_environment_files(args.env_file)
                     plugin = runpy.run_path(str(args.entry))

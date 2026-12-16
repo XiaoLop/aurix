@@ -91,7 +91,7 @@ def stage_runtime(stage):
         source = ROOT / "plugins" / name
         shutil.copytree(
             source, stage / "payload" / "plugins" / name,
-            ignore=shutil.ignore_patterns("__pycache__"),
+            ignore=shutil.ignore_patterns("__pycache__", ".env", ".env.*", "plugin-data"),
         )
     subprocess.run(
         [
@@ -221,9 +221,7 @@ def main():
         stage_ocr(stage, tesseract, strip_tool)
         payload = stage / "payload"
         shutil.copyfile(executable, payload / "aurix.exe")
-        env_file = ROOT / ".env"
-        if env_file.is_file():
-            shutil.copyfile(env_file, payload / env_file.name)
+        # Plugin settings and credentials belong to the user profile.
         subprocess.run(
             [
                 compiler, f"/DAppVersion={version}", f"/DPayloadDir={payload}",

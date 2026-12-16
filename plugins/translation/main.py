@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+from xl_tools_runtime import get_setting
 from xl_tools_runtime.protocol import PluginError
 
 
@@ -44,9 +45,9 @@ def translate_rpc(params, reporter):
 
 def configured_services(_params, _reporter):
     services = []
-    if os.environ.get(API_KEY_ENV, os.environ.get("XL_TOOLS_VOLCENGINE_API_KEY", "")).strip():
+    if get_setting("volcanoKey", os.environ.get(API_KEY_ENV, os.environ.get("XL_TOOLS_VOLCENGINE_API_KEY", ""))).strip():
         services.append({"value": "volcengine", "label": "火山引擎"})
-    if os.environ.get("AURIX_AZURE_TRANSLATOR_KEY", "").strip():
+    if get_setting("azureKey", os.environ.get("AURIX_AZURE_TRANSLATOR_KEY", "")).strip():
         services.append({"value": "azure", "label": "Azure Translator"})
     return services
 
@@ -61,7 +62,7 @@ def translate_text(query, service, target, progress):
         raise PluginError("请选择受支持的目标语种。")
 
     if service == "volcengine":
-        api_key = os.environ.get(API_KEY_ENV, os.environ.get("XL_TOOLS_VOLCENGINE_API_KEY", "")).strip()
+        api_key = get_setting("volcanoKey", os.environ.get(API_KEY_ENV, os.environ.get("XL_TOOLS_VOLCENGINE_API_KEY", ""))).strip()
         if not api_key:
             raise PluginError("请在 AURIX 设置与工具中心填写火山引擎翻译 API Key。")
         progress("正在使用火山引擎翻译…")
@@ -70,10 +71,10 @@ def translate_text(query, service, target, progress):
             result = request_translation(api_key, query, language, source_language=source)
             return result.get("translation"), result.get("detected_source_language")
     elif service == "azure":
-        api_key = os.environ.get("AURIX_AZURE_TRANSLATOR_KEY", "").strip()
-        region = os.environ.get("AURIX_AZURE_TRANSLATOR_REGION", "").strip()
+        api_key = get_setting("azureKey", os.environ.get("AURIX_AZURE_TRANSLATOR_KEY", "")).strip()
+        region = get_setting("azureRegion", os.environ.get("AURIX_AZURE_TRANSLATOR_REGION", "")).strip()
         if not api_key:
-            raise PluginError("请在 AURIX 数据目录或应用目录的 .env 中设置 AURIX_AZURE_TRANSLATOR_KEY。")
+            raise PluginError("请在插件设置中填写 Azure Translator Key（旧配置名 AURIX_AZURE_TRANSLATOR_KEY）。")
         progress("正在使用 Azure Translator 翻译…")
 
         def request(language, source=None):
