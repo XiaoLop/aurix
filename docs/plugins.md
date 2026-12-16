@@ -58,25 +58,33 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 
 ## 添加插件
 
-1. 在仓库的 `plugins/` 下创建独立的插件子目录，加入 `plugin.json` 和 Python 入口。
-2. 如果插件需要第三方包，在根目录的 `pyproject.toml` 的 `[project.optional-dependencies]` 中声明依赖，用 `uv lock` 更新 `uv.lock`，再运行 `make sync-plugins`。这个命令会同步运行包和所有已声明的可选依赖。
-3. 在 AURIX 设置与工具中心或托盘菜单选择「重新加载插件」。设置中心显示已加载插件和最近诊断。清单错误及执行错误会写入数据目录的 `plugins.log`。
+1. 在独立目录中放入 `plugin.json` 和 Python 入口。可直接使用 [大写转换示例](../examples/uppercase/)。开发目录无需打包，避免同时把同一插件复制进内置目录。
+2. 打开设置与工具中心的「插件与密钥」，在「开发目录」输入包含清单的目录绝对路径。检查代码后勾选信任并关联。插件和后续修改的代码都能以当前用户权限执行，能访问文件及共享环境中的凭据。请勿关联不可信或他人可写的目录。
+3. 输入 `/upper hello`，确认显示 `HELLO`。保存对入口、导入模块或资源的编辑后，等待约一秒再试。解除关联会保留源文件。
+4. 若开发版需要第三方依赖，可在根目录 `pyproject.toml` 的 `[project.optional-dependencies]` 中声明，用 `uv lock` 更新锁文件后运行 `make sync-plugins`。目前各插件共享解释器，安装版尚未提供独立依赖安装。
 
 ## 插件重载与 Worker 刷新
 
-| 场景 | 宿主接口与结果 |
-| --- | --- |
-| 用户点击重新加载插件 | 调用 `Registry::reload(&mut self) -> ReloadReport`。`applied` 表示新扫描是否已应用，`changed` 返回新增、修改及移除的插件 ID，`diagnostics` 包含本次扫描的错误并追加到数据目录的 `plugins.log`。清单无效的插件从可用命令中移除。整个目录无法读取时继续使用上次成功扫描的清单。 |
-| 设置中心保存翻译密钥 | 先提交 `.env` 更新，再调用 `Registry::refresh_workers(Some(&["translation"]))`。新 Worker 读取已提交的值，宿主的进程环境保持原值。 |
-| 保存全局插件配置 | 写入成功后调用 `Registry::refresh_workers(None)` 并请求宿主重绘。空 ID 列表不会触发刷新。 |
+在「插件与密钥」按名称、目录、命令或关键词搜索。筛选已启用、已禁用、异常或待配置的插件。翻译插件缺少火山和 Azure 密钥时显示待配置，仍可进入界面。展开命令详情可查看来源路径、命令 ID、关键词与最近日志。
 
-`Launcher` 持有 `Arc<RwLock<Registry>>`，从设置中心提交更新时可获取 `write()` 守卫并调用上述方法。重载刷新清单或 Python 入口发生变化的 Worker。刷新会取消这些 Worker 尚未完成的请求，后续请求创建新进程并重读环境文件。重载检测到共享环境文件变更时会刷新 Python Worker。只编辑入口引入的模块时，可定向刷新对应 Worker。设置保存使用同目录替换时，先完成文件替换，再发出刷新。
+| 操作 | 结果 |
+| --- | --- |
+| 启用或禁用 | 按插件 ID 保存到本地设置数据库，写入失败保留原状态。禁用会取消任务、关闭相关窗口并撤下候选。已固定的快捷工具保留位置并显示不可用 |
+| 重启 | 撤销该插件的旧会话，下一次调用再启动 Worker。其他插件继续运行 |
+| 重新扫描 | 启动、托盘重载和设置页扫描共用后台线程。内置根目录无法读取时保留上一次列表，单项失败则撤下命令并展示原因。修复后点击「重试」 |
+| 开发目录自动重载 | 每 500 ms 比较一次内容指纹，连续两次稳定后刷新。忽略 `.git`、`.venv`、`__pycache__`、`.pytest_cache`、`*.pyc`、`.env` 和 `plugin-data`。请仅关联插件自身目录 |
+| 保存翻译密钥 | 原子替换成功后刷新翻译 Worker。手工修改共享环境文件后重新扫描会刷新 Python Worker |
+| 进程异常退出 | 一分钟内连续三次异常退出会暂停该插件，修复后点「重试」。普通业务报错不计入崩溃次数 |
+
+同一 Python 插件串行执行，最多排队 16 项。显式调用优先，同一命令的待处理预览只保留最新一项。超时从入队计时。Rust 后端使用两个执行线程，最多排队 16 项，处理器应定期检查取消标志。超过 60 秒将丢弃迟到的 Rust 结果。
+
+全局扫描诊断写入数据目录的 `plugins.log`。Python 错误及标准错误输出写入 `plugin-data/<id>/logs/runtime.log`，各日志保留当前文件和两份历史文件，每份最大 2 MiB。宿主对已知的受管翻译密钥进行遮盖。插件不得自行输出敏感内容。
 
 开发版从构建时的仓库路径读取 `plugins/`，默认使用仓库中的 `.venv\Scripts\python.exe`。安装版从程序目录读取 `plugins\`，默认使用随附的 `python\python.exe`。两种版本都可用 `AURIX_PYTHON` 指定其他解释器的绝对路径。指定的解释器需包含运行包和所需依赖。本地插件代码以当前用户权限执行。
 
 ### 当前清单与迁移
 
-以[大写转换](../examples/uppercase/)为例，将整个目录复制到开发版的 `plugins/uppercase/` 后重载。输入 `/upper` 可查看候选，输入 `/upper hello` 可预览并复制 `HELLO`。无需打包。仅运行可信源码。
+以[大写转换](../examples/uppercase/)为例，关联 `examples/uppercase/` 的绝对目录。输入 `/upper` 可查看候选，输入 `/upper hello` 可预览并复制 `HELLO`。无需打包。仅运行可信源码。
 
 ```json
 {
@@ -100,7 +108,7 @@ AURIX_VOLCENGINE_API_KEY=填入你的火山引擎API密钥
 - 旧清单删除 `schemaVersion` 和 `priority`，补齐 `name` 与 SemVer `version`。原顶层 `runtime`、`entry` 移入 `backend`。返回视图的 Python 插件指定 `frontend.kind` 为 `declarative`。保留插件和命令 ID 可继续使用原快捷键。
 - `description`、`author`、`category`、`icon`、HTTPS `homepage`、SemVer `minAppVersion` 可选。命令可有自己的 `icon`。图标和入口使用包内相对路径，不允许链接跳转。A1 校验图标路径，列表沿用通用图标。
 - [JSON Schema](plugin.schema.json)用于编辑器结构检查。安装开发依赖 `jsonschema` 后执行 `python scripts/check_plugin_schema.py`。文件存在性、原生工厂、版本兼容、命令引用、正则语义等由宿主最终校验。
-- 发现记录区分内置、已安装和开发目录。后两者由宿主显式提供已信任的插件目录。当前应用启动只扫描内置根目录。管理页与启停持久化、独立配置和权限、依赖声明、导入安装、WebView 均留待后续阶段。未知字段会导致该插件加载失败。
+- 发现记录区分内置、已安装和开发目录。当前应用启动时扫描内置根目录与已关联的开发目录。独立配置、权限授权、包安装和 WebView 尚未开放。未知字段会导致该插件加载失败。
 
 插件 ID 在注册表中唯一，长度为 1–64 个字符，使用小写 ASCII 字母、数字、连字符和下划线，以字母或数字开头。不能使用 Windows 设备名（`con`、`prn`、`aux`、`nul`、`com1` 至 `com9`、`lpt1` 至 `lpt9`）。命令 ID 在插件内唯一，可使用大小写 ASCII 字母、数字、连字符和下划线。`entry` 指向插件目录内的 Python 文件。
 
@@ -151,7 +159,7 @@ def run(command_id, attachments, query, progress):
 - 窗口附件使用 `kind: "window"`、`title` 和 `appId`。`appId` 优先使用 AUMID，其次使用可执行文件名。Windows 未提供标识时为 `null`。
 - 调用 `progress("正在处理")` 更新状态，返回字符串作为结果。可从 `xl_tools_runtime.protocol` 导入 `PluginError`，抛出后面板会显示错误消息。
 
-Rust 与 Python 桥接包通过 UTF-8 JSON 行传递请求、进度、结果和错误。插件的普通标准输出会重定向到标准错误。宿主按插件 ID 复用进程，同一插件的请求串行执行。插件入口在 Worker 启动后加载，模块变量可能跨请求保留，请在每次调用中重新初始化请求级状态。请求提交后最多等待 60 秒，单条协议消息的大小上限为 8 MiB。取消、超时或崩溃时宿主回收该进程，下次请求会启动新进程。空闲 5 分钟也会回收进程。
+Rust 与 Python 桥接包通过 UTF-8 JSON 行传递请求、进度、结果和错误。插件的普通标准输出会重定向到标准错误。宿主按插件 ID 复用进程，同一插件的请求串行执行。插件入口在 Worker 启动后加载，模块变量可能跨请求保留，请在每次调用中重新初始化请求级状态。请求默认超时为 60 秒，单条协议消息的大小上限为 8 MiB。取消、超时或崩溃时宿主回收该进程，下次请求会启动新进程。默认空闲 5 分钟回收进程。
 
 直接调用 `python -m xl_tools_runtime --entry ...` 时仍可通过 stdin 发送一条请求并关闭 stdin。宿主加 `--worker` 后可在同一连接上发送多条请求。
 
@@ -174,6 +182,6 @@ Rust 与 Python 桥接包通过 UTF-8 JSON 行传递请求、进度、结果和�
 | `select` 控件 | `label`、当前 `value` 和 `options`，选项最多 100 个，每项有 `value` 和 `label` |
 | `image` 控件 | `label` 和 `png`，PNG 的字节数组，上限 1 MiB |
 
-运行协议示例见 [面板示例插件](../examples/panel-demo/main.py)和[示例清单](../examples/panel-demo/plugin.json)。可将 `examples/panel-demo/` 复制到开发实例的 `plugins/`，重新加载清单后用「面板示例」打开。
+运行协议示例见 [面板示例插件](../examples/panel-demo/main.py)和[示例清单](../examples/panel-demo/plugin.json)。关联 `examples/panel-demo/` 的绝对目录后用「面板示例」打开。
 
 面板首次出现在命令面板内。点击「在新窗口打开」后可以继续编辑表单、查看进度或取消当前任务，原窗口可收起。新视图的 `value` 用来更新表单字段，插件可回显当前值或返回重置后的值。图片在本地解码，最大尺寸为 2048 × 2048 像素。

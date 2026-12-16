@@ -2,7 +2,7 @@
 
 设计草案 · 2026-12-16 · 代码基线 `9d9d46c` · [分阶段改造计划](plugin-system-v3-roadmap.md)
 
-本文约定目标行为。第 1 节记录改造前基线。A1 已完成统一清单、发现与路由，见[验收记录](plugin-system-a1-acceptance.md)。后续阶段的能力仍以路线图为准。当前可运行的写法见[本地命令插件](../docs/plugins.md)和[插件交互说明](../docs/plugin-development.md)。V3 仅标识本轮设计稿。正式发布前只维护一套清单结构，开发目录和安装包共用校验规则。
+本文约定目标行为。第 1 节记录改造前基线。A1 已完成统一清单、发现与路由，见[A1 验收记录](plugin-system-a1-acceptance.md)。A2 已接入生命周期、管理页和可信开发目录，见[A2 自动化验收及未覆盖项](plugin-system-a2-acceptance.md)。后续阶段的能力仍以路线图为准。当前可运行的写法见[本地命令插件](../docs/plugins.md)和[插件交互说明](../docs/plugin-development.md)。V3 仅标识本轮设计稿。正式发布前只维护一套清单结构，开发目录和安装包共用校验规则。
 
 ## 1. 现有能力与设计边界
 
