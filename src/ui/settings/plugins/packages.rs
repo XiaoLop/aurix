@@ -1,0 +1,219 @@
+use super::*;
+use crate::plugins::install::{Preview, Store};
+use std::sync::mpsc;
+
+pub(super) enum Review {
+    Install(Preview),
+    Rollback(String, String, String, Vec<String>),
+    Remove(String, bool),
+}
+impl Review {
+    pub(super) fn id(&self) -> &str {
+        match self {
+            Self::Install(p) => p.id(),
+            Self::Rollback(id, ..) | Self::Remove(id, _) => id,
+        }
+    }
+}
+
+enum Response {
+    Review(Option<Review>),
+    Finished(String),
+}
+#[derive(Default)]
+pub(super) struct Packages {
+    review: Option<Review>,
+    trusted: bool,
+    pending: Option<mpsc::Receiver<Result<Response, String>>>,
+    pub changing: Option<String>,
+    pub queued: std::collections::VecDeque<PathBuf>,
+    pub confirmed: Option<Review>,
+    message: Option<Result<String, String>>,
+}
+fn store() -> Result<Store, String> {
+    platform::data_dir()
+        .map(Store::new)
+        .ok_or("数据目录不可用".into())
+}
+impl Packages {
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        job: impl FnOnce() -> Result<Response, String> + Send + 'static,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        self.message = None;
+        self.trusted = false;
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        });
+    }
+    pub fn busy(&self) -> bool {
+        self.pending.is_some() || self.review.is_some()
+    }
+    pub fn preview(&mut self, ctx: &egui::Context, path: Option<PathBuf>) {
+        if self.busy() {
+            return;
+        }
+        self.start(ctx, move || {
+            let path = match path {
+                Some(p) => Some(p),
+                None => platform::packages::choose()?,
+            };
+            Ok(Response::Review(
+                path.map(|p| store()?.preview(&p).map(Review::Install))
+                    .transpose()?,
+            ))
+        });
+    }
+    pub fn poll(&mut self) -> Option<String> {
+        let response = match self.pending.as_ref()?.try_recv() {
+            Ok(v) => v,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(_) => Err("后台操作中断，请重新扫描".into()),
+        };
+        self.pending = None;
+        match response {
+            Ok(Response::Review(review)) => self.review = review,
+            Ok(Response::Finished(message)) => self.message = Some(Ok(message)),
+            Err(e) => self.message = Some(Err(e)),
+        }
+        self.changing.take()
+    }
+    pub fn controls(&mut self, ui: &mut Ui, id: &str) {
+        if secondary_button(ui, "回退", !self.busy()).clicked() {
+            let id = id.to_string();
+            self.start(ui.ctx(), move || {
+                let (version, origin, permissions) = store()?.previous(&id)?;
+                Ok(Response::Review(Some(Review::Rollback(
+                    id,
+                    version,
+                    origin,
+                    permissions,
+                ))))
+            });
+        }
+        if secondary_button(ui, "卸载", !self.busy()).clicked() {
+            self.trusted = false;
+            self.review = Some(Review::Remove(id.into(), false));
+        }
+    }
+    pub fn draw(&mut self, ui: &mut Ui, registry: &Registry) {
+        if secondary_button(ui, "导入插件…", !self.busy()).clicked() {
+            self.preview(ui.ctx(), None);
+        }
+        if self.pending.is_some() {
+            ui.label("正在处理插件包…");
+            ui.ctx().request_repaint_after(Duration::from_millis(80));
+        }
+        if let Some(message) = &self.message {
+            status_banner(ui, message.as_deref().map_err(String::as_str));
+        }
+        let Some(review) = &mut self.review else {
+            return;
+        };
+        let conflict = registry
+            .discoveries
+            .iter()
+            .any(|d| d.source != Source::Installed && d.id.as_deref() == Some(review.id()));
+        let title = match review {
+            Review::Install(p) => {
+                ui.strong(format!(
+                    "{} · {} · {} → {}",
+                    p.name(),
+                    p.id(),
+                    p.current.as_deref().unwrap_or("新安装"),
+                    p.version()
+                ));
+                ui.label(format!("来源  {}", p.origin));
+                if let Some(old) = p.old_origin() {
+                    ui.small(format!("原来源  {old}"));
+                }
+                ui.small(format!("SHA-256  {}", p.sha()));
+                ui.label(format!("请求权限  {}", p.permissions().join("、")));
+                for permission in p
+                    .permissions()
+                    .iter()
+                    .filter(|v| !p.old_permissions.contains(v))
+                {
+                    ui.colored_label(AMBER, format!("新增  {permission}"));
+                }
+                for permission in p
+                    .old_permissions
+                    .iter()
+                    .filter(|v| !p.permissions().contains(v))
+                {
+                    ui.small(format!("移除  {permission}"));
+                }
+                if p.retained {
+                    ui.colored_label(AMBER,"确认后将复用此 ID 的设置及已保存密钥。已撤销或未授予的权限请在配置页核对。");
+                }
+                if p.current.is_some() {
+                    "确认更新"
+                } else {
+                    "确认安装"
+                }
+            }
+            Review::Rollback(id, version, origin, permissions) => {
+                ui.label(format!("回退 {id} 至 {version}，保留当前配置和密钥。"));
+                ui.label(format!("来源  {origin} · 权限  {}", permissions.join("、")));
+                "确认回退"
+            }
+            Review::Remove(id, purge) => {
+                ui.label(format!("卸载 {id} 的当前和上一版本，默认保留配置及密钥。"));
+                if ui
+                    .checkbox(purge, "同时永久清除插件数据、日志和密钥")
+                    .changed()
+                {
+                    self.trusted = false;
+                }
+                if *purge {
+                    "确认卸载并清除数据"
+                } else {
+                    "确认卸载"
+                }
+            }
+        };
+        let conflict = conflict && matches!(review, Review::Install(_));
+        let blocked = conflict || !registry.package_changes_ready();
+        if !registry.package_changes_ready() {
+            ui.colored_label(AMBER, "插件列表尚未加载或设置只读，暂时无法更改。");
+        } else if conflict {
+            ui.colored_label(AMBER, "存在同 ID 内置插件或开发目录，请先处理冲突。");
+        }
+        if matches!(review, Review::Remove(..)) {
+            ui.checkbox(&mut self.trusted, "我确认以上卸载范围");
+        } else {
+            ui.colored_label(
+                AMBER,
+                "未签名，发布者未经验证。Python 无沙箱，可直接访问系统。安装后可能自动预览。",
+            );
+            ui.checkbox(&mut self.trusted, "信任此来源并允许执行及所列权限");
+        }
+        if primary_button(ui, title, self.trusted && !blocked).clicked() {
+            self.confirmed = self.review.take();
+        } else if secondary_button(ui, "取消", true).clicked() {
+            self.review = None;
+            self.trusted = false;
+        }
+        ui.separator();
+    }
+    pub fn commit(&mut self, ctx: &egui::Context, review: Review) {
+        self.changing = Some(review.id().to_owned());
+        self.start(ctx, move || {
+            let store = store()?;
+            match review {
+                Review::Install(p) => store.install(p),
+                Review::Rollback(id, ..) => store.rollback(&id),
+                Review::Remove(id, purge) => store.uninstall(&id, purge),
+            }
+            .map(Response::Finished)
+        });
+    }
+}

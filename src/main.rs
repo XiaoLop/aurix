@@ -68,6 +68,9 @@ fn install_panic_log() {
 
 fn main() {
     install_panic_log();
+    if let Err(error) = platform::packages::enqueue_argument() {
+        platform::show_error(&format!("无法接收插件包 {error}"));
+    }
     let open_at_start = !std::env::args_os()
         .skip(1)
         .any(|arg| arg == platform::STARTUP_ARGUMENT);
@@ -174,6 +177,7 @@ struct Launcher {
     invocation_target: Option<platform::WindowTarget>,
     window_list: platform::WindowList,
     tray_scan: bool,
+    check_imports: bool,
     scanner: plugins::Scanner,
     plugins: Arc<RwLock<plugins::Registry>>,
     app_index: platform::AppIndex,
@@ -261,6 +265,7 @@ impl Launcher {
             palette,
             invocation_target,
             window_list: platform::WindowList::default(),
+            check_imports: true,
             tray_scan: false,
             scanner,
             plugins: Arc::new(RwLock::new(plugins)),
@@ -291,6 +296,11 @@ impl Launcher {
 
     fn quit(&mut self, ctx: &Context) {
         self.quitting = true;
+        if self.plugin_settings.processing() {
+            self.plugin_settings.poll_packages(ctx);
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return;
+        }
         if self.plugins.write().unwrap().shutdown_ready() {
             ctx.send_viewport_cmd(WindowCommand::Close);
         } else {
@@ -484,7 +494,12 @@ impl eframe::App for Launcher {
             ctx.request_repaint();
         }
         let previous_revision = self.plugins.read().unwrap().revision();
-        if let Some(report) = self.scanner.poll(&mut self.plugins.write().unwrap()) {
+        if self.plugin_settings.poll_packages(ctx) {
+            self.scanner.request(&self.plugins.read().unwrap());
+        }
+        if !self.plugin_settings.processing()
+            && let Some(report) = self.scanner.poll(&mut self.plugins.write().unwrap())
+        {
             if std::mem::take(&mut self.tray_scan) {
                 self.palette.show_plugin_reload(&report);
             }
@@ -539,7 +554,16 @@ impl eframe::App for Launcher {
             Some((platform::TrayAction::Open, invocation)) => Some(invocation),
             _ => None,
         });
-        if let Some(invocation) = open
+        let mut imports = platform::packages::dropped(ctx);
+        if std::mem::take(&mut self.check_imports) || open.is_some() {
+            imports.extend(platform::packages::incoming());
+        }
+        if !imports.is_empty() {
+            self.plugin_settings.import(imports);
+            self.settings_center.select_plugins();
+            self.settings_center.open(self.work_area);
+            ctx.request_repaint();
+        } else if let Some(invocation) = open
             && self.capture.is_none()
             && self.pending_capture.is_none()
         {
@@ -891,39 +915,52 @@ impl eframe::App for Launcher {
             None => {}
         }
         let mut plugin_action = None;
-        self.settings_center.show(ctx, |ui, section| match section {
-            ui::SettingsSection::General => {
-                self.palette.files.settings(ui, self.settings.as_mut().ok());
-                self.appearance_settings
-                    .draw(ui, self.settings.as_mut().ok());
-            }
-            ui::SettingsSection::Shortcuts => {
-                self.shortcut_settings
-                    .draw(ui, self.settings.as_mut().ok(), &mut self.hotkey);
-            }
-            ui::SettingsSection::Tools => {
-                self.shelf.tools.settings(ui, self.settings.as_mut().ok());
-            }
-            ui::SettingsSection::Plugins => {
-                plugin_action = self
-                    .plugin_settings
-                    .draw_plugins(ui, &self.plugins.read().unwrap());
-            }
-            ui::SettingsSection::Diagnostics => {
-                let data_dir = match &self.settings {
-                    Ok(settings) => Ok(settings.path().parent().unwrap_or(settings.path())),
-                    Err(error) => Err(error.to_string()),
-                };
-                self.plugin_settings.draw_diagnostics(
-                    ui,
-                    &self.plugins.read().unwrap(),
-                    match &data_dir {
-                        Ok(path) => Ok(*path),
-                        Err(error) => Err(error.as_str()),
-                    },
-                );
+        let mut dropped = Vec::new();
+        self.settings_center.show(ctx, |ui, section| {
+            dropped = platform::packages::dropped(ui.ctx());
+            match section {
+                ui::SettingsSection::General => {
+                    self.palette.files.settings(ui, self.settings.as_mut().ok());
+                    self.appearance_settings
+                        .draw(ui, self.settings.as_mut().ok());
+                }
+                ui::SettingsSection::Shortcuts => {
+                    self.shortcut_settings
+                        .draw(ui, self.settings.as_mut().ok(), &mut self.hotkey);
+                }
+                ui::SettingsSection::Tools => {
+                    self.shelf.tools.settings(ui, self.settings.as_mut().ok());
+                }
+                ui::SettingsSection::Plugins => {
+                    plugin_action = self
+                        .plugin_settings
+                        .draw_plugins(ui, &self.plugins.read().unwrap());
+                }
+                ui::SettingsSection::Diagnostics => {
+                    let data_dir = match &self.settings {
+                        Ok(settings) => Ok(settings.path().parent().unwrap_or(settings.path())),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    self.plugin_settings.draw_diagnostics(
+                        ui,
+                        &self.plugins.read().unwrap(),
+                        match &data_dir {
+                            Ok(path) => Ok(*path),
+                            Err(error) => Err(error.as_str()),
+                        },
+                    );
+                }
             }
         });
+        if !dropped.is_empty() {
+            self.plugin_settings.import(dropped);
+            self.settings_center.select_plugins();
+            ctx.request_repaint();
+        }
+        if self.plugin_settings.has_confirmation() {
+            self.plugin_settings
+                .start_package_change(ctx, &mut self.plugins.write().unwrap());
+        }
         match plugin_action {
             Some(ui::PluginSettingsAction::Provider(id)) => {
                 let result = self.plugins.write().unwrap().select_provider(self.settings.as_mut().ok(), &id);

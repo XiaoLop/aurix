@@ -88,6 +88,10 @@ impl SettingsCenter {
         self.open
     }
 
+    pub fn select_plugins(&mut self) {
+        self.section = SettingsSection::Plugins;
+    }
+
     pub fn select_tools(&mut self) {
         self.section = SettingsSection::Tools;
     }
@@ -108,7 +112,7 @@ impl SettingsCenter {
         }
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("aurix-settings"),
-            borderless_viewport(TITLE, WINDOW_SIZE, MIN_WINDOW_SIZE),
+            borderless_viewport(TITLE, WINDOW_SIZE, MIN_WINDOW_SIZE).with_drag_and_drop(true),
             |ctx, _| {
                 let is_maximized =
                     ctx.input(|input| input.viewport().maximized.unwrap_or(false));

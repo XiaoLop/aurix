@@ -215,6 +215,21 @@ impl Registry {
 }
 
 impl Registry {
+    pub fn package_changes_ready(&self) -> bool {
+        !self.read_only && self.scanned
+    }
+    pub fn withdraw_installed(&mut self, id: &str) {
+        if self
+            .discoveries
+            .iter()
+            .any(|d| d.source == Source::Installed && d.id.as_deref() == Some(id))
+        {
+            self.plugins.retain(|p| p.manifest.id != id);
+            self.discoveries
+                .retain(|d| d.source != Source::Installed || d.id.as_deref() != Some(id));
+            self.refresh_workers(Some(&[id]));
+        }
+    }
     pub fn collect_crashes(&mut self) {
         for id in self.workers.crashed() {
             self.refresh_workers(Some(&[&id]));

@@ -35,6 +35,7 @@ use winit::{event_loop::EventLoopBuilder, platform::windows::EventLoopBuilderExt
 
 use crate::{plugins::Attachment, ui::CaptureMode};
 
+pub mod packages;
 mod app_drop;
 mod app_index;
 mod capture;

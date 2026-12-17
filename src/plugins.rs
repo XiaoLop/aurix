@@ -152,6 +152,7 @@ pub struct Discovery {
 pub struct Registry {
     provider: Option<capability::Provider>,
     read_only: bool,
+    scanned: bool,
     paused: HashSet<String>,
     disabled: HashSet<String>,
     pub discoveries: Vec<Discovery>,
@@ -614,6 +615,7 @@ impl Registry {
     ) -> ReloadReport {
         match result {
             Ok((plugins, diagnostics, discoveries)) => {
+                self.scanned = true;
                 self.discoveries = discoveries;
                 let changed: BTreeSet<_> = self
                     .plugins

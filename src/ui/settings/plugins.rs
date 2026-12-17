@@ -28,7 +28,10 @@ pub enum PluginSettingsAction {
     Save(String, u64, Draft),
 }
 
+mod packages;
+
 pub struct PluginSettings {
+    packages: packages::Packages,
     selected_log: Option<(String, String)>,
     search: String,
     filter: usize,
@@ -49,6 +52,7 @@ pub struct PluginSettings {
 impl PluginSettings {
     pub fn new(data_dir: Option<&Path>, resource_root: &Path) -> Self {
         Self {
+            packages: Default::default(),
             selected_log: None,
             search: String::new(),
             filter: 0,
@@ -67,6 +71,32 @@ impl PluginSettings {
         }
     }
 
+    pub fn import(&mut self, paths: Vec<PathBuf>) {
+        self.packages.queued.extend(paths);
+    }
+    pub fn processing(&self) -> bool {
+        self.packages.changing.is_some()
+    }
+    pub fn poll_packages(&mut self, ctx: &egui::Context) -> bool {
+        let changed = self.packages.poll().is_some();
+        if !self.packages.busy()
+            && let Some(path) = self.packages.queued.pop_front()
+        {
+            self.packages.preview(ctx, Some(path));
+        }
+        changed
+    }
+    pub fn start_package_change(&mut self, ctx: &egui::Context, registry: &mut Registry) {
+        if let Some(review) = self.packages.confirmed.take() {
+            registry.withdraw_installed(review.id());
+            self.editor = None;
+            self.selected_log = None;
+            self.packages.commit(ctx, review);
+        }
+    }
+    pub fn has_confirmation(&self) -> bool {
+        self.packages.confirmed.is_some()
+    }
     pub fn opened(&mut self) {
         self.last_read = None;
         self.notice = None;
@@ -108,6 +138,10 @@ impl PluginSettings {
         ui: &mut Ui,
         registry: &Registry,
     ) -> Option<PluginSettingsAction> {
+        self.packages.draw(ui, registry);
+        if self.packages.busy() || self.has_confirmation() {
+            return None;
+        }
         let mut action = None;
         let mut reload = false;
         section_card(
@@ -328,6 +362,9 @@ impl PluginSettings {
                                 }
                             } else if secondary_button(ui, "重试", true).clicked() {
                                 action = Some(PluginSettingsAction::Reload);
+                            }
+                            if d.source == Source::Installed {
+                                self.packages.controls(ui, id);
                             }
                             if d.source == Source::Development
                                 && secondary_button(ui, "解除关联", true).clicked()
