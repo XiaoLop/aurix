@@ -929,3 +929,5 @@ fn a2_background_scan_100_plugins() {
         times[9], times[18], apply[9], apply[18]
     );
 }
+
+mod webview_lab;
