@@ -1,0 +1,31 @@
+{
+  "id": "web-clock",
+  "version": "1.0.0",
+  "name": "本地时钟",
+  "frontend": {
+    "kind": "webview",
+    "entry": "ui/index.html",
+    "mode": "detached",
+    "width": 480,
+    "height": 320,
+    "resizable": false
+  },
+  "resources": [
+    "ui/style.css",
+    "ui/clock.js"
+  ],
+  "commands": [
+    {
+      "id": "open",
+      "title": "本地时钟",
+      "keywords": [
+        "/clock"
+      ],
+      "match": {
+        "attachments": {
+          "max": 0
+        }
+      }
+    }
+  ]
+}

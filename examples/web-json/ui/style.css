@@ -1,0 +1,16 @@
+* { box-sizing: border-box }
+body { margin: 0; display: grid; grid-template-rows: auto 1fr auto; height: 100vh; color: var(--aurix-text); font: 14px "Microsoft YaHei UI", sans-serif }
+header, footer { display: flex; gap: 12px; align-items: center; padding: 14px 20px; background: var(--aurix-surface) }
+strong { font-size: 17px } span, footer { color: var(--aurix-muted); font-size: 12px }
+button { border: 1px solid var(--aurix-border); border-radius: 6px; padding: 7px 14px; background: var(--aurix-surface); color: var(--aurix-text); cursor: pointer }
+#format { margin-left: auto; background: var(--aurix-accent); color: var(--aurix-bg); border-color: transparent }
+button:disabled { opacity: .5; cursor: default }
+main { display: grid; grid-template-columns: 1fr 1fr; min-height: 0 }
+section { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--aurix-border) }
+h2 { font-size: 13px; margin: 14px 20px 0; color: var(--aurix-muted) }
+textarea, #tree { flex: 1; padding: 18px; overflow: auto; font: 15px/1.75 Consolas, monospace; border: none; resize: none; color: var(--aurix-text); white-space: pre }
+textarea:focus { outline: 2px solid var(--aurix-accent); outline-offset: -3px }
+details > div, details > details { margin-left: 18px; padding-left: 8px; border-left: 1px solid var(--aurix-border) }
+summary { cursor: pointer; color: var(--aurix-accent) }
+footer { justify-content: space-between; border-top: 1px solid var(--aurix-border) }
+body, textarea { background: var(--aurix-bg) }

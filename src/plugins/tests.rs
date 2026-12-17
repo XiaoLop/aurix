@@ -617,7 +617,7 @@ mod native_echo;
 fn a1_shared_schema_cases_and_registered_examples() {
     let mut ui = UiRegistry::built_in();
     ui.register("example.echo", native_echo::create);
-    for (folder, count) in [("plugins", 4), ("examples", 5)] {
+    for (folder, count) in [("plugins", 4), ("examples", 7)] {
         let (plugins, errors, _) = Registry::scan(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join(folder),
             &ui,

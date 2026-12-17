@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<title>JSON 树形编辑器</title><link rel="stylesheet" href="style.css"><script defer src="editor.js"></script></head>
+<body><header><strong>JSON 树形编辑器</strong><span>本地处理</span>
+<button id="format">格式化并查看</button><button id="cancel" disabled>取消</button></header>
+<main><section><h2>源文本</h2><textarea aria-label="JSON 源文本" spellcheck="false" id="source">{
+  "项目": "星图",
+  "语言": ["中文", "English"],
+  "选项": {"自动保存": false, "版本": 1}
+}</textarea></section>
+<section><h2>结构预览</h2><div id="tree"></div></section></main>
+<footer><output id="status">就绪</output><span>Ctrl + Enter 格式化</span></footer></body></html>
