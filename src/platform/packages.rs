@@ -98,3 +98,19 @@ pub fn dropped(ctx: &eframe::egui::Context) -> Vec<PathBuf> {
         files
     })
 }
+
+#[test]
+fn b2_drops_preserve_regular_attachments() {
+    let ctx = eframe::egui::Context::default();
+    ctx.input_mut(|i| {
+        for name in ["插件 包.AURIX", "photo.png"] {
+            i.raw.dropped_files.push(eframe::egui::DroppedFile {
+                path: Some(name.into()),
+                ..Default::default()
+            });
+        }
+    });
+    assert_eq!(dropped(&ctx), vec![PathBuf::from("插件 包.AURIX")]);
+    assert!(dropped(&ctx).is_empty());
+    ctx.input(|i| assert_eq!(i.raw.dropped_files.len(), 1));
+}

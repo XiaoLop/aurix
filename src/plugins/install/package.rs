@@ -20,6 +20,9 @@ fn name_ok(name: &str) -> bool {
     if name == INDEX {
         return true;
     }
+    static SENSITIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|[._-])(?:secrets?|credentials?|tokens?|passwords?|api[_-]?keys?|private[_-]?keys?|env)(?:[._-]|$)").unwrap()
+    });
     let lower = name.to_lowercase();
     if name.encode_utf16().count() > 240
         || !matches!(
@@ -81,22 +84,7 @@ fn name_ok(name: &str) -> bool {
                 .any(|p| part.starts_with(p))
             && !part.ends_with(".local.json")
             && !part.ends_with(".local.toml")
-            && !part.split(['.', '-', '_']).any(|s| {
-                matches!(
-                    s,
-                    "secret"
-                        | "secrets"
-                        | "credential"
-                        | "credentials"
-                        | "token"
-                        | "tokens"
-                        | "password"
-                        | "passwords"
-                        | "env"
-                        | "apikey"
-                        | "privatekey"
-                )
-            })
+            && !SENSITIVE.is_match(part)
     })
 }
 
@@ -261,4 +249,22 @@ impl Package {
             sha: digest(raw),
         })
     }
+}
+
+#[test]
+fn b2_windows_names_and_private_files() {
+    for name in [
+        "../main.py",
+        "C:/main.py",
+        "aux.txt",
+        "a/COM¹.py",
+        "api_key.json",
+        "private-keys.txt",
+        "config.env.py",
+        "bad./a.py",
+        "main.py:stream.py",
+    ] {
+        assert!(!name_ok(name), "{name}");
+    }
+    assert!(name_ok("资源/示例.txt"));
 }

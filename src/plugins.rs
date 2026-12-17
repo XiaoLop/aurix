@@ -479,12 +479,20 @@ impl Registry {
         )
     }
 
-    fn scan_managed(root:&Path,ui:&UiRegistry,additional:&[(Source,PathBuf)])->scanner::Scan{
-        let (mut sources,mut issues)=crate::platform::data_dir().map(|p|install::Store::new(p).sources()).unwrap_or_default();
+    fn scan_managed(
+        root: &Path,
+        ui: &UiRegistry,
+        additional: &[(Source, PathBuf)],
+    ) -> scanner::Scan {
+        let mut broken = Vec::new();
+        let (mut sources, mut issues) = crate::platform::data_dir()
+            .map(|p| install::Store::new(p).sources(&mut broken))
+            .unwrap_or_default();
         sources.extend_from_slice(additional);
-        let (plugins, errors,records)=Self::scan(root,ui,&sources)?;
+        let (plugins, errors, mut records) = Self::scan(root, ui, &sources)?;
+        records.extend(broken);
         issues.extend(errors);
-        Ok((plugins,issues,records))
+        Ok((plugins, issues, records))
     }
 
     fn scan(

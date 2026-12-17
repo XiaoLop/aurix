@@ -4,7 +4,7 @@ use std::sync::mpsc;
 
 pub(super) enum Review {
     Install(Preview),
-    Rollback(String, String, String, Vec<String>),
+    Rollback(String, String, String, Vec<String>, String),
     Remove(String, bool),
 }
 impl Review {
@@ -90,12 +90,13 @@ impl Packages {
         if secondary_button(ui, "回退", !self.busy()).clicked() {
             let id = id.to_string();
             self.start(ui.ctx(), move || {
-                let (version, origin, permissions) = store()?.previous(&id)?;
+                let (version, origin, permissions, sha) = store()?.previous(&id)?;
                 Ok(Response::Review(Some(Review::Rollback(
                     id,
                     version,
                     origin,
                     permissions,
+                    sha,
                 ))))
             });
         }
@@ -160,9 +161,10 @@ impl Packages {
                     "确认安装"
                 }
             }
-            Review::Rollback(id, version, origin, permissions) => {
+            Review::Rollback(id, version, origin, permissions, sha) => {
                 ui.label(format!("回退 {id} 至 {version}，保留当前配置和密钥。"));
                 ui.label(format!("来源  {origin} · 权限  {}", permissions.join("、")));
+                ui.small(format!("SHA-256  {sha}"));
                 "确认回退"
             }
             Review::Remove(id, purge) => {
@@ -210,7 +212,7 @@ impl Packages {
             let store = store()?;
             match review {
                 Review::Install(p) => store.install(p),
-                Review::Rollback(id, ..) => store.rollback(&id),
+                Review::Rollback(id, .., sha) => store.rollback(&id, &sha),
                 Review::Remove(id, purge) => store.uninstall(&id, purge),
             }
             .map(Response::Finished)

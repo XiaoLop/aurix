@@ -131,7 +131,9 @@ impl Store {
         Ok(())
     }
     fn cleanup(&self, id: &str, p: &mut Pointer) -> Result<()> {
-        self.remove_dir(&self.stage(id))?;
+        if !p.cleanup.is_empty() {
+            self.remove_dir(&self.stage(id))?;
+        }
         if p.purge && p.active.is_none() {
             let user = self.user(id);
             self.safe(&user.join("settings.json"))?;
@@ -159,7 +161,7 @@ impl Store {
     pub fn preview(&self, path: &Path) -> Result<Preview> {
         let package = Package::open(path)?;
         let m = &package.manifest;
-        let _lock = self.lock(&m.id)?;
+        // Read the atomic snapshot without competing with startup recovery.
         let before = self.read(&m.id)?;
         let current = before.active.as_ref().map(|r| r.version.clone());
         if let Some(old) = &before.active {
@@ -285,6 +287,9 @@ impl Store {
         {
             return Err("目标版本目录已存在，拒绝覆盖".into());
         }
+        if stage.try_exists().map_err(err)? {
+            return Err("暂存目录已存在，拒绝覆盖".into());
+        }
         let mut journal = old.clone();
         journal.cleanup.push(release.version.clone());
         self.write(id, &journal)?;
@@ -336,15 +341,22 @@ impl Store {
         }
         Ok(format!("已安装 {id} {}", release.version))
     }
-    pub fn previous(&self, id: &str) -> Result<(String, String, Vec<String>)> {
-        let _lock = self.lock(id)?;
+    pub fn previous(&self, id: &str) -> Result<(String, String, Vec<String>, String)> {
         let previous = self.read(id)?.previous.ok_or("没有可回退的版本")?;
-        Ok((previous.version, previous.origin, previous.permissions))
+        Ok((
+            previous.version,
+            previous.origin,
+            previous.permissions,
+            previous.sha,
+        ))
     }
-    pub fn rollback(&self, id: &str) -> Result<String> {
+    pub fn rollback(&self, id: &str, expected: &str) -> Result<String> {
         let _lock = self.lock(id)?;
         let mut p = self.recover(id)?;
         let previous = p.previous.as_ref().ok_or("没有可回退的版本")?;
+        if previous.sha != expected {
+            return Err("回退目标已改变，请重新确认".into());
+        }
         self.verified(id, previous)?;
         std::mem::swap(&mut p.active, &mut p.previous);
         self.write(id, &p)?;
@@ -373,7 +385,10 @@ impl Store {
         self.write(id, &next)?;
         Ok(format!("已卸载 {id}"))
     }
-    pub(super) fn sources(&self) -> (Vec<(Source, PathBuf)>, Vec<String>) {
+    pub(super) fn sources(
+        &self,
+        broken: &mut Vec<Discovery>,
+    ) -> (Vec<(Source, PathBuf)>, Vec<String>) {
         let mut sources = vec![];
         let mut errors = vec![];
         let dir = self.data.join("plugin-state");
@@ -399,13 +414,24 @@ impl Store {
                 let Some(active) = p.active.as_ref() else {
                     return Ok(None);
                 };
+                let mut failed = |error: String| {
+                    broken.push(Discovery {
+                        source: Source::Installed,
+                        directory: self.versions(id).join(&active.version),
+                        id: Some(id.to_string()),
+                        error: Some(error.clone()),
+                    });
+                    error
+                };
                 match self.verified(id, active) {
                     Ok(path) => Ok(Some(path)),
                     Err(e) => {
                         let Some(previous) = p.previous.as_ref() else {
-                            return Err(e);
+                            return Err(failed(e));
                         };
-                        let path = self.verified(id, previous)?;
+                        let path = self
+                            .verified(id, previous)
+                            .map_err(|prev| failed(format!("{e}，上一版本也不可用 {prev}")))?;
                         self.write(
                             id,
                             &Pointer {
