@@ -256,7 +256,7 @@ def run(command_id, attachments, query, progress):
 
 `.aurix` 为 ZIP。根目录必须有唯一 UTF-8 `plugin.json`，入口、模块、图标、静态页面和可选 `wheels/` 均使用包内相对路径。生成 `checksums.json` 记录载荷文件 SHA-256，排除摘要文件自身和保留签名文件。摘要用于发现损坏，不能证明作者身份。打包工具按统一清单校验，不补写格式版本或排序权重。
 
-B1 已提供 `create`、`validate`、`dev` 和 `pack`，具体命令与归档契约见[打包指南](../docs/plugin-packaging.md)。当前仅支持标准库 Python、宿主 SDK 和显式声明的自有模块。静态页面、第三方依赖与签名留待后续阶段。使用固定元数据的无压缩 ZIP，文件上限 5000，包体 100 MiB，展开 500 MiB。原始清单和载荷按字节保留，生成确定性摘要。默认输出 `dist/<id>-<version>.aurix`，开发目录无需打包。
+B1 已提供 `create`、`validate`、`dev` 和 `pack`，具体命令与归档契约见[打包指南](../docs/plugin-packaging.md)。B3 增加了精确锁定的离线 Wheel。静态页面与签名留待后续阶段。使用固定元数据的无压缩 ZIP，文件上限 5000，包体 100 MiB，展开 500 MiB。原始清单和载荷按字节保留，生成确定性摘要。默认输出 `dist/<id>-<version>.aurix`，开发目录无需打包。
 
 ### 安装、更新和回退
 
@@ -273,7 +273,7 @@ B1 已提供 `create`、`validate`、`dev` 和 `pack`，具体命令与归档契
 
 共享嵌入式解释器，每插件、每版本独立 Worker 和 packages 目录。导入顺序固定为受保护的运行时与标准库、插件模块、本插件依赖。禁用用户 site 和无关路径。安装版须验证嵌入式解释器路径配置，不能依赖系统 Python、pip 或 venv。
 
-首版只接受标准库插件。扩展后 `requirements.txt` 采用受限锁定格式，直接和传递依赖均指定精确版本及 SHA-256。优先校验包内 Wheel，联网补齐需用户同意并限定来源。禁止源码构建、任意安装脚本及可执行路径配置。检查 Python 版本、ABI 和 Windows 架构。缺包、断网、哈希或平台不匹配均在切换版本前失败。解释器升级后重新校验和构建，单项失败不影响其他插件。
+B3 实现见[验收记录](plugin-system-b3-acceptance.md)。 `requirements.txt` 采用受限锁定格式，直接和传递依赖均指定精确版本及 SHA-256。开发者可显式选择从 PyPI 补齐已锁定 Wheel，安装端只接受完整离线包。禁止源码构建、任意安装脚本及可执行路径配置。检查 Python 版本、ABI 和 Windows 架构。缺包、断网、哈希或平台不匹配均在切换版本前失败。解释器升级后重新校验和构建，单项失败不影响其他插件。
 
 ### WebView2
 

@@ -100,7 +100,7 @@ settings = get_settings()  # 只读映射，多选返回元组
 1. 在独立目录中放入 `plugin.json` 和 Python 入口。可直接使用 [大写转换示例](../examples/uppercase/)。开发目录无需打包，避免同时把同一插件复制进内置目录。
 2. 打开设置与工具中心的「插件与密钥」，在「开发目录」输入包含清单的目录绝对路径。检查代码后勾选信任并关联。插件和后续修改的代码都能以当前用户权限执行，能直接访问系统文件。请勿关联不可信或他人可写的目录。
 3. 打开「配置与权限」，勾选「信任此来源并允许运行和自动预览」及所需权限，点「保存配置与授权」。输入 `/upper hello`，确认显示 `HELLO`。保存对入口、导入模块或资源的编辑后，等待约一秒再试。解除关联会保留源文件。
-4. 若开发版需要第三方依赖，可在根目录 `pyproject.toml` 的 `[project.optional-dependencies]` 中声明，用 `uv lock` 更新锁文件后运行 `make sync-plugins`。目前各插件共享解释器，安装版尚未提供独立依赖安装。
+4. 第三方依赖通过 backend.requirements 和包内 Wheel 独立安装。详见[离线依赖与调试](plugin-packaging.md#离线依赖与调试)。开发宿主先运行 make sync-plugins 准备校验工具。
 
 ## 插件重载与 Worker 刷新
 
