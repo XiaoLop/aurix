@@ -48,6 +48,9 @@ def create(name, template):
 
 
 def run_dev(root, doc, args, files, cache):
+    if doc.get("frontend", {}).get("kind") == "webview":
+        print("WebView 请关联可信开发目录或导入安装包，在 AURIX 中运行。")
+        return
     if not args.trust:
         if "requirements" in doc["backend"]:
             print("依赖插件请加 --trust 调试，或打包后导入宿主。")
@@ -136,7 +139,7 @@ def main():
             parser.error("--dry-run 不允许同时下载文件")
         payload.inspect_path(path)
         with payload.exact_path(path, "plugin.json").open("rb") as stream:
-            if "requirements" not in manifest(stream.read(payload.MAX_MANIFEST + 1))["backend"]:
+            if "requirements" not in manifest(stream.read(payload.MAX_MANIFEST + 1)).get("backend", {}):
                 parser.error("请先声明 backend.requirements")
         download(path)
     if args.operation == "validate" and path.is_file():

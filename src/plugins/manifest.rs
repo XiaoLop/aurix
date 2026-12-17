@@ -76,6 +76,43 @@ pub(super) fn parse(bytes: &[u8], id: &mut Option<String>) -> Result<Manifest, S
                     .unwrap_or("");
                 format!("{} {cmd} {e}，请检查清单字段及宿主兼容性", value["id"])
             })?;
+    if let Frontend::Webview {
+        entry,
+        mode,
+        width,
+        height,
+        methods,
+        ..
+    } = &m.frontend
+    {
+        if entry != "ui/index.html"
+            || *mode != FrontendMode::Detached
+            || width.is_some_and(|w| !(320..=3840).contains(&w))
+            || height.is_some_and(|h| !(240..=2160).contains(&h))
+        {
+            return Err("frontend: WebView 需要 ui/index.html、detached 和有效窗口尺寸".into());
+        }
+        let mut seen = HashSet::new();
+        if methods.len() > 32
+            || methods.iter().any(|k| {
+                !valid_id(k)
+                    || k.len() > 64
+                    || !k.as_bytes()[0].is_ascii_alphabetic()
+                    || !seen.insert(k)
+            })
+            || (!methods.is_empty() && !matches!(m.backend, Backend::Python { .. }))
+            || matches!(m.backend, Backend::Rust)
+        {
+            return Err("frontend.methods: 需要 Python 后端和唯一的合法方法名".into());
+        }
+        for name in &m.resources {
+            if (name == "ui" || name.starts_with("ui/")) && (!web_path(name) || name == entry) {
+                return Err(format!(
+                    "resources: 请逐个声明 ui 下的静态文件，入口自动纳入 {name}"
+                ));
+            }
+        }
+    }
     capability::validate(&m)?;
     preferences::validate(&m.settings, &m.permissions)?;
     if !aurix_plugin_sdk::valid_plugin_id(&m.id) {
@@ -102,6 +139,48 @@ pub(super) fn parse(bytes: &[u8], id: &mut Option<String>) -> Result<Manifest, S
     Ok(m)
 }
 
+pub(super) fn web_path(name: &str) -> bool {
+    name.starts_with("ui/")
+        && name.len() <= 240
+        && name.split('/').all(|p| {
+            !p.is_empty()
+                && !p.starts_with('.')
+                && !p.ends_with('.')
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+        && matches!(
+            name.rsplit_once('.').map(|(_, s)| s),
+            Some("js" | "css" | "png" | "jpg" | "jpeg" | "webp" | "ico")
+        )
+        || name == "ui/index.html"
+}
+
+pub(super) fn web_assets(root: &Path, m: &Manifest) -> Result<HashMap<String, Vec<u8>>, String> {
+    use std::io::Read;
+    let mut files = HashMap::new();
+    if let Frontend::Webview { entry, .. } = &m.frontend {
+        let mut remaining = 16 * 1024 * 1024;
+        for name in
+            std::iter::once(entry).chain(m.resources.iter().filter(|n| n.starts_with("ui/")))
+        {
+            check_path(root, Path::new(name))?;
+            let mut bytes = Vec::new();
+            fs::File::open(root.join(name))
+                .and_then(|f| f.take(remaining + 1).read_to_end(&mut bytes))
+                .map_err(|e| format!("WebView 资源 {name}: {e}"))?;
+            remaining = remaining
+                .checked_sub(bytes.len() as u64)
+                .ok_or("WebView 资源超过 16 MiB")?;
+            if name == entry && bytes.is_empty() {
+                return Err("WebView 入口为空".into());
+            }
+            files.insert(name.clone(), bytes);
+        }
+    }
+    Ok(files)
+}
+
 fn validate_structure(v: &serde_json::Value, path: &str) -> Result<(), String> {
     if v.is_null() {
         return Err(format!("{path}: 不接受 null"));
@@ -123,7 +202,10 @@ fn validate_structure(v: &serde_json::Value, path: &str) -> Result<(), String> {
                 return Err("backend.requirements: 仅允许 requirements.txt".into());
             }
             if path == "backend" && v["runtime"] != "python" && key != "runtime"
-                || path == "frontend" && v["kind"] != "native_rust" && key != "kind"
+                || path == "frontend"
+                    && v["kind"] != "native_rust"
+                    && v["kind"] != "webview"
+                    && key != "kind"
             {
                 return Err(format!("{field}: 当前类型不支持此字段"));
             }

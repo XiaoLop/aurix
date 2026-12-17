@@ -17,6 +17,12 @@ pub(in crate::plugins) struct Package {
 }
 
 fn name_ok(name: &str) -> bool {
+    if name.starts_with("ui/")
+        && manifest::web_path(name)
+        && [".js", ".html", ".css"].iter().any(|s| name.ends_with(s))
+    {
+        return name_ok(&format!("{}.txt", name.rsplit_once('.').unwrap().0));
+    }
     if let Some(file) = name.strip_prefix("wheels/") {
         return file.len() <= 225
             && file.ends_with(".whl")
@@ -213,16 +219,39 @@ impl Package {
         {
             return Err("禁止覆盖内置插件或绑定原生界面".into());
         }
-        let Backend::Python {
-            entry,
-            requirements,
-            ..
-        } = &m.backend
-        else {
-            return Err("安装包只支持 Python 后端".into());
-        };
-        let mut required = HashSet::from(["plugin.json", INDEX, entry.to_str().ok_or("入口无效")?]);
-        if requirements.is_some() {
+        let mut required = HashSet::from(["plugin.json", INDEX]);
+        let web = matches!(m.frontend, Frontend::Webview { .. });
+        if web {
+            required.insert("ui/index.html");
+        }
+        match &m.backend {
+            Backend::Python { entry, .. } => {
+                required.insert(entry.to_str().ok_or("入口无效")?);
+            }
+            Backend::None if web => (),
+            _ => return Err("安装包只支持 Python 或独立 WebView".into()),
+        }
+        let mut total = 0;
+        for (name, data) in &files {
+            if name.starts_with("ui/") && web {
+                total += data.len();
+                if !manifest::web_path(name)
+                    || total > 16 * 1024 * 1024
+                    || (name == "ui/index.html" && data.is_empty())
+                {
+                    return Err(format!("WebView 资源无效或超限 {name}"));
+                }
+            } else if [".html", ".js", ".css"].iter().any(|s| name.ends_with(s)) {
+                return Err("静态页面需要 WebView 前端".into());
+            }
+        }
+        if matches!(
+            m.backend,
+            Backend::Python {
+                requirements: Some(_),
+                ..
+            }
+        ) {
             required.insert("requirements.txt");
             let mut hashes = HashSet::new();
             for (path, data) in &files {

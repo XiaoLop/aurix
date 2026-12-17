@@ -178,6 +178,7 @@ struct Plugin {
     prefs: preferences::State,
     manifest: Manifest,
     entry: Option<PathBuf>,
+    web_assets: Arc<HashMap<String, Vec<u8>>>,
     packages: Option<PathBuf>,
     fingerprint: u64,
 }
@@ -243,6 +244,15 @@ enum Frontend {
         width: Option<u32>,
         height: Option<u32>,
         resizable: Option<bool>,
+    },
+    Webview {
+        entry: String,
+        mode: FrontendMode,
+        width: Option<u32>,
+        height: Option<u32>,
+        resizable: Option<bool>,
+        #[serde(default)]
+        methods: Vec<String>,
     },
     Declarative,
     #[default]
@@ -1036,6 +1046,7 @@ impl Plugin {
         id: &mut Option<String>,
     ) -> Result<Self, String> {
         let mut manifest = read_manifest(directory, id)?;
+        let web_assets = Arc::new(manifest::web_assets(directory, &manifest)?);
         let frontend = &manifest.frontend;
         let backend = &manifest.backend;
         if let Frontend::NativeRust { ui_id, .. } = frontend
@@ -1158,6 +1169,7 @@ impl Plugin {
                 prefs: Default::default(),
                 manifest,
                 entry: None,
+                web_assets,
                 packages: None,
                 fingerprint: scanner::fingerprint(directory)?,
             });
@@ -1179,6 +1191,7 @@ impl Plugin {
             prefs: Default::default(),
             manifest,
             entry: Some(entry),
+            web_assets,
             packages: None,
             fingerprint: scanner::fingerprint(directory)?,
         })

@@ -111,7 +111,7 @@
               "properties": {
                 "kind": {
                   "enum": [
-                    "native_rust"
+                    "native_rust", "webview"
                   ]
                 }
               }
@@ -349,6 +349,20 @@
     },
     "frontend": {
       "oneOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "entry", "mode"],
+          "properties": {
+            "kind": {"const": "webview"},
+            "entry": {"const": "ui/index.html"},
+            "mode": {"const": "detached"},
+            "width": {"type": "integer", "minimum": 320, "maximum": 3840},
+            "height": {"type": "integer", "minimum": 240, "maximum": 2160},
+            "resizable": {"type": "boolean"},
+            "methods": {"type": "array", "maxItems": 32, "uniqueItems": true,
+              "items": {"type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"}}
+          }
+        },
         {
           "type": "object",
           "additionalProperties": false,

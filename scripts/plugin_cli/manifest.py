@@ -109,14 +109,16 @@ def manifest(data):
     if not isinstance(doc, dict):
         raise ValueError("plugin.json 必须是对象")  # noqa: TRY004
     backend, frontend = doc.get("backend"), doc.get("frontend")
-    if isinstance(frontend, dict) and frontend.get("kind") == "webview":
-        raise ValueError("frontend.kind 暂不支持 WebView")
+    web = isinstance(frontend, dict) and frontend.get("kind") == "webview"
     error = next(VALIDATOR.iter_errors(doc), None)
     if error:
         raise ValueError(f"plugin.json {error.json_path} 不符合清单规则 {error.validator}")
     check_id(doc["id"])
-    if not backend or backend["runtime"] != "python" or (frontend and frontend["kind"] == "native_rust"):
-        raise ValueError("B1 仅支持 Python 后端和无面板或声明式界面")
+    if web:
+        if frontend.get("methods") and (not backend or backend["runtime"] != "python"):
+            raise ValueError("frontend.methods 需要 Python 后端")
+    elif not backend or backend["runtime"] != "python" or (frontend and frontend["kind"] == "native_rust"):
+        raise ValueError("仅支持 Python 或独立 WebView")
     for key in ("version", "minAppVersion"):
         if key in doc:
             version = Version.parse(doc[key])

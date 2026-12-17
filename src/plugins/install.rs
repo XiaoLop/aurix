@@ -249,7 +249,9 @@ impl Store {
         let plugin = Plugin::load_record(&dir, &UiRegistry::built_in(), &mut None)?;
         if plugin.manifest.id != id
             || plugin.manifest.version != release.version
-            || !matches!(plugin.manifest.backend, Backend::Python { .. })
+            || !(matches!(plugin.manifest.backend, Backend::Python { .. })
+                || matches!(plugin.manifest.frontend, Frontend::Webview { .. })
+                    && matches!(plugin.manifest.backend, Backend::None))
             || matches!(plugin.manifest.frontend, Frontend::NativeRust { .. })
         {
             return Err("版本与安装记录不符".into());

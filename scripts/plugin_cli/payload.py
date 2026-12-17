@@ -77,6 +77,11 @@ def check_name(name):
             raise ValueError(f"禁止包含凭据、本机配置或保留目录 {name}")
 
 
+def web_path(name):
+    return name == "ui/index.html" or bool(re.fullmatch(
+        r"ui/(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.(js|css|png|jpg|jpeg|webp|ico)", name))
+
+
 def check_file(name):
     if dependency(name) and name.count("-") >= 4:
         check_name(name[7:])
@@ -84,12 +89,19 @@ def check_file(name):
     check_name(name)
     if name != "plugin.json" and PurePosixPath(name).name.casefold() == "plugin.json":
         raise ValueError(f"只允许根目录包含 plugin.json，发现 {name}")
-    if PurePosixPath(name).suffix.lower() not in SUFFIXES:
+    if PurePosixPath(name).suffix.lower() not in SUFFIXES and not web_path(name):
         raise ValueError(f"不支持的文件类型 {name}")
 
 
 def declarations(doc):
-    required = {"plugin.json", doc["backend"]["entry"]}
+    required = {"plugin.json"}
+    if entry := doc.get("backend", {}).get("entry"):
+        required.add(entry)
+    if doc.get("frontend", {}).get("kind") == "webview":
+        required.add("ui/index.html")
+        for name in doc.get("resources", []):
+            if (name == "ui" or name.startswith("ui/")) and not web_path(name):
+                raise ValueError("请逐个声明 ui 下的静态文件")
     for obj in [doc, *doc["commands"]]:
         if "icon" in obj and not obj["icon"].startswith("builtin:"):
             required.add(obj["icon"])
@@ -107,9 +119,19 @@ def declarations(doc):
 
 def check_payload(doc, files):
     required, resources = declarations(doc)
+    web = doc.get("frontend", {}).get("kind") == "webview"
+    if web and not files.get("ui/index.html"):
+        raise ValueError("缺少 ui/index.html 或入口为空")
+    if web and sum(len(data) for name, data in files.items() if name.startswith("ui/")) > 16 * 1024**2:
+        raise ValueError("WebView 资源超过 16 MiB")
+    for name in files:
+        if web and name.startswith("ui/") and not web_path(name):
+            raise ValueError(f"WebView 资源无效 {name}")
+        if not web and name.endswith((".html", ".css", ".js")):
+            raise ValueError("静态页面需要 WebView 前端")
     deps = {name for name in files if dependency(name)}
     modules = set()
-    if "requirements" in doc["backend"]:
+    if "requirements" in doc.get("backend", {}):
         if "requirements.txt" not in deps:
             raise ValueError("缺少 requirements.txt")
         required.update(deps)
@@ -138,7 +160,8 @@ def check_payload(doc, files):
             raise ValueError(f"未声明或重复纳入资源 {name}")
     if missing := paths - used:
         raise ValueError(f"缺少资源或目录为空 {min(missing)}")
-    check_python(files, doc["backend"]["entry"], modules)
+    if entry := doc.get("backend", {}).get("entry"):
+        check_python(files, entry, modules)
 
 
 def inspect_path(path):
@@ -208,7 +231,7 @@ def directory(root):
         add(exact_path(root, name), name)
     for name in resources:
         add(exact_path(root, name), name, True)
-    if "requirements" in doc["backend"]:
+    if "requirements" in doc.get("backend", {}):
         add(exact_path(root, "requirements.txt"), "requirements.txt")
         for item in exact_path(root, "wheels").iterdir():
             add(item, "wheels/" + item.name)

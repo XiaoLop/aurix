@@ -51,6 +51,25 @@ class DeveloperTools(unittest.TestCase):
     def pack(self):
         return archive.pack(self.root, *payload.directory(self.root))[0]
 
+    def test_webview_payload(self):
+        (self.root / "ui").mkdir()
+        (self.root / "ui/index.html").write_text('<script src="app.js"></script>')
+        (self.root / "ui/app.js").write_text("void 0")
+        self.doc.pop("backend")
+        self.doc["commands"][0].pop("trigger")
+        web = {"kind": "webview", "mode": "detached", "entry": "ui/index.html"}
+        self.save(frontend=web, resources=["ui/app.js"])
+        _, files = archive.verify(self.pack())
+        self.assertEqual(set(files), {"plugin.json", "ui/index.html", "ui/app.js"})
+        for change in ({"methods": ["run"]}, {"mode": "embedded"}, {"entry": "../index.html"}):
+            self.save(frontend=web | change)
+            with self.assertRaises(ValueError):
+                payload.directory(self.root)
+        for path in ("ui", "ui/index.html", "ui/../main.py", "ui/secret.js", "ui/a.py"):
+            self.save(frontend=web, resources=[path])
+            with self.assertRaises(ValueError):
+                payload.directory(self.root)
+
     def test_locked_offline_wheels(self):
         from b3_fixtures import sample
         from plugin_cli.download import download
