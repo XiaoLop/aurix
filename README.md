@@ -72,7 +72,7 @@ Codex 创建本地托管工作树时，会按根目录的 `.worktreeinclude` 将
 
 ## 开发插件包
 
-在仓库根目录执行 `.urix-plugin.cmd create hello-world` 创建 Python 插件。使用 `.urix-plugin.cmd pack hello-world` 生成 `hello-world/dist/hello-world-0.1.0.aurix`。开发时可直接关联源码目录，应用内导入尚未开放。详见[开发工具与插件包规范](docs/plugin-packaging.md)。
+在仓库根目录执行 `.\aurix-plugin.cmd create hello-world` 创建 Python 插件。使用 `.\aurix-plugin.cmd pack hello-world` 生成 `hello-world/dist/hello-world-0.1.0.aurix`。开发时可直接关联源码目录。分发时，在「设置 → 插件」选择「导入插件…」，核对来源和权限后确认。只安装可信包，Python 代码以当前用户身份运行。详见[开发工具与插件包规范](docs/plugin-packaging.md)。
 
 ## 构建 Windows 安装包
 

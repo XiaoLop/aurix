@@ -1,16 +1,16 @@
 # 创建、调试和打包 Python 插件
 
-B1 面向有源码仓库的开发者。Windows 安装 [uv](https://docs.astral.sh/uv/) 后，在仓库根目录使用 PowerShell。第一次执行时 uv 为开发工具准备 Python 3.12 或以上环境和校验依赖。依赖声明位于 [CLI 入口](../scripts/aurix_plugin.py)，不随插件包发布。也可用 `uv run --script scripts/aurix_plugin.py` 替代下面的 `.urix-plugin.cmd`。
+B1 面向有源码仓库的开发者。Windows 安装 [uv](https://docs.astral.sh/uv/) 后，在仓库根目录使用 PowerShell。第一次执行时 uv 为开发工具准备 Python 3.12 或以上环境和校验依赖。依赖声明位于 [CLI 入口](../scripts/aurix_plugin.py)，不随插件包发布。也可用 `uv run --script scripts/aurix_plugin.py` 替代下面的 `.\aurix-plugin.cmd`。
 
 ## 从零运行
 
 ```powershell
-.urix-plugin.cmd create hello-world
-.urix-plugin.cmd validate hello-world
-.urix-plugin.cmd dev hello-world --trust --query '/hello-world hello'
-.urix-plugin.cmd pack hello-world --dry-run
-.urix-plugin.cmd pack hello-world
-.urix-plugin.cmd validate hello-world/dist/hello-world-0.1.0.aurix
+.\aurix-plugin.cmd create hello-world
+.\aurix-plugin.cmd validate hello-world
+.\aurix-plugin.cmd dev hello-world --trust --query '/hello-world hello'
+.\aurix-plugin.cmd pack hello-world --dry-run
+.\aurix-plugin.cmd pack hello-world
+.\aurix-plugin.cmd validate hello-world/dist/hello-world-0.1.0.aurix
 ```
 
 第三条命令返回 `HELLO`。默认生成响应式命令。`create fruit-filter --template form` 生成含布尔设置、实时筛选和重置动作的声明式表单。创建时使用当前目录下与 ID 同名的新目录，已有目录不会被覆盖。ID 使用小写字母、数字、连字符和下划线，首字符为字母或数字，最多 64 个字符，避开 Windows 设备名及[内置 ID](../plugins/bundled.json)。
@@ -60,4 +60,15 @@ hello-world-0.1.0.aurix
 3. 所有文件按路径 Unicode 码点升序写入。固定 ZIP 时间为 1980-01-01 00:00:00，Unix 普通文件权限 0644。无单独目录条目、注释、扩展字段或 ZIP64。使用无压缩存储避免压缩库版本影响可复现性。校验时重建并比对归档，手工重新压缩可能导致失败。
 4. 包体上限 100 MiB，展开上限 500 MiB，最多 5000 个文件，均含摘要文件。无压缩格式实际先受包体限制。根清单上限 1 MiB。包内路径最多 240 个 UTF-16 代码单元，输出文件名最多 255 个。临时包通过复验后再发布。
 
-应用内导入、更新和卸载属于 B2。当前直接关联开发目录即可运行，不要将未确认来源的包解压到应用内置目录。
+## 安装与版本管理
+
+Windows 安装版已带 Python。接收方只需拿到开发者生成的一个 .aurix 文件，无需安装 uv 或解压。仅安装可信来源的包。SHA-256 可与作者通过独立渠道提供的值核对。当前包没有发布者签名，Python 以当前用户权限运行，声明权限无法隔离恶意代码。
+
+1. 在「设置 → 插件」点「导入插件…」，也可拖到主窗口或设置窗口。安装版注册了当前用户的文件关联，可双击打开。已有其他默认程序时可用「打开方式」选择 AURIX。
+2. 核对路径、ID、版本、包摘要和权限差异。同一 ID 的包可能读取保留的设置和密钥。来源不明时点「取消」。确认前宿主只读取和校验文件，不调用 Python。确认后插件可能自动预览。
+3. 运行示例时输入 `/hello-world hello`，应显示 `HELLO`。如提示待配置，在「配置与权限」填写必填项并检查授权。已保存的授权会沿用，新增权限可能需要在这里单独授予。
+4. 更新时导入相同 ID 的更高版本。禁用状态保留。相同摘要和版本无需重复安装，同版本不同内容和降级会被拒绝。内置 ID 保留。与开发目录冲突时先解除关联，源码保留。
+5. 在已安装项点「回退」可切换到保留的上一版本。确认时核对来源、摘要和权限。回退仅切换代码，配置和业务数据没有历史快照。作者需要考虑数据格式向后兼容。
+6. 「卸载」默认移除两版代码并保留用户数据。若要删除该插件的数据目录和配置引用的 Windows 凭据，勾选永久清除并再次确认。被占用的文件会在后续扫描重试。外部文件和原始归档由用户管理。
+
+安装失败时先查看提示，关闭占用文件的程序后重新扫描。活动版本校验失败时宿主尝试恢复可用的上一版。无可用版本时在异常项卸载后重新安装。不要手动修改版本目录或指针文件。
