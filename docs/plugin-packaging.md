@@ -1,4 +1,4 @@
-# 创建、调试和打包 Python 插件
+# 创建、调试和打包 Python 与 WebView 插件
 
 B1 面向有源码仓库的开发者。Windows 安装 [uv](https://docs.astral.sh/uv/) 后，在仓库根目录使用 PowerShell。第一次执行时 uv 为开发工具准备 Python 3.12 或以上环境和校验依赖。依赖声明位于 [CLI 入口](../scripts/aurix_plugin.py)，不随插件包发布。也可用 `uv run --script scripts/aurix_plugin.py` 替代下面的 `.\aurix-plugin.cmd`。
 
@@ -39,7 +39,7 @@ B1 面向有源码仓库的开发者。Windows 安装 [uv](https://docs.astral.s
 - 根清单、Python 入口、插件和命令的文件图标自动纳入。无需重复列出。图标可位于声明的目录中。内置图标无需文件。目录必须含有效文件，不使用通配符。资源文件按实际大小写填写，路径用 `/`，代码可相对 `Path(__file__).parent` 读取。
 - 只允许 `.py`、`.txt`、`.md`、`.json`、`.csv`、`.toml`、`.png`、`.jpg`、`.jpeg`、`.webp`、`.ico`、`.svg`。不自动收集未声明的相邻文件。默认排除环境文件、用户数据、开发依赖、缓存、本机配置和密钥文件。若显式纳入或它们出现在声明的目录中，直接报错。请清理发布目录或缩小选择范围。
 - 禁止绝对路径、空段、点段、盘符、设备名、尾随点或空格、链接、重解析点和多重硬链接。按 Unicode NFC 和大小写折叠检查文件和目录前缀冲突。额外保留 `checksums.json`、`signature.json`、`signature.sig`，仅根目录可有 `plugin.json`。完整规则见[文件选择逻辑](../scripts/plugin_cli/payload.py)。
-- 支持 Python 标准库、宿主 SDK、显式纳入的自有模块和锁定的离线 Wheel。可用无面板命令和声明式界面。拒绝 WebView、原生工厂和 Rust 后端。工具检查 Python 语法和可识别的导入。静态分析无法证明运行时所有路径均可用，也无法识别所有动态依赖或普通文件内的明文密钥。发布前核对预览并实际调试。
+- 支持 Python 标准库、宿主 SDK、显式纳入的自有模块和锁定的离线 Wheel。支持无面板命令、声明式界面和 [WebView 独立窗口](plugin-webview.md)。纯页面可省略 Python 后端。ui/index.html 自动纳入，其余页面资源逐个声明，总计最多 16 MiB。安装机需 WebView2 Runtime。拒绝外部原生工厂和 Rust 后端。工具检查 Python 语法和可识别的导入。静态分析无法证明运行时所有路径均可用，也无法识别所有动态依赖或普通文件内的明文密钥。发布前核对预览并实际调试。
 
 ## 离线依赖与调试
 

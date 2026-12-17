@@ -147,7 +147,7 @@ settings = get_settings()  # 只读映射，多选返回元组
 - 旧清单删除 `schemaVersion` 和 `priority`，补齐 `name` 与 SemVer `version`。原顶层 `runtime`、`entry` 移入 `backend`。返回视图的 Python 插件指定 `frontend.kind` 为 `declarative`。保留插件和命令 ID 可继续使用原快捷键。
 - `description`、`author`、`category`、`icon`、HTTPS `homepage`、SemVer `minAppVersion` 可选。命令可有自己的 `icon`。图标可以使用 `builtin:languages`、`builtin:qr`、`builtin:terminal`、`builtin:code`。命令优先使用自己的图标，缺省继承插件图标。包内图标路径仍校验相对路径和链接，目前显示通用图标。命令可用 `shortTitle` 设置快捷工具和网址附件候选的短标题。
 - [JSON Schema](plugin.schema.json)用于编辑器结构检查。安装开发依赖 `jsonschema` 后执行 `python scripts/check_plugin_schema.py`。文件存在性、原生工厂、版本兼容、命令引用、正则语义等由宿主最终校验。
-- 发现记录区分内置、已安装和开发目录。启动时加载内置插件、已校验的用户安装版本与已关联的开发目录。可[安装、更新和回退本地包](plugin-packaging.md#安装与版本管理)。WebView 尚未开放，开发者可单独运行 [C1 编辑器实验](../scripts/webview_lab/README.md)。未知字段会导致该插件加载失败。
+- 发现记录区分内置、已安装和开发目录。启动时加载内置插件、已校验的用户安装版本与已关联的开发目录。可[安装、更新和回退本地包](plugin-packaging.md#安装与版本管理)。[WebView 独立窗口](plugin-webview.md)支持纯页面和 Python 后端。未知字段会导致该插件加载失败。
 
 插件 ID 在注册表中唯一，长度为 1–64 个字符，使用小写 ASCII 字母、数字、连字符和下划线，以字母或数字开头。不能使用 Windows 设备名（`con`、`prn`、`aux`、`nul`、`com1` 至 `com9`、`lpt1` 至 `lpt9`）。命令 ID 在插件内唯一，可使用大小写 ASCII 字母、数字、连字符和下划线。`entry` 指向插件目录内的 Python 文件。
 
@@ -178,7 +178,7 @@ settings = get_settings()  # 只读映射，多选返回元组
 
 | 字段 | 取值和行为 |
 | --- | --- |
-| `frontend.kind` | `declarative` 接收 Python `view`。 `native_rust` 需要已静态注册的 `uiId`。 `none` 用于直接返回文本的 Python 命令。 |
+| `frontend.kind` | `webview` 使用 ui/index.html，只支持 detached。`declarative` 接收 Python `view`。 `native_rust` 需要已静态注册的 `uiId`。 `none` 用于直接返回文本的 Python 命令。 |
 | `frontend.mode` | 原生 UI 可使用 `embedded`、`detached` 或默认的 `embedded_or_detached`。 |
 | `frontend.width`、`height`、`resizable` | 原生独立窗口可指定正整数逻辑尺寸，受工作区限制。默认使用 UI 建议尺寸并允许缩放。 |
 | `backend.timeout`、`idleTimeout` | Python 请求超时 1–300 秒，默认 60 秒。空闲回收 0–1800 秒，默认 300 秒，0 表示每次完成后回收。 |
