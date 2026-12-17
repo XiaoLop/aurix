@@ -1,4 +1,4 @@
-param([ValidateSet('Manual','Auto','Missing')][string]$Mode='Manual')
+param([ValidateSet('Manual','Auto','Missing')][string]$Mode='Manual', [ValidateRange(1,50)][int]$Cycles=4)
 $ErrorActionPreference='Stop'
 $lab=[IO.Directory]::CreateTempSubdirectory('AURIX C1 中文 ').FullName
 Write-Host "C1 report: $lab/report.txt"
@@ -24,6 +24,7 @@ try {
     $info.Environment['AURIX_DATA_DIR']="$lab/data"
     $info.Environment['AURIX_C1_EXE']="$lab/Lab.exe"
     $info.Environment['AURIX_C1_MODE']=$Mode
+    $info.Environment['AURIX_C1_CYCLES']=[string]$Cycles
     $info.Environment['AURIX_PYTHON']="$PWD/.venv/Scripts/python.exe"
     $proc=[Diagnostics.Process]::Start($info)
     $proc.WaitForExit()

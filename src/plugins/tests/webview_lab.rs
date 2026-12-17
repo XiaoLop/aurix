@@ -91,7 +91,10 @@ fn c1_gate_rejects_invalid_sources_payloads_and_late_events() {
         session: "new".into(),
         ..Default::default()
     };
-    let request=json!({"source":PAGE,"message":{"session":"new","method":"inspect","id":1,"params":{"text":"{}","slow":false}}}).to_string();
+    let request = json!({
+        "source": PAGE,
+        "message": {"session":"new", "method":"inspect", "id":1, "params":{"text":"{}", "slow":false}}
+    }).to_string();
     for bad in [
         request.replace(PAGE, "https://json-editor.aurix.invalid.evil/index.html"),
         request.replace("inspect", "readSecret"),
@@ -107,8 +110,14 @@ fn c1_gate_rejects_invalid_sources_payloads_and_late_events() {
     assert!(gate.reply("new", 1, RpcEvent::Cancelled).is_some());
     assert!(gate.reply("new", 1, RpcEvent::Success(json!(42))).is_none());
     assert!(gate.accept(&request).is_none());
+    assert!(gate.accept(&request.replace(":1", ":2")).is_some());
+    let oversized = gate
+        .reply("new", 2, RpcEvent::Success(json!("x".repeat(MAX))))
+        .unwrap();
+    assert_eq!(oversized["kind"], "error");
+    assert!(gate.active.is_none());
     gate.session.clear();
-    assert!(gate.accept(&request.replace(":1", ":2")).is_none());
+    assert!(gate.accept(&request.replace(":1", ":3")).is_none());
 }
 
 #[test]
@@ -142,13 +151,28 @@ fn c1_detached_editor() {
     });
     let mut gate = Gate::default();
     let mut running: Option<(String, u32, RpcTask)> = None;
+    let mut retired = 0;
     loop {
-        match rx.recv_timeout(Duration::from_millis(8)) {
+        // Sleep until the adapter speaks when no Python response is outstanding.
+        let incoming = if running.is_some() {
+            rx.recv_timeout(Duration::from_millis(8))
+        } else {
+            rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        };
+        match incoming {
             Ok(line) if line == "close" || line.starts_with("open ") => {
                 gate = Gate::default();
                 if let Some((_, _, task)) = running.take() {
                     task.cancel();
+                    if std::env::var("AURIX_C1_MODE").as_deref() == Ok("Auto") {
+                        assert_eq!(
+                            task.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+                            RpcEvent::Cancelled
+                        );
+                        retired += 1;
+                    }
                 }
+                registry.workers.retire(None);
                 if let Some(token) = line.strip_prefix("open ") {
                     gate.session = token.into();
                 }
@@ -192,4 +216,13 @@ fn c1_detached_editor() {
         task.cancel();
     }
     assert!(child.wait().unwrap().success());
+    if std::env::var("AURIX_C1_MODE").as_deref() == Ok("Auto") {
+        assert_eq!(
+            retired,
+            std::env::var("AURIX_C1_CYCLES")
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+        );
+    }
 }
