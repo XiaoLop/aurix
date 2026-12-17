@@ -28,7 +28,7 @@
 | Python 返回结果 | none | python | 计算、文本转换、预览 | 文件夹或 .aurix |
 | Python 声明面板 | declarative | python | 表单、批处理、查询 | 文件夹或 .aurix |
 | Rust 原生 UI | native_rust | python / rust / none | 翻译、二维码、深度系统集成 | 随应用编译和发布 |
-| WebView2 | webview | python / none | 富文本、树形编辑器、图表 | C1 已验证独立窗口，正式清单待 C2 |
+| WebView2 | webview | python / none | 富文本、树形编辑器、图表 | C2 支持独立窗口与本地资源 |
 
 开发者优先从第一行开始。需要控件时使用声明式 UI。遇到现有组件无法表达的复杂交互再评估 WebView。用户包不能绑定内置原生工厂或注册 Rust 后端。
 
@@ -277,7 +277,7 @@ B3 实现见[验收记录](plugin-system-b3-acceptance.md)。 `requirements.txt`
 
 ### WebView2
 
-[C1 原型](plugin-system-c1-acceptance.md)仅在测试宿主运行，按需创建独立窗口。以下为 C2 拟议清单，当前正式加载器与打包工具仍拒绝 webview。
+[C1 原型](plugin-system-c1-acceptance.md)仅在测试宿主运行，按需创建独立窗口。C2 的[正式清单与页面 SDK](../docs/plugin-webview.md)由宿主与打包工具共同校验。示例如下。
 
 ```json
 {
@@ -292,9 +292,9 @@ B3 实现见[验收记录](plugin-system-b3-acceptance.md)。 `requirements.txt`
 }
 ```
 
-页面只加载本包构建产物，按插件隔离来源和浏览数据，默认关闭外部导航、弹窗及非必要宿主对象。JS 调用 `aurix.call(method, params)` 经 Rust 校验来源、会话、方法和载荷后转发当前插件的 METHODS。Promise 返回最终结果，进度和流式消息关联请求 ID。无后端时只能调用已授权宿主接口。密钥不交给页面，外部链接由用户确认。
+页面只加载本包构建产物，按插件隔离来源和浏览数据，默认关闭外部导航、弹窗及非必要宿主对象。JS 调用 `aurix.call(method, params)` 经 Rust 校验来源、会话、方法和载荷后转发当前插件的 METHODS。Promise 返回最终结果，进度和流式消息关联请求 ID。无后端时不开放调用。外部链接被阻止。宿主不向页面提供凭据接口，并拦截含已知明文密钥的结构化响应。
 
-关闭或导航使会话令牌失效，取消任务并释放实例。运行时缺失时说明安装需求，其他插件继续可用。先验证输入法、焦点、快捷键、缩放与回收，再决定是否启用嵌入和跨窗口交接。
+拒绝后续导航。每个独立窗口使用单独的宿主子进程与临时浏览资料目录。主进程通过匿名管道传送资源快照和消息，持有作业对象，负责会话、授权及 Python 调度。关闭时撤销会话、取消任务并回收窗口进程。运行时缺失时说明安装需求，其他插件继续可用。先验证输入法、焦点、快捷键、缩放与回收，再决定是否启用嵌入和跨窗口交接。
 
 ## 8. 兼容、诊断与发布条件
 
