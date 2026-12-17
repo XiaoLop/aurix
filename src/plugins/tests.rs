@@ -126,6 +126,12 @@ fn b1_generated_package_loads_like_its_source_directory() {
         cli(&["pack", id]);
         let package = dir.join(format!("dist/{id}-0.1.0.aurix"));
         cli(&["validate", package.to_str().unwrap()]);
+        let parsed = install::package::Package::open(&package).unwrap();
+        assert_eq!(parsed.manifest.id, id);
+        assert_eq!(parsed.files.len(), 3);
+        let mut corrupt = fs::read(&package).unwrap();
+        corrupt[75] ^= 1;
+        assert!(install::package::Package::parse(&corrupt).is_err());
         let unpacked = root.join(format!("{id}-unpacked"));
         // Only extract the verified test archive just generated in this private directory.
         assert!(Command::new(std::env::var_os("AURIX_PYTHON").unwrap_or_else(|| "python".into()))

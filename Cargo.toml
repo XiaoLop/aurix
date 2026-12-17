@@ -16,6 +16,9 @@ edition = "2024"
 packaged = []
 
 [dependencies]
+sha2 = "0.10"
+unicode-normalization = "0.1"
+crc32fast = "1"
 regex = "1"
 semver = "1"
 serde_path_to_error = "0.1"

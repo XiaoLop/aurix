@@ -40,11 +40,30 @@ pub(super) fn read_manifest(root: &Path, id: &mut Option<String>) -> Result<Mani
     }
     check_path(root, Path::new("plugin.json"))?;
     let bytes = fs::read(root.join("plugin.json")).map_err(|e| e.to_string())?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let m = parse(&bytes, id)?;
+    let mut resources = std::collections::HashSet::new();
+    for (i, name) in m.resources.iter().enumerate() {
+        let path = Path::new(name);
+        if name.contains('\\') || !resources.insert(name.to_lowercase()) {
+            return Err(format!("resources[{i}]: 使用 / 分隔且不能重复"));
+        }
+        check_path(root, path).map_err(|e| format!("resources[{i}]: {e}"))?;
+        if !root.join(path).exists() {
+            return Err(format!("resources[{i}]: 缺少资源 {name}"));
+        }
+    }
+    if let Some(icon) = &m.icon {
+        check_icon(root, icon).map_err(|e| format!("icon: {e}"))?;
+    }
+    Ok(m)
+}
+
+pub(super) fn parse(bytes: &[u8], id: &mut Option<String>) -> Result<Manifest, String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     *id = value["id"].as_str().map(String::from);
     validate_structure(&value, "")?;
     let m: Manifest =
-        serde_path_to_error::deserialize(&mut serde_json::Deserializer::from_slice(&bytes))
+        serde_path_to_error::deserialize(&mut serde_json::Deserializer::from_slice(bytes))
             .map_err(|e| {
                 let index = e
                     .path()
@@ -57,17 +76,6 @@ pub(super) fn read_manifest(root: &Path, id: &mut Option<String>) -> Result<Mani
                     .unwrap_or("");
                 format!("{} {cmd} {e}，请检查清单字段及宿主兼容性", value["id"])
             })?;
-    let mut resources = std::collections::HashSet::new();
-    for (i, name) in m.resources.iter().enumerate() {
-        let path = Path::new(name);
-        if name.contains('\\') || !resources.insert(name.to_lowercase()) {
-            return Err(format!("resources[{i}]: 使用 / 分隔且不能重复"));
-        }
-        check_path(root, path).map_err(|e| format!("resources[{i}]: {e}"))?;
-        if !root.join(path).exists() {
-            return Err(format!("resources[{i}]: 缺少资源 {name}"));
-        }
-    }
     capability::validate(&m)?;
     preferences::validate(&m.settings, &m.permissions)?;
     if !aurix_plugin_sdk::valid_plugin_id(&m.id) {
@@ -85,9 +93,6 @@ pub(super) fn read_manifest(root: &Path, id: &mut Option<String>) -> Result<Mani
         {
             return Err(format!("minAppVersion: 需要 {min}"));
         }
-    }
-    if let Some(icon) = &m.icon {
-        check_icon(root, icon).map_err(|e| format!("icon: {e}"))?;
     }
     if let Some(url) = &m.homepage
         && !url::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && u.has_host())

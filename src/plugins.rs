@@ -11,6 +11,7 @@ pub static BUNDLED: std::sync::LazyLock<Vec<BundledPlugin>> = std::sync::LazyLoc
 
 mod capability;
 mod config;
+pub mod install;
 mod lifecycle;
 pub mod preferences;
 mod scanner;
