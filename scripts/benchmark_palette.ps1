@@ -1,11 +1,18 @@
 # Run from the project root with PowerShell 7 and a configured Rust toolchain.
-param([ValidateRange(1, 1000)][int]$Samples = 20)
+param(
+    [ValidateRange(1, 1000)][int]$Samples = 20,
+    [string]$TestExe
+)
 $ErrorActionPreference = 'Stop'
-$build = cargo test --release --bin aurix --no-run --message-format=json
-if ($LASTEXITCODE) { throw "Test build failed" }
-$exe = ($build | ConvertFrom-Json | Where-Object {
-    $_.target.name -eq 'aurix' -and $_.executable
-}).executable
+if ($TestExe) {
+    $exe = (Get-Item -LiteralPath $TestExe).FullName
+} else {
+    $build = cargo test --release --bin aurix --no-run --message-format=json
+    if ($LASTEXITCODE) { throw "Test build failed" }
+    $exe = ($build | ConvertFrom-Json | Where-Object {
+        $_.target.name -eq 'aurix' -and $_.executable
+    }).executable
+}
 $rows = foreach ($i in 1..$Samples) {
     $root = [IO.Directory]::CreateTempSubdirectory('aurix-a0-').FullName
     New-Item -ItemType File "$root/a0-fixture" | Out-Null
