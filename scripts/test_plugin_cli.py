@@ -177,6 +177,23 @@ class DeveloperTools(unittest.TestCase):
             target, _ = archive.pack(root, doc, files)
             self.assertEqual(archive.verify(target), (doc, files))
 
+    def test_webview_templates_roundtrip(self):
+        for template in ("webview", "webview-python"):
+            name = "sample-" + template
+            self.cli("create", name, "--template", template)
+            root = self.base / name
+            doc, files = payload.directory(root)
+            self.assertEqual(doc["id"], name)
+            self.assertEqual(doc["commands"][0]["keywords"], ["/" + name])
+            self.assertEqual("backend" in doc, template == "webview-python")
+            self.assertIn("ui/index.html", files)
+            self.assertIn("WebView", self.cli("dev", name))
+            self.cli("pack", name)
+            package = root / "dist" / f"{name}-0.1.0.aurix"
+            self.assertEqual(archive.verify(package), (doc, files))
+            self.cli("create", name, "--template", template, ok=False)
+            self.assertEqual(payload.directory(root), (doc, files))
+
     def test_templates_and_direct_dev(self):
         self.cli("create", "demo")
         self.cli("create", "demo", ok=False)

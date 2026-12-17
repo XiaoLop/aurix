@@ -2,6 +2,19 @@
 
 只展示本地内容、处理时间或做前端计算，可以只写 HTML、CSS 和 JavaScript。需要调用 Python 库时，增加 Python 后端和方法清单。两种方式都不需要插件作者编写 Rust。简单表单可继续使用[声明式界面](plugins.md)。
 
+## 从模板创建
+
+在仓库根目录运行以下命令，分别创建纯页面和带 Python 后端的插件。名称同时用作插件 ID 和默认搜索关键词，初始版本为 0.1.0。
+
+~~~powershell
+uv run scripts/aurix_plugin.py create my-clock --template webview
+uv run scripts/aurix_plugin.py create my-tree --template webview-python
+uv run scripts/aurix_plugin.py validate my-clock
+uv run scripts/aurix_plugin.py pack my-tree
+~~~
+
+将 my-clock 关联为开发目录，或导入 my-tree/dist/my-tree-0.1.0.aurix。启用后搜索 /my-clock 或 /my-tree。创建命令不会覆盖已有目录。
+
 ## 跑通示例
 
 Windows x64 需要较新的 Microsoft Edge WebView2 Evergreen Runtime。安装包附带加载器，未捆绑浏览器。开发和安装端均可直接使用示例中的静态文件，无需 Node.js。若使用前端框架，请自行构建并仅发布产物。

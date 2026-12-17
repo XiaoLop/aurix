@@ -17,7 +17,7 @@ B1 面向有源码仓库的开发者。Windows 安装 [uv](https://docs.astral.s
 
 | 命令 | 行为 |
 | --- | --- |
-| `create <id> [--template command或form]` | 生成 `plugin.json` 和 `main.py`，初始发布版本为 `0.1.0` |
+| `create <id> [--template 类型]` | 可选 `command`、`form`、`webview`、`webview-python`，生成清单及对应源码，初始发布版本为 `0.1.0` |
 | `validate [目录或归档]` | 静态检查并列出 SHA-256、字节数和包内路径。归档还检查成员、摘要和确定性布局，不在目标目录解压 |
 | `dev [目录]` | 显示开发目录和声明文件。加 `--trust` 后调用真实 Worker 一次。可选 `--command <命令ID>` 和 `--query <查询>`，默认第一条命令和空查询 |
 | `pack [目录] [--dry-run]` | 预览最终成员。省略 `--dry-run` 后生成并复验 `<目录>/dist/<id>-<version>.aurix`，输出整包 SHA-256 |

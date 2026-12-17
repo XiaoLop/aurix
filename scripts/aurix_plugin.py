@@ -30,7 +30,19 @@ def create(name, template):
             {"id": "run", "title": name, "keywords": [keyword], "match": {"attachments": {"max": 0}}}
         ],
     }
-    if template == "form":
+    if template in ("webview", "webview-python"):
+        sample = "web-clock" if template == "webview" else "web-json"
+        # Use the package allowlist so local caches and build outputs never enter a template.
+        doc, files = payload.directory(ROOT / "examples" / sample)
+        doc.update(id=name, name=name, version="0.1.0")
+        doc["commands"][0].update(title=name, keywords=[keyword])
+        root.mkdir()
+        for path, data in files.items():
+            if path != "plugin.json":
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+    elif template == "form":
         sample = ROOT / "examples/live-form"
         fields = json.loads((sample / "plugin.json").read_bytes())
         doc.update(frontend=fields["frontend"], settings=fields["settings"])
@@ -38,9 +50,10 @@ def create(name, template):
         sample = ROOT / "examples/uppercase"
         doc["commands"][0].update(trigger="responsive")
         doc["commands"][0]["match"]["query"] = f"^{keyword}\\s+.+$"
-    source = (sample / "main.py").read_text(encoding="utf-8")
-    root.mkdir()
-    (root / "main.py").write_text(source, encoding="utf-8", newline="\n")
+    if template in ("form", "command"):
+        source = (sample / "main.py").read_text(encoding="utf-8")
+        root.mkdir()
+        (root / "main.py").write_text(source, encoding="utf-8", newline="\n")
     (root / "plugin.json").write_text(
         json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
@@ -111,7 +124,7 @@ def main():
     commands = parser.add_subparsers(dest="operation", required=True)
     new = commands.add_parser("create", help="创建插件目录")
     new.add_argument("id")
-    new.add_argument("--template", choices=("command", "form"), default="command")
+    new.add_argument("--template", choices=("command", "form", "webview", "webview-python"), default="command")
     for key, help_text in [
         ("validate", "校验目录或 .aurix 归档"),
         ("pack", "预览或生成归档"),
