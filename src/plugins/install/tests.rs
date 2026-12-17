@@ -216,3 +216,77 @@ fn b2_packaged_import() {
     }
     store.uninstall(id, true).unwrap();
 }
+
+#[test]
+#[ignore = "requires B3 fixtures and a fresh AURIX_DATA_DIR"]
+fn b3_offline_workers() {
+    let fixtures = PathBuf::from(std::env::var_os("AURIX_B3_FIXTURES").unwrap());
+    let data = PathBuf::from(std::env::var_os("AURIX_DATA_DIR").unwrap());
+    assert!(!data.exists());
+    if cfg!(feature = "packaged") {
+        for key in ["AURIX_PYTHON", "XL_TOOLS_PYTHON", "PYTHONPATH"] {
+            assert!(std::env::var_os(key).is_none());
+        }
+    }
+    let store = Store::new(data.clone());
+    let install =
+        |name: &str| store.install(store.preview(&fixtures.join(format!("{name}.aurix")))?);
+    install("one-1.0.0").unwrap();
+    install("two-1.0.0").unwrap();
+    let root = data.join("empty");
+    fs::create_dir(&root).unwrap();
+    let run = |expected: &[(&str, &str)]| {
+        let (dirs, errors) = store.sources(&mut vec![]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let (registry, errors) = Registry::load_sources(&root, UiRegistry::built_in(), dirs);
+        assert!(errors.is_empty(), "{errors:?}");
+        let tasks: Vec<_> = expected
+            .iter()
+            .map(|(id, result)| {
+                let task = registry
+                    .start(
+                        registry.command_id(id, "run"),
+                        "text".into(),
+                        vec![],
+                        None,
+                        Default::default(),
+                    )
+                    .unwrap();
+                (task, result)
+            })
+            .collect();
+        for (task, expected) in tasks {
+            match task.events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                TaskEvent::Result(s) => assert_eq!(&s, expected),
+                TaskEvent::Error(e) => panic!("{e}"),
+                _ => panic!(),
+            }
+        }
+    };
+    let both = [("b3-one", "1.0"), ("b3-two", "2.0")];
+    run(&both);
+    for (version, reason) in [(3, "缺少"), (4, "间接依赖"), (5, "SHA-256")] {
+        let error = install(&format!("one-{version}.0.0")).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert!(!store.runtime("b3-one", &format!("{version}.0.0")).exists());
+    }
+    let cache = store.runtime("b3-one", "1.0.0");
+    let abi = fs::read_dir(&cache)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(abi.join("shared_demo.py"), "raise RuntimeError('corrupt')").unwrap();
+    run(&both);
+    install("one-2.0.0").unwrap();
+    run(&[("b3-one", "3.0"), ("b3-two", "2.0")]);
+    store
+        .rollback("b3-one", &store.previous("b3-one").unwrap().3)
+        .unwrap();
+    run(&both);
+    store.uninstall("b3-one", true).unwrap();
+    assert!(!cache.exists() && !store.runtime("b3-one", "2.0.0").exists());
+    run(&[("b3-two", "2.0")]);
+    store.uninstall("b3-two", true).unwrap();
+}

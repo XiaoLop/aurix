@@ -51,6 +51,77 @@ class DeveloperTools(unittest.TestCase):
     def pack(self):
         return archive.pack(self.root, *payload.directory(self.root))[0]
 
+    def test_locked_offline_wheels(self):
+        from b3_fixtures import sample
+        from plugin_cli.download import download
+
+        self.doc["backend"]["requirements"] = "requirements.txt"
+        self.save()
+        (self.root / "main.py").write_text("import shared_demo\ndef run(*args): return shared_demo.VALUE")
+        files = sample("1.0")
+        (self.root / "requirements.txt").write_bytes(files["requirements.txt"])
+        (self.root / "wheels").mkdir()
+        with self.assertRaisesRegex(ValueError, "缺少 Wheel"):
+            self.pack()
+        name = next(k for k in files if k.startswith("wheels/"))
+        (self.root / name).write_bytes(files[name])
+        with patch("plugin_cli.download.fetch", side_effect=AssertionError):
+            download(self.root)
+            archive.verify(self.pack())
+        self.assertIn("1.0", self.cli("dev", self.root, "--trust"))
+        (self.root / name).write_bytes(b"broken")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.pack()
+
+    def test_wheel_policy(self):
+        from b3_fixtures import sample
+        from plugin_cli.payload import wheels
+
+        for member in ("../outside.py", "CON.txt", "a:b", "hook.pth", "json.py", "xl_tools_runtime/x.py",
+                       "mod.data/scripts/evil.py", "sitecustomize.py", "sub/path.cmd", "a\\b.py"):
+            with self.subTest(member=member), self.assertRaises(ValueError):
+                wheels.validate(sample("1.0", member=member))
+        for extra in ("Requires-Python: >=4", "Requires-Dist: absent", "Requires-Dist: shared-demo>4",
+                      "Requires-Dist: other @ https://example.invalid"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                wheels.validate(sample("1.0", extra))
+        wheels.validate(sample("1.0", 'Requires-Dist: absent; extra == "optional"'))
+        native = sample("1.0", tag="cp312-cp312-win_amd64")
+        wheels.validate(native, target=(3, 12, 10))
+        for files in (native, sample("1.0", tag="cp314-cp314-win_arm64")):
+            with self.assertRaisesRegex(ValueError, "ABI"):
+                wheels.validate(files, target=(3, 14, 10))
+        lock = sample("1.0")["requirements.txt"]
+        for bad in (lock + lock, lock.replace(b"==", b">="), b"-r other.txt", b"demo==1"):
+            with self.assertRaises(ValueError):
+                wheels.pins(bad)
+
+    def test_controlled_download(self):
+        from b3_fixtures import sample
+        from plugin_cli.download import download
+
+        files = sample("1.0")
+        (self.root / "requirements.txt").write_bytes(files["requirements.txt"])
+        path, data = next((k, v) for k, v in files.items() if k.startswith("wheels/"))
+        record = {"filename": Path(path).name, "digests": {"sha256": hashlib.sha256(data).hexdigest()},
+                  "packagetype": "bdist_wheel", "url": "https://files.pythonhosted.org.example.invalid/x"}
+        with patch("plugin_cli.download.build_opener") as opener:
+            opener.return_value.open.side_effect = TimeoutError()
+            with self.assertRaisesRegex(ValueError, "中断"):
+                download(self.root)
+        with patch("plugin_cli.download.fetch", return_value=json.dumps({"urls": [record]})) as fetch:
+            with self.assertRaisesRegex(ValueError, "未找到"):
+                download(self.root)
+            self.assertEqual(fetch.call_count, 1)
+        record["url"] = "https://files.pythonhosted.org/x"
+        index = json.dumps({"urls": [record]})
+        with patch("plugin_cli.download.fetch", side_effect=[index, b"bad", index, data]):
+            with self.assertRaisesRegex(ValueError, "摘要"):
+                download(self.root)
+            self.assertFalse((self.root / path).exists())
+            download(self.root)
+            self.assertEqual((self.root / path).read_bytes(), data)
+
     def test_shared_host_fixtures(self):
         for case in json.loads((ROOT / "src/plugins/fixtures/invalid.json").read_bytes()):
             data = json.loads(self.path.read_bytes())
