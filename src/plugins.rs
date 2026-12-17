@@ -17,6 +17,7 @@ mod lifecycle;
 pub mod preferences;
 mod scanner;
 mod vault;
+pub(crate) mod webview;
 pub use scanner::Scanner;
 mod manifest;
 pub use aurix_plugin_sdk::{panel, valid_id};
@@ -160,6 +161,7 @@ pub struct Registry {
     additional: Vec<(Source, PathBuf)>,
     root: PathBuf,
     plugins: Vec<Plugin>,
+    webviews: webview::Panels,
     workers: python::WorkerPool,
     revision: u64,
     worker_revisions: HashMap<String, u64>,
@@ -548,6 +550,13 @@ impl Registry {
             };
             let result =
                 Plugin::load_record(&directory, ui, &mut record.id).and_then(|mut plugin| {
+                    // A disabled UI capability must never trigger package recovery or rollback.
+                    if matches!(plugin.manifest.frontend, Frontend::Webview { .. })
+                        && std::env::var_os("AURIX_DISABLE_WEBVIEW").as_deref()
+                            == Some(std::ffi::OsStr::new("1"))
+                    {
+                        return Err("WebView 已关闭，此插件不兼容当前宿主设置".into());
+                    }
                     let id = &plugin.manifest.id;
 
                     if source != Source::BuiltIn && reserved.contains(id) || ids.contains(id) {
@@ -707,6 +716,7 @@ impl Registry {
         self.paused
             .retain(|id| ids.is_some_and(|ids| !ids.contains(&id.as_str())));
         self.update_conflicts();
+        self.webviews.retire(ids);
         self.ui.retire(ids);
         self.workers.retire(ids);
         self.revision = self.revision.wrapping_add(1);

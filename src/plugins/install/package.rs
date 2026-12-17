@@ -6,7 +6,7 @@ use unicode_normalization::UnicodeNormalization;
 
 const MAX: usize = 100 * 1024 * 1024;
 const INDEX: &str = "checksums.json";
-pub(super) fn digest(bytes: &[u8]) -> String {
+pub(in crate::plugins) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 

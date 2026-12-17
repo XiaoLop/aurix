@@ -67,6 +67,9 @@ fn install_panic_log() {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--aurix-webview")) {
+        plugins::webview::process::child();
+    }
     install_panic_log();
     if let Err(error) = platform::packages::enqueue_argument() {
         platform::show_error(&format!("无法接收插件包 {error}"));
@@ -506,6 +509,7 @@ impl eframe::App for Launcher {
             self.plugin_settings.report_reload(report.applied, report.diagnostics.len());
         }
         self.plugins.write().unwrap().collect_crashes();
+        self.plugins.read().unwrap().poll_webviews(ctx);
         self.palette.sync_plugins(&self.plugins.read().unwrap(), ctx);
         let mut pin_request = None;
         for pin in &self.pinned_captures {

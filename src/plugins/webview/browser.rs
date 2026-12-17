@@ -1,0 +1,583 @@
+//! One STA per detached window. All COM references stay on this thread.
+use super::*;
+use std::{cell::Cell, rc::Rc, sync::OnceLock, time::Instant};
+use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        System::Com::*,
+        UI::{Shell::SHCreateMemStream, WindowsAndMessaging::*},
+    },
+    core::{HRESULT, HSTRING, Interface, PCWSTR, PWSTR, w},
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+
+type Fallible<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Create = unsafe extern "system" fn(
+    PCWSTR,
+    PCWSTR,
+    *mut std::ffi::c_void,
+    *mut std::ffi::c_void,
+) -> HRESULT;
+
+fn loader() -> Fallible<Create> {
+    // Load by absolute path only on first use. Keep the loader resident for COM callbacks.
+    static CREATE: OnceLock<std::result::Result<Create, String>> = OnceLock::new();
+    Ok(CREATE
+        .get_or_init(|| {
+            let root = resource_root().map_err(|e| e.to_string())?;
+            let dir = if cfg!(feature = "packaged") {
+                root
+            } else {
+                root.join("assets")
+            };
+            let file = HSTRING::from(dir.join("webview2/WebView2Loader.dll").as_os_str());
+            unsafe {
+                let module = LoadLibraryExW(
+                    file.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+                );
+                if module.is_null() {
+                    return Err("无法加载 WebView2Loader.dll".into());
+                }
+                let proc = GetProcAddress(
+                    module,
+                    c"CreateCoreWebView2EnvironmentWithOptions".as_ptr().cast(),
+                )
+                .ok_or("WebView2Loader 版本错误")?;
+                Ok(std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    Create,
+                >(proc))
+            }
+        })
+        .clone()?)
+}
+struct Apartment;
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() }
+    }
+}
+struct Frame(HWND);
+impl Drop for Frame {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+struct Controller(ICoreWebView2Controller);
+impl Drop for Controller {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.0.Close();
+        }
+    }
+}
+pub(super) struct Profile(PathBuf);
+impl Drop for Profile {
+    fn drop(&mut self) {
+        let mut last = None;
+        for _ in 0..100 {
+            match fs::remove_dir_all(&self.0) {
+                Ok(()) => return,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+                Err(e) => {
+                    last = Some(e);
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+        // A partial recursive removal may already have deleted the marker.
+        let marker = self.0.join(".aurix-session");
+        if let Some(root) = self.0.parent()
+            && let Ok(relative) = marker.strip_prefix(root)
+            && check_path(root, relative).is_ok()
+        {
+            let _ = fs::write(marker, b"C2");
+        }
+        log_diagnostics(&[format!("WebView 临时资料清理失败 {last:?}")]);
+    }
+}
+unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if msg == WM_CLOSE {
+            PostQuitMessage(0);
+            return LRESULT(0);
+        }
+        if msg == WM_DPICHANGED && l.0 != 0 {
+            let r = &*(l.0 as *const RECT);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            return LRESULT(0);
+        }
+        DefWindowProcW(hwnd, msg, w, l)
+    }
+}
+fn frame(win: &Window) -> Fallible<Frame> {
+    let class = w!("AurixWebPanel");
+    unsafe {
+        static REGISTER: OnceLock<u16> = OnceLock::new();
+        if *REGISTER.get_or_init(|| {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                lpszClassName: class,
+                ..Default::default()
+            })
+        }) == 0
+        {
+            return Err("无法注册窗口".into());
+        }
+        let style = if win.resizable {
+            WS_OVERLAPPEDWINDOW
+        } else {
+            WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+        };
+        let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForSystem().max(96);
+        Ok(Frame(CreateWindowExW(
+            Default::default(),
+            class,
+            &HSTRING::from(&win.title),
+            style,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            (win.width * dpi / 96) as i32,
+            (win.height * dpi / 96) as i32,
+            None,
+            None,
+            None,
+            None,
+        )?))
+    }
+}
+fn pump(win: &Window, deadline: Instant) -> Fallible<bool> {
+    unsafe {
+        let mut msg = MSG::default();
+        if win.stop.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        if Instant::now() > deadline {
+            return Err("WebView 初始化超时".into());
+        }
+        match GetMessageW(&mut msg, None, 0, 0).0 {
+            -1 => return Err(windows::core::Error::from_thread().into()),
+            0 => return Ok(false),
+            _ => {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        Ok(true)
+    }
+}
+fn wait<T>(win: &Window, rx: mpsc::Receiver<windows::core::Result<T>>) -> Fallible<T> {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        match rx.try_recv() {
+            Ok(result) => return Ok(result?),
+            Err(mpsc::TryRecvError::Disconnected) => return Err("WebView 初始化失败".into()),
+            Err(mpsc::TryRecvError::Empty) => {
+                if !pump(win, until)? {
+                    return Err("已关闭".into());
+                }
+            }
+        }
+    }
+}
+fn recover_profiles(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for item in entries.flatten() {
+        let name = item.file_name();
+        let Some(id) = name.to_str() else { continue };
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let marker = Path::new(id).join(".aurix-session");
+        if check_path(root, &marker).is_ok()
+            && fs::read(root.join(marker)).is_ok_and(|v| v == b"C2")
+        {
+            let _ = fs::remove_dir_all(item.path());
+        }
+    }
+}
+
+pub(super) fn recover() -> io::Result<()> {
+    let data = crate::platform::data_dir().ok_or(io::ErrorKind::NotFound)?;
+    // One app instance per data root. Only reclaim directories marked by this host.
+    static RECOVER: OnceLock<()> = OnceLock::new();
+    check_path(&data, Path::new("webview")).map_err(io::Error::other)?;
+    RECOVER.get_or_init(|| recover_profiles(&data.join("webview")));
+    Ok(())
+}
+pub(super) fn profile(win: &Window) -> Fallible<Profile> {
+    let data = crate::platform::data_dir().ok_or("缺少数据目录")?;
+    let relative = Path::new("webview").join(win.init["session"].as_str().unwrap());
+    check_path(&data, &relative)?;
+    fs::create_dir_all(data.join("webview"))?;
+    fs::create_dir(data.join(&relative))?;
+    let profile = Profile(data.join(relative));
+    fs::write(profile.0.join(".aurix-session"), b"C2")?;
+    Ok(profile)
+}
+pub(super) fn run(win: &Window) -> Fallible<()> {
+    let create = loader()?;
+    let data = crate::platform::data_dir().ok_or("缺少数据目录")?;
+    let profile = data
+        .join("webview")
+        .join(win.init["session"].as_str().unwrap());
+    // Safety: the STA, HWND and controller outlive all callbacks; drop in reverse order.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let _apartment = Apartment;
+        let frame = frame(win)?;
+        let hwnd = frame.0;
+        if SetTimer(Some(hwnd), 1, 50, None) == 0 {
+            return Err("无法初始化窗口计时器".into());
+        }
+        let (tx, rx) = mpsc::channel();
+        let callback =
+            CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |status, env| {
+                let _ =
+                    tx.send(status.and_then(|_| env.ok_or_else(windows::core::Error::from_thread)));
+                Ok(())
+            }));
+        let folder = HSTRING::from(profile.as_os_str());
+        #[cfg(test)]
+        let missing = HSTRING::from(profile.join("missing-runtime").as_os_str());
+        let runtime = PCWSTR::null();
+        #[cfg(test)]
+        let runtime = if win.init["query"] == "c2-missing-runtime" {
+            PCWSTR(missing.as_ptr())
+        } else {
+            runtime
+        };
+        create(
+            runtime,
+            PCWSTR(folder.as_ptr()),
+            std::ptr::null_mut(),
+            callback.as_raw(),
+        )
+        .ok()?;
+        let env = wait(win, rx)?;
+        let (tx, rx) = mpsc::channel();
+        env.CreateCoreWebView2Controller(
+            hwnd,
+            &CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |status, c| {
+                let _ =
+                    tx.send(status.and_then(|_| c.ok_or_else(windows::core::Error::from_thread)));
+                Ok(())
+            })),
+        )?;
+        let controller = Controller(wait(win, rx)?);
+        let ctl = &controller.0;
+        ctl.cast::<ICoreWebView2Controller4>()?
+            .SetAllowExternalDrop(false)?;
+        let web = ctl.CoreWebView2()?;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        let mut pid = 0;
+        web.BrowserProcessId(&mut pid)?;
+        let raw = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        let browser = (!raw.is_null()).then(|| OwnedHandle::from_raw_handle(raw));
+        let monitor = env.cast::<ICoreWebView2Environment5>()?;
+        let exited = Rc::new(Cell::new(false));
+        let signal = exited.clone();
+        let mut exit_token = 0;
+        monitor.add_BrowserProcessExited(
+            &BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
+                signal.set(true);
+                Ok(())
+            })),
+            &mut exit_token,
+        )?;
+        let ready = configure(win, &web, env)?;
+        let mut bounds = RECT::default();
+        GetClientRect(hwnd, &mut bounds)?;
+        ctl.SetBounds(bounds)?;
+        ctl.SetIsVisible(true)?;
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while pump(
+            win,
+            if ready.0.get() {
+                Instant::now() + Duration::from_secs(60)
+            } else {
+                deadline
+            },
+        )? {
+            let mut rect = RECT::default();
+            GetClientRect(hwnd, &mut rect)?;
+            if rect != bounds {
+                ctl.SetBounds(rect)?;
+                bounds = rect;
+            }
+            if ready.0.get() {
+                for _ in 0..32 {
+                    let Ok(message) = win.outgoing.try_recv() else {
+                        break;
+                    };
+                    web.PostWebMessageAsJson(&HSTRING::from(message.to_string()))?;
+                }
+            }
+        }
+        super::process::emit("closing");
+        let _ = web.remove_WebResourceRequested(ready.1);
+        drop(web);
+        drop(controller);
+        drop(frame);
+        {
+            let until = Instant::now() + Duration::from_secs(9);
+            while Instant::now() < until {
+                if let Some(handle) = &browser {
+                    if WaitForSingleObject(handle.as_raw_handle(), 25) == 0 {
+                        break;
+                    }
+                } else if exited.get() {
+                    break;
+                } else {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            let _ = monitor.remove_BrowserProcessExited(exit_token);
+        }
+    }
+    Ok(())
+}
+
+fn read(
+    get: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>,
+) -> windows::core::Result<String> {
+    let mut raw = PWSTR::null();
+    get(&mut raw)?;
+    Ok(take_pwstr(raw))
+}
+const POLICY: &str = concat!(
+    "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n",
+    "Permissions-Policy: clipboard-read=(), clipboard-write=(), camera=(), microphone=(), geolocation=()\r\n",
+    "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; ",
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin"
+);
+fn configure(
+    win: &Window,
+    web: &ICoreWebView2,
+    env: ICoreWebView2Environment,
+) -> Fallible<(Rc<Cell<bool>>, i64)> {
+    let entry = format!("{}ui/index.html", win.origin);
+    let ready = Rc::new(Cell::new(false));
+    let mut token = 0;
+    let mut resource_token = 0;
+    unsafe {
+        let settings = web.Settings()?.cast::<ICoreWebView2Settings4>()?;
+        settings.SetAreHostObjectsAllowed(false)?;
+        settings.SetAreDevToolsEnabled(false)?;
+        settings.SetAreDefaultContextMenusEnabled(false)?;
+        settings.SetAreDefaultScriptDialogsEnabled(false)?;
+        settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
+        settings.SetIsBuiltInErrorPageEnabled(false)?;
+        settings.SetIsGeneralAutofillEnabled(false)?;
+        settings.SetIsPasswordAutosaveEnabled(false)?;
+        let allowed = entry.clone();
+        let first = Cell::new(true);
+        web.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(a) = args {
+                    a.SetCancel(!first.replace(false) || read(|p| a.Uri(p))? != allowed)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        web.add_FrameNavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(|_, a| {
+                if let Some(a) = a {
+                    a.SetCancel(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        web.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(|_, a| {
+                if let Some(a) = a {
+                    a.SetHandled(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        web.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(|_, a| {
+                if let Some(a) = a {
+                    a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        web.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
+            &DownloadStartingEventHandler::create(Box::new(|_, a| {
+                if let Some(a) = a {
+                    a.SetCancel(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        web.cast::<ICoreWebView2_18>()?
+            .add_LaunchingExternalUriScheme(
+                &LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, a| {
+                    if let Some(a) = a {
+                        a.SetCancel(true)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        web.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(|_, _| {
+                PostQuitMessage(0);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        web.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(|_, _| {
+                PostQuitMessage(0);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        web.cast::<ICoreWebView2_22>()?
+            .AddWebResourceRequestedFilterWithRequestSourceKinds(
+                w!("*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )?;
+        let assets = win.assets.clone();
+        let origin = win.origin.clone();
+        web.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(event) = args else { return Ok(()) };
+                let denied = env.CreateWebResourceResponse(
+                    None,
+                    403,
+                    w!("Blocked"),
+                    w!("Cache-Control: no-store"),
+                )?;
+                event.SetResponse(&denied)?;
+                let request = event.Request()?;
+                let uri = read(|p| request.Uri(p))?;
+                if read(|p| request.Method(p))? != "GET" {
+                    return Ok(());
+                }
+                let Some(path) = uri.strip_prefix(&origin) else {
+                    return Ok(());
+                };
+                let Some(data) = assets.get(path) else {
+                    return Ok(());
+                };
+                let mime = match path.rsplit('.').next().unwrap_or("") {
+                    "html" => "text/html; charset=utf-8",
+                    "js" => "text/javascript; charset=utf-8",
+                    "css" => "text/css; charset=utf-8",
+                    "png" => "image/png",
+                    "jpeg" | "jpg" => "image/jpeg",
+                    "webp" => "image/webp",
+                    "ico" => "image/x-icon",
+                    _ => return Ok(()),
+                };
+                let headers = format!("Content-Type: {mime}\r\n{POLICY}");
+                if let Some(stream) = SHCreateMemStream(Some(data)) {
+                    let response = env.CreateWebResourceResponse(
+                        &stream,
+                        200,
+                        w!("OK"),
+                        &HSTRING::from(headers),
+                    )?;
+                    event.SetResponse(&response)?;
+                }
+                Ok(())
+            })),
+            &mut resource_token,
+        )?;
+        let sdk = include_str!("sdk.js").replace("__AURIX_INIT__", &win.init.to_string());
+        let (tx, rx) = mpsc::channel();
+        web.AddScriptToExecuteOnDocumentCreated(
+            &HSTRING::from(format!(
+                "if(window===top && location.href === {}) {{ {} }}",
+                json!(entry),
+                sdk
+            )),
+            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                move |status, _| {
+                    let _ = tx.send(status);
+                    Ok(())
+                },
+            )),
+        )?;
+        wait(win, rx)?;
+        let page = entry.clone();
+        let incoming = win.incoming.clone();
+        let ctx = win.ctx.clone();
+        let stop = win.stop.clone();
+        let loaded = ready.clone();
+        web.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
+                let (Some(web), Some(a)) = (sender, args) else {
+                    return Ok(());
+                };
+                if stop.load(Ordering::Acquire)
+                    || read(|p| a.Source(p))? != page
+                    || read(|p| web.Source(p))? != page
+                {
+                    return Ok(());
+                }
+                let raw = read(|p| a.WebMessageAsJson(p))?;
+                #[cfg(test)]
+                if raw.starts_with("\"c2-test:") {
+                    super::process::emit(&raw);
+                    return Ok(());
+                }
+                if raw == "\"ready\"" {
+                    loaded.set(true);
+                    return Ok(());
+                }
+                if raw.len() > MAX {
+                    stop.store(true, Ordering::Release);
+                    return Ok(());
+                }
+                if let Ok(req) = serde_json::from_str::<Request>(&raw) {
+                    if incoming.try_send(req).is_err() {
+                        stop.store(true, Ordering::Release);
+                    }
+                    ctx.request_repaint();
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        web.Navigate(&HSTRING::from(entry))?;
+    }
+    Ok((ready, resource_token))
+}

@@ -1,6 +1,14 @@
 use super::*;
 
 #[test]
+fn c2_sensitive_rpc_fields_are_blocked() {
+    let keys = vec!["mock-secret".to_owned()];
+    assert!(contains_secret(&serde_json::json!([{"value":"prefix mock-secret"}]), &keys));
+    assert!(contains_secret(&serde_json::json!({"mock-secret":true}), &keys));
+    assert!(!contains_secret(&serde_json::json!({"text":"safe"}), &keys));
+}
+
+#[test]
 #[ignore = "requires the Python runtime described in README"]
 fn rpc_streams_structured_values_and_recovers_after_cancellation() {
     let fixture = TaskFiles::for_test();

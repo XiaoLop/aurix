@@ -170,7 +170,7 @@ impl Registry {
             }
             let path = path.canonicalize().map_err(|e| e.to_string())?;
             if let Some(data) = crate::platform::data_dir() {
-                for area in ["plugins", "plugin-state", "plugin-staging", "plugin-data"] {
+                for area in ["plugins", "plugin-state", "plugin-staging", "plugin-data", "plugin-runtime", "webview"] {
                     if let Ok(dir) = data.join(area).canonicalize()
                         && path.starts_with(dir)
                     {
@@ -241,7 +241,7 @@ impl Registry {
         self.read_only = true;
         self.ui.retire(None);
         self.workers.retire(None);
-        self.workers.stopped()
+        self.webviews.retire(None) && self.workers.stopped()
     }
 }
 

@@ -515,6 +515,19 @@ struct Pending {
     notify: Box<dyn Fn(WorkerEvent) + Send>,
 }
 
+fn contains_secret(value: &Value, secrets: &[String]) -> bool {
+    if secrets.is_empty() {
+        return false;
+    }
+    let sensitive = |s: &str| secrets.iter().any(|key| !key.is_empty() && s.contains(key));
+    match value {
+        Value::String(s) => sensitive(s),
+        Value::Array(items) => items.iter().any(|v| contains_secret(v, secrets)),
+        Value::Object(items) => items.iter().any(|(k, v)| sensitive(k) || contains_secret(v, secrets)),
+        _ => false,
+    }
+}
+
 fn run_worker(
     plugin_id: &str,
     requests: Arc<Inbox>,
@@ -553,6 +566,12 @@ fn run_worker(
                 }
                 WorkerEvent::Legacy(TaskEvent::Progress(e)) => {
                     WorkerEvent::Legacy(TaskEvent::Progress(payload.redact(&e)))
+                }
+                WorkerEvent::Stream(ref v) | WorkerEvent::RpcResult(ref v)
+                    if contains_secret(v, &payload.sensitive) =>
+                {
+                    request.cancel.store(true, Ordering::Relaxed);
+                    WorkerEvent::Legacy(TaskEvent::Error("已拦截包含密钥的 RPC 响应".into()))
                 }
                 other => other,
             };
@@ -1045,7 +1064,7 @@ impl Drop for TaskFiles {
     }
 }
 
-fn resume_initial_thread(child: &Child) -> io::Result<()> {
+pub(super) fn resume_initial_thread(child: &Child) -> io::Result<()> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
@@ -1072,13 +1091,13 @@ fn resume_initial_thread(child: &Child) -> io::Result<()> {
         entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
         available = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) };
     }
-    Err(io::Error::other("没有找到 Python 进程的初始线程"))
+    Err(io::Error::other("没有找到子进程的初始线程"))
 }
 
-struct ProcessJob(HANDLE);
+pub(super) struct ProcessJob(HANDLE);
 
 impl ProcessJob {
-    fn create() -> io::Result<Self> {
+    pub(super) fn create() -> io::Result<Self> {
         // Close the job before joining pipe readers so inherited pipe handles close too.
         let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if handle.is_null() {
@@ -1101,7 +1120,7 @@ impl ProcessJob {
         Ok(job)
     }
 
-    fn assign(&self, child: &Child) -> io::Result<()> {
+    pub(super) fn assign(&self, child: &Child) -> io::Result<()> {
         if unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) } == 0 {
             return Err(io::Error::last_os_error());
         }

@@ -648,6 +648,11 @@ impl Commands {
             attachments,
             window,
         };
+        match registry.open_webview(&target.id, &target.query, !target.attachments.is_empty(), ctx) {
+            Ok(true) => return Some(PanelMode::Detached),
+            Ok(false) => (),
+            Err(error) => { self.set_notice(error); return None; }
+        }
         if let Some((factory, display)) = registry.frontend(&target.id) {
             if !registry.accepts_attachments(&target.id, &self.attachments(), target.window.as_ref()) {
                 self.set_notice("当前附件已不符合命令条件。".into());

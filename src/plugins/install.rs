@@ -272,7 +272,7 @@ impl Store {
     pub fn install(&self, preview: Preview) -> Result<String> {
         self.commit(preview, |_| Ok(()))
     }
-    fn commit(&self, preview: Preview, checkpoint: impl Fn(&str) -> Result<()>) -> Result<String> {
+    pub(super) fn commit(&self, preview: Preview, checkpoint: impl Fn(&str) -> Result<()>) -> Result<String> {
         let id = preview.id();
         let _lock = self.lock(id)?;
         let old = self.recover(id)?;
