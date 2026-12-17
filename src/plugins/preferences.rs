@@ -210,10 +210,28 @@ impl Payload {
     }
 }
 
+pub(super) fn purge_installed(id: &str, directory: &Path) -> Result<(), String> {
+    let bytes = match fs::read(directory.join("settings.json")) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let saved: Saved = serde_json::from_slice(&bytes).map_err(|_| "配置损坏，请先修复后清除")?;
+    if saved.source != "installed" {
+        return Err("禁止清除其他来源的配置".into());
+    }
+    for (key, version) in saved.secrets {
+        Credential::new(id, &key, &version).delete()?;
+    }
+    Ok(())
+}
+
 impl State {
     pub(super) fn load(m: &Manifest, source: Source, dir: &Path, data: Option<&Path>) -> Self {
         let source = if source == Source::BuiltIn {
             "builtin".to_owned()
+        } else if source == Source::Installed {
+            "installed".to_owned()
         } else {
             format!("{source:?}:{}", dir.display())
         };
@@ -222,7 +240,10 @@ impl State {
             ..Default::default()
         };
         state.saved.source = source.clone();
-        if source == "builtin" {
+        if source == "installed" {
+            state.saved.grants.insert("execute".into());
+        }
+        if source == "builtin" || source == "installed" {
             state.saved.grants.extend(m.permissions.iter().cloned())
         }
         let Some(data) = data else {

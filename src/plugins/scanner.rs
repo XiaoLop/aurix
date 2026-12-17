@@ -119,7 +119,7 @@ impl Scanner {
                     }
                     pending = None;
                     let epoch = generation.load(std::sync::atomic::Ordering::Acquire);
-                    let result = Registry::scan(&root, &ui, &sources);
+                    let result = Registry::scan_managed(&root, &ui, &sources);
                     match &result {
                         Ok((_, errors, _)) => log_diagnostics(errors),
                         Err(e) => log_diagnostics(std::slice::from_ref(e)),

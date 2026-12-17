@@ -49,9 +49,16 @@ impl Credential {
             value.ok_or_else(|| "插件凭据无效，请重新设置。".into())
         }
     }
-    pub fn remove(&self) {
-        unsafe {
-            CredDeleteW(self.0.as_ptr(), CRED_TYPE_GENERIC, 0);
+    pub fn delete(&self) -> Result<(), String> {
+        if unsafe { CredDeleteW(self.0.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(1168) {
+                return Err(format!("删除插件凭据失败 {error}"));
+            }
         }
+        Ok(())
+    }
+    pub fn remove(&self) {
+        let _ = self.delete();
     }
 }

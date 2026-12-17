@@ -169,6 +169,23 @@ impl Registry {
                 return Err("请输入含 plugin.json 的插件绝对目录。".into());
             }
             let path = path.canonicalize().map_err(|e| e.to_string())?;
+            if let Some(data) = crate::platform::data_dir() {
+                for area in ["plugins", "plugin-state", "plugin-staging", "plugin-data"] {
+                    if let Ok(dir) = data.join(area).canonicalize()
+                        && path.starts_with(dir)
+                    {
+                        return Err("不能关联安装或数据目录".into());
+                    }
+                }
+            }
+            if let Ok(m) = read_manifest(&path, &mut None)
+                && self
+                    .discoveries
+                    .iter()
+                    .any(|d| d.source == Source::Installed && d.id.as_deref() == Some(&m.id))
+            {
+                return Err("同 ID 插件已安装，请先卸载".into());
+            }
             if next.iter().any(|(_, p)| p == &path) {
                 return Err("目录已关联。".into());
             }

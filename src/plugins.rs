@@ -478,6 +478,14 @@ impl Registry {
         )
     }
 
+    fn scan_managed(root:&Path,ui:&UiRegistry,additional:&[(Source,PathBuf)])->scanner::Scan{
+        let (mut sources,mut issues)=crate::platform::data_dir().map(|p|install::Store::new(p).sources()).unwrap_or_default();
+        sources.extend_from_slice(additional);
+        let (plugins, errors,records)=Self::scan(root,ui,&sources)?;
+        issues.extend(errors);
+        Ok((plugins,issues,records))
+    }
+
     fn scan(
         root: &Path,
         ui: &UiRegistry,
@@ -594,7 +602,7 @@ impl Registry {
     #[cfg(test)]
     pub fn reload(&mut self) -> ReloadReport {
         self.apply_scan(
-            Self::scan(&self.root, &self.ui, &self.additional),
+            Self::scan_managed(&self.root, &self.ui, &self.additional),
             environment_stamps(&self.root),
         )
     }
