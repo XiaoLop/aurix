@@ -541,15 +541,17 @@ impl Registry {
             Source::Development => 2,
         });
         let mut reserved: HashSet<_> = BUNDLED.iter().map(|item| item.id.clone()).collect();
-        for (source, directory) in inputs {
+        // Parallelize file I/O only. Resolve identities, conflicts and settings in source order.
+        let loaded = scanner::load_records(&inputs, ui);
+        for ((source, directory), (id, loaded)) in inputs.into_iter().zip(loaded) {
             let mut record = Discovery {
                 source,
                 directory: directory.clone(),
-                id: None,
+                id,
                 error: None,
             };
             let result =
-                Plugin::load_record(&directory, ui, &mut record.id).and_then(|mut plugin| {
+                loaded.and_then(|mut plugin| {
                     // A disabled UI capability must never trigger package recovery or rollback.
                     if matches!(plugin.manifest.frontend, Frontend::Webview { .. })
                         && std::env::var_os("AURIX_DISABLE_WEBVIEW").as_deref()

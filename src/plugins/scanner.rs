@@ -10,6 +10,41 @@ use std::{
 
 pub(super) type Scan = Result<(Vec<Plugin>, Vec<String>, Vec<Discovery>), String>;
 
+type Loaded = (Option<String>, Result<Plugin, String>);
+
+pub(super) fn load_records(inputs: &[(Source, PathBuf)], ui: &UiRegistry) -> Vec<Loaded> {
+    let load = |(_, path): &(Source, PathBuf)| {
+        let mut id = None;
+        let plugin = Plugin::load_record(path, ui, &mut id);
+        (id, plugin)
+    };
+    if inputs.len() < 2 {
+        return inputs.iter().map(load).collect();
+    }
+    // Bound the number of simultaneous directory walks even for large installations.
+    let width = inputs.len().div_ceil(4);
+    thread::scope(|scope| {
+        let mut chunks = inputs.chunks(width);
+        let first = chunks.next().unwrap();
+        let pending: Vec<_> = chunks
+            .map(|chunk| {
+                let task = move || chunk.iter().map(load).collect::<Vec<_>>();
+                thread::Builder::new()
+                    .spawn_scoped(scope, task)
+                    .map_err(|_| chunk)
+            })
+            .collect();
+        let mut records: Vec<_> = first.iter().map(load).collect();
+        for result in pending {
+            match result {
+                Ok(handle) => records.extend(handle.join().unwrap()),
+                Err(chunk) => records.extend(chunk.iter().map(load)),
+            }
+        }
+        records
+    })
+}
+
 pub(super) fn fingerprint(root: &Path) -> Result<u64, String> {
     fn visit(path: &Path, h: &mut DefaultHasher) -> io::Result<()> {
         if manifest::is_link(&path.symlink_metadata()?) {
@@ -22,7 +57,15 @@ pub(super) fn fingerprint(root: &Path) -> Result<u64, String> {
             let path = item.path();
             if matches!(
                 name.to_str(),
-                Some("dist" | ".git" | ".venv" | "__pycache__" | ".pytest_cache" | "plugin-data" | ".env")
+                Some(
+                    "dist"
+                        | ".git"
+                        | ".venv"
+                        | "__pycache__"
+                        | ".pytest_cache"
+                        | "plugin-data"
+                        | ".env"
+                )
             ) || path.extension().is_some_and(|ext| ext == "pyc")
             {
                 continue;
