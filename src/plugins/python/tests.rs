@@ -82,6 +82,7 @@ fn execution(entry: PathBuf, command_id: &str, attachments: Vec<Attachment>) -> 
         launch: Launch {
             version: "1.0.0".into(),
             interpreter: interpreter(&runtime_root),
+            packages: None,
             working_dir: runtime_root,
             payload: Default::default(),
             log_path: Some(entry.parent().unwrap().join("plugins.log")),

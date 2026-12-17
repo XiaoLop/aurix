@@ -6,7 +6,8 @@ pub struct BundledPlugin {
 }
 
 pub static BUNDLED: std::sync::LazyLock<Vec<BundledPlugin>> = std::sync::LazyLock::new(|| {
-    serde_json::from_str(include_str!("../plugins/bundled.json")).expect("invalid bundled plugin list")
+    serde_json::from_str(include_str!("../plugins/bundled.json"))
+        .expect("invalid bundled plugin list")
 });
 
 mod capability;
@@ -177,6 +178,7 @@ struct Plugin {
     prefs: preferences::State,
     manifest: Manifest,
     entry: Option<PathBuf>,
+    packages: Option<PathBuf>,
     fingerprint: u64,
 }
 
@@ -185,6 +187,7 @@ impl PartialEq for Plugin {
     fn eq(&self, other: &Self) -> bool {
         self.entry == other.entry
             && self.manifest.id == other.manifest.id
+            && self.packages == other.packages
             && self.fingerprint == other.fingerprint
             && self.prefs == other.prefs
     }
@@ -525,8 +528,7 @@ impl Registry {
             Source::Installed => 1,
             Source::Development => 2,
         });
-        let mut reserved: HashSet<_> = BUNDLED.iter().map(|item| item.id.clone())
-            .collect();
+        let mut reserved: HashSet<_> = BUNDLED.iter().map(|item| item.id.clone()).collect();
         for (source, directory) in inputs {
             let mut record = Discovery {
                 source,
@@ -534,20 +536,40 @@ impl Registry {
                 id: None,
                 error: None,
             };
-            let result = Plugin::load_record(&directory, ui, &mut record.id).and_then(|plugin| {
-                let id = &plugin.manifest.id;
+            let result =
+                Plugin::load_record(&directory, ui, &mut record.id).and_then(|mut plugin| {
+                    let id = &plugin.manifest.id;
 
-                if source != Source::BuiltIn && reserved.contains(id) || ids.contains(id) {
-                    return Err(format!("id: 插件 ID 重复 ({id})"));
-                }
-                if source != Source::BuiltIn
-                    && matches!(plugin.manifest.frontend, Frontend::NativeRust { .. })
-                {
-                    return Err("frontend.kind: 外部插件不能绑定原生 UI".into());
-                }
-                ids.insert(id.clone());
-                Ok(plugin)
-            });
+                    if source != Source::BuiltIn && reserved.contains(id) || ids.contains(id) {
+                        return Err(format!("id: 插件 ID 重复 ({id})"));
+                    }
+                    if source != Source::BuiltIn
+                        && matches!(plugin.manifest.frontend, Frontend::NativeRust { .. })
+                    {
+                        return Err("frontend.kind: 外部插件不能绑定原生 UI".into());
+                    }
+                    if matches!(
+                        plugin.manifest.backend,
+                        Backend::Python {
+                            requirements: Some(_),
+                            ..
+                        }
+                    ) {
+                        if source != Source::Installed {
+                            return Err(
+                                "依赖插件请用 aurix-plugin dev --trust 调试或打包后导入".into()
+                            );
+                        }
+                        let data = directory.ancestors().nth(4).ok_or("安装目录无效")?;
+                        plugin.packages = Some(
+                            data.join("plugin-runtime")
+                                .join(id)
+                                .join(&plugin.manifest.version),
+                        );
+                    }
+                    ids.insert(id.clone());
+                    Ok(plugin)
+                });
             if record.source == Source::BuiltIn {
                 if let Some(id) = &record.id {
                     reserved.insert(id.to_lowercase());
@@ -711,7 +733,11 @@ impl Registry {
 
     pub fn command_icon(&self, id: &CommandId) -> Option<&str> {
         let (plugin, command) = self.command(id).ok()?;
-        command.icon.as_ref().or(plugin.manifest.icon.as_ref())?.to_str()
+        command
+            .icon
+            .as_ref()
+            .or(plugin.manifest.icon.as_ref())?
+            .to_str()
     }
 
     pub fn tools(&self) -> Vec<(String, String, String)> {
@@ -722,7 +748,11 @@ impl Registry {
                         return None;
                     }
                     let key = self.tool_key(&self.command_id(&p.manifest.id, &c.id))?;
-                    Some((key, c.short_title.as_ref().unwrap_or(&c.title).clone(), c.description.clone()))
+                    Some((
+                        key,
+                        c.short_title.as_ref().unwrap_or(&c.title).clone(),
+                        c.description.clone(),
+                    ))
                 })
             })
             .collect()
@@ -1062,7 +1092,8 @@ impl Plugin {
             }
             c.keywords.retain(|k| seen.insert(k.to_lowercase()));
             if let Some(icon) = &c.icon {
-                manifest::check_icon(directory, icon).map_err(|e| format!("commands[{i}].icon: {e}"))?;
+                manifest::check_icon(directory, icon)
+                    .map_err(|e| format!("commands[{i}].icon: {e}"))?;
             }
         }
         if manifest.commands.is_empty() {
@@ -1073,7 +1104,11 @@ impl Plugin {
             let field = |name: &str, reason: &str| {
                 format!("commands[{index}].{name}: {reason} ({})", command.id)
             };
-            if command.short_title.as_ref().is_some_and(|s| s.trim().is_empty()) {
+            if command
+                .short_title
+                .as_ref()
+                .is_some_and(|s| s.trim().is_empty())
+            {
                 return Err(field("shortTitle", "短标题不能为空"));
             }
             if !valid_id(&command.id) {
@@ -1123,6 +1158,7 @@ impl Plugin {
                 prefs: Default::default(),
                 manifest,
                 entry: None,
+                packages: None,
                 fingerprint: scanner::fingerprint(directory)?,
             });
         };
@@ -1143,6 +1179,7 @@ impl Plugin {
             prefs: Default::default(),
             manifest,
             entry: Some(entry),
+            packages: None,
             fingerprint: scanner::fingerprint(directory)?,
         })
     }

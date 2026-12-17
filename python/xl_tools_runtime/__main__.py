@@ -73,6 +73,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--entry", type=Path, required=True)
     parser.add_argument("--packages", type=Path)
+    parser.add_argument("--runtime", type=Path)
     parser.add_argument("--env-file", type=Path, action="append", default=[])
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args()
@@ -81,6 +82,9 @@ def main():
     output = sys.stdout.buffer
     # The SDK and standard library precede the plugin and its private wheels.
     sys.path.append(str(args.entry.parent))
+    if args.runtime:
+        import sysconfig
+        args.packages = args.runtime / f"{sys.implementation.cache_tag}-{sysconfig.get_platform()}"
     if args.packages:
         if not args.packages.is_dir():
             raise PluginError("依赖环境缺失，请刷新插件或重新安装。")

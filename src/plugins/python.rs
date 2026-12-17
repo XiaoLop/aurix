@@ -263,6 +263,7 @@ impl WorkerPool {
             Execution {
                 launch: Launch {
                     interpreter,
+                    packages: plugin.packages.clone(),
                     working_dir,
                     entry: plugin.entry.clone().ok_or("缺少 Python 插件入口。")?,
                     payload,
@@ -418,6 +419,60 @@ impl Inbox {
     }
 }
 
+// Cache only within this host process. Revalidate on restart, ABI change or file drift.
+pub(super) fn prepare_packages(dir: &Path, cache: &Path, sha: &str) -> Result<(), String> {
+    use std::sync::LazyLock;
+    type Prepared = HashMap<PathBuf, (PathBuf, String, u64)>;
+    static READY: LazyLock<Mutex<Prepared>> = LazyLock::new(Default::default);
+    let root = super::resource_root().map_err(|e| e.to_string())?;
+    let exe = interpreter(&root);
+    if !exe.is_absolute() || !exe.is_file() {
+        return Err("依赖准备失败，请检查 Python 解释器".into());
+    }
+    let previous = READY.lock().unwrap().get(cache).cloned();
+    if let Some((path, digest, fingerprint)) = previous
+        && path == exe
+        && digest == sha
+        && super::scanner::fingerprint(cache) == Ok(fingerprint)
+    {
+        return Ok(());
+    }
+    let runtime = root.join("python");
+    let helper = if cfg!(feature = "packaged") {
+        runtime.join("installer")
+    } else {
+        root.join(".venv/Lib/site-packages")
+    };
+    let sdk = if cfg!(feature = "packaged") {
+        runtime.join("packages")
+    } else {
+        runtime
+    };
+    let mut cmd = Command::new(&exe);
+    cmd.env_clear();
+    for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "SystemDrive"] {
+        if let Some(value) = env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    let result = cmd.current_dir(&root).creation_flags(CREATE_NO_WINDOW)
+        .args(["-I", "-S", "-B", "-X", "utf8", "-c",
+            "import sys,runpy;sys.path.extend(sys.argv[1:3]);del sys.argv[1:3];runpy.run_module('xl_tools_runtime.wheels',run_name='__main__')"])
+        .arg(sdk).arg(helper).arg(dir).arg(cache).output().map_err(|e| e.to_string())?;
+    if !result.status.success() {
+        return Err(format!(
+            "离线依赖校验失败，{}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
+    }
+    let fingerprint = super::scanner::fingerprint(cache)?;
+    READY
+        .lock()
+        .unwrap()
+        .insert(cache.to_owned(), (exe, sha.into(), fingerprint));
+    Ok(())
+}
+
 fn interpreter(root: &Path) -> PathBuf {
     if let Some(path) = env::var_os("AURIX_PYTHON").or_else(|| env::var_os("XL_TOOLS_PYTHON")) {
         return PathBuf::from(path);
@@ -433,6 +488,7 @@ fn interpreter(root: &Path) -> PathBuf {
 struct Launch {
     version: String,
     interpreter: PathBuf,
+    packages: Option<PathBuf>,
     working_dir: PathBuf,
     entry: PathBuf,
     payload: Payload,
@@ -726,12 +782,17 @@ impl WorkerProcess {
                 "utf8",
                 "-B",
                 "-u",
+                "-P",
+                "-S",
                 "-m",
                 "xl_tools_runtime",
                 "--worker",
                 "--entry",
             ])
             .arg(&launch.entry);
+        if let Some(cache) = &launch.packages {
+            command.arg("--runtime").arg(cache);
+        }
         let mut child = command
             .current_dir(&launch.working_dir)
             .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)

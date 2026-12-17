@@ -17,7 +17,20 @@ pub(in crate::plugins) struct Package {
 }
 
 fn name_ok(name: &str) -> bool {
-    if name == INDEX {
+    if let Some(file) = name.strip_prefix("wheels/") {
+        return file.len() <= 225
+            && file.ends_with(".whl")
+            && file
+                .as_bytes()
+                .first()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            && file
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-.+!".contains(&c))
+            && file.matches('-').count() >= 4
+            && name_ok(&format!("{file}.txt"));
+    }
+    if name == INDEX || name == "requirements.txt" {
         return true;
     }
     static SENSITIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -200,10 +213,50 @@ impl Package {
         {
             return Err("禁止覆盖内置插件或绑定原生界面".into());
         }
-        let Backend::Python { entry, .. } = &m.backend else {
+        let Backend::Python {
+            entry,
+            requirements,
+            ..
+        } = &m.backend
+        else {
             return Err("安装包只支持 Python 后端".into());
         };
         let mut required = HashSet::from(["plugin.json", INDEX, entry.to_str().ok_or("入口无效")?]);
+        if requirements.is_some() {
+            required.insert("requirements.txt");
+            let mut hashes = HashSet::new();
+            for (path, data) in &files {
+                if path.starts_with("wheels/") {
+                    required.insert(path);
+                    if !hashes.insert(digest(data)) {
+                        return Err("重复 Wheel".into());
+                    }
+                }
+            }
+            let lock = files
+                .get("requirements.txt")
+                .ok_or("缺少 requirements.txt")?;
+            if lock.len() > 1024 * 1024 || !(1..=128).contains(&hashes.len()) {
+                return Err("锁文件超限或缺少离线 Wheel，请重新打包".into());
+            }
+            let text = std::str::from_utf8(lock)
+                .map_err(err)?
+                .trim_start_matches('\u{feff}');
+            for line in text
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            {
+                let (_, hash) = line
+                    .split_once(" --hash=sha256:")
+                    .ok_or("请锁定版本和 SHA-256")?;
+                if !hashes.remove(hash) {
+                    return Err("缺少 Wheel 或 SHA-256 不符，请重新打包".into());
+                }
+            }
+            if !hashes.is_empty() {
+                return Err("包含未锁定 Wheel".into());
+            }
+        }
         for icon in m
             .icon
             .iter()
@@ -229,6 +282,9 @@ impl Package {
                 .chain([name.as_str()])
             {
                 if resources.contains(prefix) {
+                    if name.starts_with("wheels/") || name == "requirements.txt" {
+                        return Err("依赖须由 backend.requirements 声明".into());
+                    }
                     if declared || required.contains(prefix) {
                         return Err(format!("资源重复 {name}"));
                     }

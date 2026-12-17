@@ -47,6 +47,12 @@ impl Preview {
     pub fn version(&self) -> &str {
         &self.package.manifest.version
     }
+    pub fn wheels(&self) -> impl Iterator<Item = &str> {
+        self.package
+            .files
+            .keys()
+            .filter_map(|p| p.strip_prefix("wheels/"))
+    }
     pub fn sha(&self) -> &str {
         &self.package.sha
     }
@@ -74,6 +80,9 @@ impl Store {
     }
     fn stage(&self, id: &str) -> PathBuf {
         self.data.join("plugin-staging").join(id)
+    }
+    fn runtime(&self, id: &str, version: &str) -> PathBuf {
+        self.data.join("plugin-runtime").join(id).join(version)
     }
     fn user(&self, id: &str) -> PathBuf {
         self.data.join("plugin-data").join(id)
@@ -144,6 +153,7 @@ impl Store {
         for v in &p.cleanup {
             if !p.active.iter().chain(&p.previous).any(|r| &r.version == v) {
                 self.remove_dir(&self.versions(id).join(v))?;
+                self.remove_dir(&self.runtime(id, v))?;
             }
         }
         p.cleanup.clear();
@@ -243,6 +253,17 @@ impl Store {
             || matches!(plugin.manifest.frontend, Frontend::NativeRust { .. })
         {
             return Err("版本与安装记录不符".into());
+        }
+        if matches!(
+            plugin.manifest.backend,
+            Backend::Python {
+                requirements: Some(_),
+                ..
+            }
+        ) {
+            let cache = self.runtime(id, &release.version);
+            self.safe(&cache)?;
+            python::prepare_packages(&dir, &cache, &release.sha)?;
         }
         Ok(dir)
     }

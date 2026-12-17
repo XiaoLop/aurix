@@ -137,6 +137,12 @@ impl Packages {
                     ui.small(format!("原来源  {old}"));
                 }
                 ui.small(format!("SHA-256  {}", p.sha()));
+                if p.wheels().next().is_some() {
+                    ui.label("离线依赖（可能包含本机代码，不联网安装）");
+                    for file in p.wheels() {
+                        ui.small(file);
+                    }
+                }
                 ui.label(format!("请求权限  {}", p.permissions().join("、")));
                 for permission in p
                     .permissions()
