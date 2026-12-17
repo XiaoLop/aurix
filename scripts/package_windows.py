@@ -107,6 +107,7 @@ def stage_runtime(stage):
     helper = runtime / "installer"
     shutil.copytree(source, helper / "packaging", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(source.parent / "packaging-25.0.dist-info" / "licenses", helper / "licenses")
+    shutil.copytree(ROOT / "assets/webview2", stage / "payload/webview2")
     stage_plugins(stage / "payload" / "plugins")
     subprocess.run(
         [

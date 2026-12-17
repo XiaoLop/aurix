@@ -22,6 +22,7 @@ WizardStyle=modern
 
 [Files]
 Source: "{#PayloadDir}\aurix.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\webview2\*"; DestDir: "{app}\webview2"; Flags: ignoreversion
 Source: "{#PayloadDir}\python\*"; DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs
 Source: "{#PayloadDir}\plugins\*"; DestDir: "{app}\plugins"; Flags: ignoreversion recursesubdirs
 Source: "{#PayloadDir}\ocr\*"; DestDir: "{app}\ocr"; Flags: ignoreversion recursesubdirs

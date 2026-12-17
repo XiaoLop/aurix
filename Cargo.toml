@@ -16,6 +16,7 @@ edition = "2024"
 packaged = []
 
 [dependencies]
+webview2-com = "=0.39.1"
 sha2 = "0.10"
 unicode-normalization = "0.1"
 crc32fast = "1"
