@@ -119,6 +119,9 @@ fn validate_structure(v: &serde_json::Value, path: &str) -> Result<(), String> {
             if key == "keywords" && val.as_array().is_some_and(Vec::is_empty) {
                 return Err(format!("{field}: 关键词列表不能为空"));
             }
+            if field == "backend.requirements" && val != "requirements.txt" {
+                return Err("backend.requirements: 仅允许 requirements.txt".into());
+            }
             if path == "backend" && v["runtime"] != "python" && key != "runtime"
                 || path == "frontend" && v["kind"] != "native_rust" && key != "kind"
             {

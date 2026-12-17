@@ -251,6 +251,7 @@ enum Frontend {
 enum Backend {
     Python {
         entry: PathBuf,
+        requirements: Option<String>,
         timeout: Option<u64>,
         #[serde(rename = "idleTimeout")]
         idle_timeout: Option<u64>,

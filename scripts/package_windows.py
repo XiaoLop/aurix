@@ -99,6 +99,14 @@ def stage_runtime(stage):
         ignore=shutil.ignore_patterns("__pycache__"),
     )
 
+    # Only the isolated installer helper adds this directory to sys.path.
+    import packaging
+    if packaging.__version__ != "25.0":
+        raise RuntimeError("Use make package with packaging==25.0")
+    source = Path(packaging.__file__).parent
+    helper = runtime / "installer"
+    shutil.copytree(source, helper / "packaging", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(source.parent / "packaging-25.0.dist-info" / "licenses", helper / "licenses")
     stage_plugins(stage / "payload" / "plugins")
     subprocess.run(
         [

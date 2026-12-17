@@ -72,13 +72,19 @@ def dispatch(plugin, request, reporter):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--entry", type=Path, required=True)
+    parser.add_argument("--packages", type=Path)
     parser.add_argument("--env-file", type=Path, action="append", default=[])
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args()
 
     stdin = sys.stdin.buffer
     output = sys.stdout.buffer
-    sys.path.insert(0, str(args.entry.parent))
+    # The SDK and standard library precede the plugin and its private wheels.
+    sys.path.append(str(args.entry.parent))
+    if args.packages:
+        if not args.packages.is_dir():
+            raise PluginError("依赖环境缺失，请刷新插件或重新安装。")
+        sys.path.append(str(args.packages))
     plugin = None
     while True:
         try:

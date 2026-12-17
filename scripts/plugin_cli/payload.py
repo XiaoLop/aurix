@@ -2,10 +2,20 @@
 
 import re
 import stat
+import sys
 import unicodedata
 from pathlib import PurePosixPath
 
-from .manifest import check_python, manifest
+from .manifest import ROOT, check_python, manifest
+
+sys.path.insert(0, str(ROOT / "python"))
+from xl_tools_runtime import wheels
+
+TARGET = (3, 14, 10)
+
+
+def dependency(name):
+    return name == "requirements.txt" or bool(re.fullmatch(r"wheels/[a-zA-Z0-9_][a-zA-Z0-9_.+!-]{0,220}\.whl", name))
 
 MAX_FILES = 5000
 MAX_EXPANDED = 500 * 1024**2
@@ -68,6 +78,9 @@ def check_name(name):
 
 
 def check_file(name):
+    if dependency(name) and name.count("-") >= 4:
+        check_name(name[7:])
+        return
     check_name(name)
     if name != "plugin.json" and PurePosixPath(name).name.casefold() == "plugin.json":
         raise ValueError(f"只允许根目录包含 plugin.json，发现 {name}")
@@ -94,6 +107,15 @@ def declarations(doc):
 
 def check_payload(doc, files):
     required, resources = declarations(doc)
+    deps = {name for name in files if dependency(name)}
+    modules = set()
+    if "requirements" in doc["backend"]:
+        if "requirements.txt" not in deps:
+            raise ValueError("缺少 requirements.txt")
+        required.update(deps)
+        modules = wheels.validate(files, target=TARGET)
+    elif deps:
+        raise ValueError("未声明 backend.requirements")
     for name in sorted(required - files.keys()):
         raise ValueError(f"缺少入口或清单文件 {name}")
     # Track path prefixes too, so A/x and a/y cannot merge on Windows.
@@ -101,7 +123,8 @@ def check_payload(doc, files):
     used = set()
     paths = set(resources)
     for name in files:
-        check_file(name)
+        if name != "requirements.txt":
+            check_file(name)
         parts = name.split("/")
         matches = 0
         for i in range(1, len(parts) + 1):
@@ -115,7 +138,7 @@ def check_payload(doc, files):
             raise ValueError(f"未声明或重复纳入资源 {name}")
     if missing := paths - used:
         raise ValueError(f"缺少资源或目录为空 {min(missing)}")
-    check_python(files, doc["backend"]["entry"])
+    check_python(files, doc["backend"]["entry"], modules)
 
 
 def inspect_path(path):
@@ -151,7 +174,8 @@ def directory(root):
 
     def add(path, name, recursive=False):
         nonlocal total
-        check_name(name)
+        if not dependency(name):
+            check_name(name)
         meta = inspect_path(path)
         if stat.S_ISDIR(meta.st_mode):
             if not recursive:
@@ -159,7 +183,8 @@ def directory(root):
             for child in path.iterdir():
                 add(child, f"{name}/{child.name}", True)
             return
-        check_file(name)
+        if name != "requirements.txt":
+            check_file(name)
         if name in files:
             if recursive and name in required:
                 return
@@ -183,5 +208,9 @@ def directory(root):
         add(exact_path(root, name), name)
     for name in resources:
         add(exact_path(root, name), name, True)
+    if "requirements" in doc["backend"]:
+        add(exact_path(root, "requirements.txt"), "requirements.txt")
+        for item in exact_path(root, "wheels").iterdir():
+            add(item, "wheels/" + item.name)
     check_payload(doc, files)
     return doc, files

@@ -111,9 +111,6 @@ def manifest(data):
     backend, frontend = doc.get("backend"), doc.get("frontend")
     if isinstance(frontend, dict) and frontend.get("kind") == "webview":
         raise ValueError("frontend.kind 暂不支持 WebView")
-    for obj in (doc, backend):
-        if isinstance(obj, dict) and obj.keys() & {"dependencies", "requirements", "wheels", "packages"}:
-            raise ValueError("B1 仅支持标准库，暂不支持 requirements 或其他依赖声明")
     error = next(VALIDATOR.iter_errors(doc), None)
     if error:
         raise ValueError(f"plugin.json {error.json_path} 不符合清单规则 {error.validator}")
@@ -154,7 +151,7 @@ def manifest(data):
     return doc
 
 
-def check_python(files, entry):
+def check_python(files, entry, dependencies):
     """Inspect imports without importing the submitted code."""
     base = PurePosixPath(entry).parent
     modules = set()
@@ -162,7 +159,7 @@ def check_python(files, entry):
         path = PurePosixPath(name)
         if path.suffix.lower() == ".py" and path.is_relative_to(base):
             modules.add(path.relative_to(base).with_suffix("").parts[0])
-    allowed = modules | sys.stdlib_module_names | {"xl_tools_runtime"}
+    allowed = dependencies | modules | sys.stdlib_module_names | {"xl_tools_runtime"}
     for name, data in files.items():
         if not name.lower().endswith(".py"):
             continue
@@ -194,5 +191,5 @@ def check_python(files, entry):
             for module in imports:
                 if module.split(".")[0] not in allowed:
                     raise ValueError(
-                        f"{name} 第 {node.lineno} 行缺少 {module}，请声明本地 resources，B1 不支持第三方依赖"
+                        f"{name} 第 {node.lineno} 行缺少 {module}，请声明本地 resources，或锁定第三方依赖"
                     )

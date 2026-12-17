@@ -51,7 +51,7 @@ def verify(path):
             raise ValueError("文件数量超限")
         for info in archive.infolist():
             name = info.orig_filename
-            if name != INDEX:
+            if name not in (INDEX, "requirements.txt"):
                 payload.check_file(name)
             if name in files:
                 raise ValueError(f"归档重名 {name}")

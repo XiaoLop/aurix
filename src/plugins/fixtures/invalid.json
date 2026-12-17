@@ -74,6 +74,6 @@
   {"path": "resources", "value": ["assets", "assets"]},
   {"path": "resources", "value": ["D:/outside"]},
   {"path": "resources", "value": ["a\\b"]},
-  {"path": "backend.requirements", "value": "requirements.txt"},
+  {"path": "backend.requirements", "value": "../requirements.txt"},
   {"path": "frontend", "value": {"kind": "webview", "entry": "index.html"}}
 ]

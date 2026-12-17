@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["jsonschema==4.26.0", "semver==3.0.4", "pydantic-core==2.50.5"]
+# dependencies = ["packaging==25.0", "jsonschema==4.26.0", "semver==3.0.4", "pydantic-core==2.50.5"]
 # ///
 """Run via uv run scripts/test_plugin_cli.py without installing tools into the Worker."""
 

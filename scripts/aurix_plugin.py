@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["jsonschema==4.26.0", "semver==3.0.4", "pydantic-core==2.50.5"]
+# dependencies = ["packaging==25.0", "jsonschema==4.26.0", "semver==3.0.4", "pydantic-core==2.50.5"]
 # ///
 """Developer-only entry point. Run with uv run scripts/aurix_plugin.py."""
 
@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -46,7 +47,7 @@ def create(name, template):
     return root
 
 
-def run_dev(root, doc, args):
+def run_dev(root, doc, args, files, cache):
     if not args.trust:
         print(f"将此目录关联到「插件与密钥」并授权即可热重载，或加 --trust 执行一次本地调试。\n{root}")
         return
@@ -66,6 +67,10 @@ def run_dev(root, doc, args):
     env = {k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP"}}
     # Direct invocation deliberately bypasses candidate matching, never loading user preferences.
     print("仅调试可信代码，Python 无沙箱。使用清单默认值。", flush=True)
+    extra = []
+    if "requirements" in doc["backend"]:
+        payload.wheels.validate(files, cache)
+        extra = ["--packages", str(cache)]
     result = subprocess.run(
         [
             sys.executable,
@@ -77,6 +82,7 @@ def run_dev(root, doc, args):
             str(ROOT / "python"),
             "--entry",
             str(entry),
+            *extra,
         ],
         check=False,
         cwd=root,
@@ -107,7 +113,10 @@ def main():
     ]:
         cmd = commands.add_parser(key, help=help_text)
         cmd.add_argument("path", type=Path, nargs="?", default=Path.cwd())
+        if key != "dev":
+            cmd.add_argument("--target-python", choices=["embedded", "current"], default="embedded")
         if key == "pack":
+            cmd.add_argument("--download", action="store_true", help="允许从 PyPI 补齐锁定 Wheel")
             cmd.add_argument("--dry-run", action="store_true", help="仅预览文件和摘要")
         if key == "dev":
             cmd.add_argument("--command", help="命令 ID，默认第一条")
@@ -115,6 +124,11 @@ def main():
             cmd.add_argument("--trust", action="store_true", help="确认可信并以当前用户身份运行，无沙箱")
     args = parser.parse_args()
     path = (create(args.id, args.template) if args.operation == "create" else args.path).absolute()
+    if args.operation == "dev" or getattr(args, "target_python", None) == "current":
+        payload.TARGET = None
+    if getattr(args, "download", False):
+        from plugin_cli.download import download
+        download(path)
     if args.operation == "validate" and path.is_file():
         doc, files = archive.verify(path)
     else:
@@ -126,7 +140,8 @@ def main():
         target, sha = archive.pack(path, doc, files)
         print(f"SHA-256 {sha}  {target}")
     if args.operation == "dev":
-        run_dev(path, doc, args)
+        with tempfile.TemporaryDirectory() as cache:
+            run_dev(path, doc, args, files, Path(cache))
 
 
 if __name__ == "__main__":
