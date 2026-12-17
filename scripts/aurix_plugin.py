@@ -49,6 +49,9 @@ def create(name, template):
 
 def run_dev(root, doc, args, files, cache):
     if not args.trust:
+        if "requirements" in doc["backend"]:
+            print("依赖插件请加 --trust 调试，或打包后导入宿主。")
+            return
         print(f"将此目录关联到「插件与密钥」并授权即可热重载，或加 --trust 执行一次本地调试。\n{root}")
         return
     command = args.command or doc["commands"][0]["id"]
@@ -128,6 +131,13 @@ def main():
         payload.TARGET = None
     if getattr(args, "download", False):
         from plugin_cli.download import download
+        from plugin_cli.manifest import manifest
+        if args.dry_run:
+            parser.error("--dry-run 不允许同时下载文件")
+        payload.inspect_path(path)
+        with payload.exact_path(path, "plugin.json").open("rb") as stream:
+            if "requirements" not in manifest(stream.read(payload.MAX_MANIFEST + 1))["backend"]:
+                parser.error("请先声明 backend.requirements")
         download(path)
     if args.operation == "validate" and path.is_file():
         doc, files = archive.verify(path)

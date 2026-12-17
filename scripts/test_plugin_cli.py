@@ -77,7 +77,7 @@ class DeveloperTools(unittest.TestCase):
         from b3_fixtures import sample
         from plugin_cli.payload import wheels
 
-        for member in ("../outside.py", "CON.txt", "a:b", "hook.pth", "json.py", "xl_tools_runtime/x.py",
+        for member in ("../outside.py", "CON.txt", "a:b", "hook.pth", "fake.pyd", "json.py", "xl_tools_runtime/x.py",
                        "mod.data/scripts/evil.py", "sitecustomize.py", "sub/path.cmd", "a\\b.py"):
             with self.subTest(member=member), self.assertRaises(ValueError):
                 wheels.validate(sample("1.0", member=member))
@@ -95,6 +95,22 @@ class DeveloperTools(unittest.TestCase):
         for bad in (lock + lock, lock.replace(b"==", b">="), b"-r other.txt", b"demo==1"):
             with self.assertRaises(ValueError):
                 wheels.pins(bad)
+
+    def test_cache_reuse_and_repair(self):
+        from b3_fixtures import sample
+        from plugin_cli.payload import wheels
+
+        cache = self.base / "cache"
+        (self.root / "wheels").mkdir()
+        for name, data in sample("1.0").items():
+            (self.root / name).write_bytes(data)
+        wheels.prepare(self.root, cache)
+        module = next(cache.glob("*/shared_demo.py"))
+        with patch.object(wheels.tempfile, "TemporaryDirectory", side_effect=AssertionError):
+            wheels.prepare(self.root, cache)
+        module.write_bytes(b"broken")
+        wheels.prepare(self.root, cache)
+        self.assertIn(b"1.0", module.read_bytes())
 
     def test_controlled_download(self):
         from b3_fixtures import sample

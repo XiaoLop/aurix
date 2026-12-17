@@ -47,9 +47,13 @@ def download(root):
         for file in index["urls"]:
             name, url = file["filename"], file["url"]
             parsed = urlsplit(url)
-            if (file["digests"]["sha256"] != digest or file["packagetype"] != "bdist_wheel"
-                    or parsed.scheme != "https" or parsed.netloc != "files.pythonhosted.org"
-                    or not dependency("wheels/" + name)):
+            if (
+                file["digests"]["sha256"] != digest
+                or file["packagetype"] != "bdist_wheel"
+                or parsed.scheme != "https"
+                or parsed.netloc != "files.pythonhosted.org"
+                or not dependency("wheels/" + name)
+            ):
                 continue
             data = fetch(url, remaining)
             if hashlib.sha256(data).hexdigest() != digest:

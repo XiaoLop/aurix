@@ -14,7 +14,9 @@ def sample(version, extra="", member="shared_demo.py", tag="py3-none-any"):
     with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(member, f"VALUE = '{version}'\n")
         archive.writestr(f"{info}/WHEEL", f"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: {tag}\n")
-        archive.writestr(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: shared-demo\nVersion: {version}\n{extra}\n")
+        archive.writestr(
+            f"{info}/METADATA", f"Metadata-Version: 2.1\nName: shared-demo\nVersion: {version}\n{extra}\n"
+        )
     # Windows zipfile normalizes backslashes when writing, so restore the raw test name.
     data = stream.getvalue().replace(member.replace("\\", "/").encode(), member.encode())
     lock = f"shared-demo=={version} --hash=sha256:{hashlib.sha256(data).hexdigest()}\n"
@@ -26,13 +28,20 @@ def generate(folder):
 
     folder.mkdir(parents=True, exist_ok=True)
     for plugin, version, dep, fault in [
-        ("one", "1.0.0", "1.0", ""), ("two", "1.0.0", "2.0", ""),
-        ("one", "2.0.0", "3.0", ""), ("one", "3.0.0", "4.0", "missing"),
-        ("one", "4.0.0", "4.0", "indirect"), ("one", "5.0.0", "4.0", "hash"),
+        ("one", "1.0.0", "1.0", ""),
+        ("two", "1.0.0", "2.0", ""),
+        ("one", "2.0.0", "3.0", ""),
+        ("one", "3.0.0", "4.0", "missing"),
+        ("one", "4.0.0", "4.0", "indirect"),
+        ("one", "5.0.0", "4.0", "hash"),
     ]:
-        doc = {"id": "b3-" + plugin, "name": plugin, "version": version,
-               "backend": {"runtime": "python", "entry": "main.py", "requirements": "requirements.txt"},
-               "commands": [{"id": "run", "title": "Run", "match": {"query": ".+"}}]}
+        doc = {
+            "id": "b3-" + plugin,
+            "name": plugin,
+            "version": version,
+            "backend": {"runtime": "python", "entry": "main.py", "requirements": "requirements.txt"},
+            "commands": [{"id": "run", "title": "Run", "match": {"query": ".+"}}],
+        }
         files = sample(dep, "Requires-Dist: absent>=1" if fault == "indirect" else "")
         files["main.py"] = b"""import shared_demo, json, xl_tools_runtime, sys
 from importlib.util import find_spec
