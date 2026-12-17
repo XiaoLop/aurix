@@ -1,6 +1,6 @@
 # C1 · 本地 JSON 树形编辑器
 
-仅供 Windows x64 技术验证。正式应用、插件清单和 .aurix 加载器没有 WebView 入口。本目录无需 Node.js。请只用合成数据测试。
+本页的 C1 原型仅供 Windows x64 技术验证。正式插件请参阅 [C2 开发指南](../../docs/plugin-webview.md)，正式版窗口进程复测见 [C2 验收记录](../../plans/plugin-system-c2-acceptance.md)。本目录无需 Node.js。请只用合成数据测试。
 
 ## 运行
 

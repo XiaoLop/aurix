@@ -28,6 +28,16 @@ cargo test --release --locked --bin aurix c2_installed_windows -- --ignored --no
 
 安装布局另用 cargo test --release --locked --features packaged --bin aurix --no-run。把测试 EXE 复制到临时 payload，与 python、plugins、ocr、webview2 同级。清除 AURIX_PYTHON、XL_TOOLS_PYTHON、PYTHONPATH，将 PATH 限为 System32，换新数据目录，执行该 EXE 的 c2_installed_windows --ignored --nocapture。测试用例故意在更新指针切换前触发一次被捕获的 panic，需以最终测试结果及旧版重启断言判断。运行时缺失用不存在的固定 Runtime 目录触发真实加载错误 0x80070002，不卸载系统组件。
 
+### 正式窗口进程复测
+
+在仓库根目录执行以下命令，参数指向带有 webview2 子目录的发布布局中的程序。
+
+~~~powershell
+python scripts/webview_lab/c2_release.py "发布目录/aurix.exe"
+~~~
+
+本次运行通过。脚本只对子进程设置不存在的 WEBVIEW2_BROWSER_EXECUTABLE_FOLDER，确认返回错误并以非零状态退出，实测为 0x80070002。随后恢复默认发现方式，连续两次打开时钟，核对页面请求的会话和参数，按随机标题定位窗口并核对所属 PID。在保持输入管道打开时发送 WM_CLOSE，两轮均收到 closing 且进程正常退出。该脚本直接驱动窗口进程，未验证主界面弹窗或实际鼠标点击。
+
 ## 结果
 
 | 检查 | 结果 |
