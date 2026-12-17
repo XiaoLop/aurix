@@ -28,7 +28,7 @@
 | Python 返回结果 | none | python | 计算、文本转换、预览 | 文件夹或 .aurix |
 | Python 声明面板 | declarative | python | 表单、批处理、查询 | 文件夹或 .aurix |
 | Rust 原生 UI | native_rust | python / rust / none | 翻译、二维码、深度系统集成 | 随应用编译和发布 |
-| WebView2 | webview | python / none | 富文本、树形编辑器、图表 | 后续阶段发布静态页面和可选 Python |
+| WebView2 | webview | python / none | 富文本、树形编辑器、图表 | C1 已验证独立窗口，正式清单待 C2 |
 
 开发者优先从第一行开始。需要控件时使用声明式 UI。遇到现有组件无法表达的复杂交互再评估 WebView。用户包不能绑定内置原生工厂或注册 Rust 后端。
 
@@ -277,7 +277,7 @@ B3 实现见[验收记录](plugin-system-b3-acceptance.md)。 `requirements.txt`
 
 ### WebView2
 
-仅在用户打开面板后创建实例。清单片段如下，独立窗口优先验证。
+[C1 原型](plugin-system-c1-acceptance.md)仅在测试宿主运行，按需创建独立窗口。以下为 C2 拟议清单，当前正式加载器与打包工具仍拒绝 webview。
 
 ```json
 {

@@ -147,7 +147,7 @@ settings = get_settings()  # 只读映射，多选返回元组
 - 旧清单删除 `schemaVersion` 和 `priority`，补齐 `name` 与 SemVer `version`。原顶层 `runtime`、`entry` 移入 `backend`。返回视图的 Python 插件指定 `frontend.kind` 为 `declarative`。保留插件和命令 ID 可继续使用原快捷键。
 - `description`、`author`、`category`、`icon`、HTTPS `homepage`、SemVer `minAppVersion` 可选。命令可有自己的 `icon`。图标可以使用 `builtin:languages`、`builtin:qr`、`builtin:terminal`、`builtin:code`。命令优先使用自己的图标，缺省继承插件图标。包内图标路径仍校验相对路径和链接，目前显示通用图标。命令可用 `shortTitle` 设置快捷工具和网址附件候选的短标题。
 - [JSON Schema](plugin.schema.json)用于编辑器结构检查。安装开发依赖 `jsonschema` 后执行 `python scripts/check_plugin_schema.py`。文件存在性、原生工厂、版本兼容、命令引用、正则语义等由宿主最终校验。
-- 发现记录区分内置、已安装和开发目录。启动时加载内置插件、已校验的用户安装版本与已关联的开发目录。可[安装、更新和回退本地包](plugin-packaging.md#安装与版本管理)。WebView 尚未开放。未知字段会导致该插件加载失败。
+- 发现记录区分内置、已安装和开发目录。启动时加载内置插件、已校验的用户安装版本与已关联的开发目录。可[安装、更新和回退本地包](plugin-packaging.md#安装与版本管理)。WebView 尚未开放，开发者可单独运行 [C1 编辑器实验](../scripts/webview_lab/README.md)。未知字段会导致该插件加载失败。
 
 插件 ID 在注册表中唯一，长度为 1–64 个字符，使用小写 ASCII 字母、数字、连字符和下划线，以字母或数字开头。不能使用 Windows 设备名（`con`、`prn`、`aux`、`nul`、`com1` 至 `com9`、`lpt1` 至 `lpt9`）。命令 ID 在插件内唯一，可使用大小写 ASCII 字母、数字、连字符和下划线。`entry` 指向插件目录内的 Python 文件。
 
