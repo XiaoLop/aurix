@@ -12,7 +12,8 @@ impl PluginSettings {
         let path = d.directory.to_string_lossy();
 
         ui.horizontal(|ui| {
-            ui.add_sized(
+            row_label(
+                ui,
                 [ui.available_width() - 50., 28.],
                 egui::Label::new(
                     RichText::new(info.as_ref().map_or(id, |i| i.name))
@@ -111,11 +112,11 @@ impl PluginSettings {
             );
         }
         if let Some(i) = &info {
-            if i.prefs.error.is_some()
+            let configurable = i.prefs.error.is_some()
                 || !i.fields.is_empty()
                 || !i.permissions.is_empty()
-                || d.source != Source::BuiltIn
-            {
+                || d.source != Source::BuiltIn;
+            if configurable {
                 if !i.fields.is_empty() {
                     ui.strong("配置");
                 }
@@ -124,19 +125,21 @@ impl PluginSettings {
             if i.paused {
                 status_banner(ui, Err("一分钟内进程异常退出三次，已暂停调用。"));
             }
-            ui.collapsing("插件信息", |ui| {
-                ui.label(id);
-                ui.label(path.as_ref());
-                for (key, title, words, desc) in &i.commands {
-                    ui.label(RichText::new(format!("{title}  ·  {key}")).color(TEXT));
-                    if !desc.is_empty() {
-                        ui.small(*desc);
+            egui::CollapsingHeader::new("插件信息")
+                .default_open(!configurable)
+                .show(ui, |ui| {
+                    ui.label(id);
+                    ui.label(path.as_ref());
+                    for (key, title, words, desc) in &i.commands {
+                        ui.label(RichText::new(format!("{title}  ·  {key}")).color(TEXT));
+                        if !desc.is_empty() {
+                            ui.small(*desc);
+                        }
+                        if !words.is_empty() {
+                            ui.small(format!("关键词  {}", words.join("、")));
+                        }
                     }
-                    if !words.is_empty() {
-                        ui.small(format!("关键词  {}", words.join("、")));
-                    }
-                }
-            });
+                });
         } else {
             ui.label(path.as_ref());
         }

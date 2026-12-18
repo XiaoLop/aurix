@@ -47,7 +47,8 @@ impl PluginSettings {
             ui.push_id(&d.directory, |ui| {
                 let expanded = self.in_detail && self.selected.as_ref() == Some(&d.directory);
                 ui.horizontal(|ui| {
-                    let title = ui.add_sized(
+                    let title = row_label(
+                        ui,
                         [ui.available_width() - 76., 26.],
                         egui::Label::new(RichText::new(i.name).strong()).truncate(),
                     );
@@ -75,7 +76,8 @@ impl PluginSettings {
                     }
                     for f in i.fields.iter().filter(|f| f.kind == Type::Secret) {
                         ui.horizontal(|ui| {
-                            ui.add_sized(
+                            row_label(
+                                ui,
                                 [ui.available_width() - 80., 22.],
                                 egui::Label::new(&f.label).truncate(),
                             )

@@ -19,6 +19,19 @@ use super::{
     section_card, status_banner,
 };
 
+// Reserve space for a trailing action without centering short labels.
+fn row_label(ui: &mut Ui, size: [f32; 2], label: egui::Label) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        size.into(),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(size.into());
+            ui.add(label)
+        },
+    )
+    .inner
+}
+
 pub enum PluginSettingsAction {
     Provider(String),
     Toggle(String, bool),
@@ -219,7 +232,8 @@ impl PluginSettings {
             };
             let mut dismiss = false;
             ui.horizontal(|ui| {
-                ui.add_sized(
+                row_label(
+                    ui,
                     [ui.available_width() - 42., 24.],
                     egui::Label::new(RichText::new(text).color(color)).truncate(),
                 )

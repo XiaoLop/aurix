@@ -66,7 +66,8 @@ impl PluginSettings {
             ui.push_id(&d.directory, |ui| {
                 ui.horizontal(|ui| {
                     let label = registry.details(d).map_or("未加载", |i| i.name);
-                    ui.add_sized(
+                    row_label(
+                        ui,
                         [ui.available_width() - 100., 28.],
                         egui::Label::new(RichText::new(label).strong()).truncate(),
                     )
