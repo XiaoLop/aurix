@@ -240,3 +240,15 @@ impl Packages {
         });
     }
 }
+
+#[cfg(test)]
+#[test]
+fn package_result_is_ready_when_launcher_wakes() {
+    let (tx, rx) = mpsc::channel();
+    let mut packages = Packages::new(move || tx.send(()).unwrap());
+    packages.start(|| Err("preview failed".into()));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    packages.poll();
+    assert!(!packages.waiting());
+    assert_eq!(packages.message, Some(Err("preview failed".into())));
+}

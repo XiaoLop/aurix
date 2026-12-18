@@ -742,7 +742,11 @@ fn a2_development_watcher_persists_debounces_and_detaches() {
     let dev = temp.path().join("dev");
     let mut settings = crate::storage::Settings::open(temp.path().join("settings.db")).unwrap();
     let (mut r, _) = Registry::restore(&root, Some(&settings));
-    let scanner = Scanner::new(&r, || {}).unwrap();
+    let (wake, ready) = std::sync::mpsc::channel();
+    let scanner = Scanner::new(&r, move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
     r.development(Some(&mut settings), dev.clone(), true)
         .unwrap();
     scanner.request(&r);
@@ -755,10 +759,12 @@ fn a2_development_watcher_persists_debounces_and_detaches() {
         }
         panic!("scanner timeout")
     };
+    ready.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     assert_eq!(wait(&mut r).changed, ["dev"]);
     assert!(Registry::restore(&root, Some(&settings)).0.available("dev"));
     fs::write(dev.join("helper.py"), "value=2").unwrap();
     fs::write(dev.join("helper.py"), "value=3").unwrap();
+    ready.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     assert_eq!(wait(&mut r).changed, ["dev"]);
     r.development(Some(&mut settings), dev.canonicalize().unwrap(), false)
         .unwrap();

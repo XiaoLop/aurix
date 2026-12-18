@@ -902,3 +902,63 @@ fn appearance_defaults_and_all_toggles_round_trip() {
     changed.save(&mut settings).unwrap();
     assert_eq!(Appearance::load(&settings).unwrap(), changed);
 }
+
+#[cfg(test)]
+#[test]
+fn settings_accepts_clicks_and_escape_without_another_root_frame() {
+    use std::sync::{Arc, Mutex};
+    let ctx = Context::default();
+    ctx.set_embed_viewports(false);
+    let center = Arc::new(Mutex::new(SettingsCenter {
+        open: true,
+        focus: true,
+        ..Default::default()
+    }));
+    let id = SettingsCenter::viewport_id();
+    let output = ctx.run(Default::default(), |ctx| {
+        let state = center.clone();
+        center.lock().unwrap().register(ctx, move |ctx| {
+            state.lock().unwrap().show(ctx, |_, _| {});
+        });
+    });
+    let draw = output.viewport_output[&id].viewport_ui_cb.as_ref().unwrap();
+    // Only the child receives frames after the launcher has gone into hiding.
+    let frame = |events| {
+        let mut input = egui::RawInput {
+            viewport_id: id,
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, WINDOW_SIZE)),
+            events,
+            ..Default::default()
+        };
+        input.viewports.entry(id).or_default().parent = Some(ViewportId::ROOT);
+        ctx.run(input, |ctx| draw(ctx))
+    };
+    let first = frame(vec![]);
+    for expected in [SettingsSection::Shortcuts, SettingsSection::Plugins] {
+        let pos = first.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == expected.title() => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
+            _ => None,
+        }).expect("sidebar label");
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        let selected = center.lock().unwrap().section;
+        assert_eq!(selected.title(), expected.title());
+    }
+    frame(vec![egui::Event::Key {
+        key: Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    assert!(!center.lock().unwrap().is_open());
+}
