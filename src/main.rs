@@ -897,7 +897,7 @@ impl Launcher {
             Some(ui::Action::Image(action)) => self.run_image_action(action, ctx, now),
             Some(ui::Action::OpenSettings | ui::Action::ManageTools) => {
                 if matches!(action, Some(ui::Action::ManageTools)) {
-                    self.settings_center.select_tools();
+                    self.settings_center.select_tools(&mut self.plugin_settings);
                 }
                 self.appearance_settings.refresh_startup();
                 if !self.settings_center.is_open() {
@@ -995,7 +995,7 @@ impl Launcher {
         let revision = self.plugins.read().unwrap().revision();
         let mut plugin_action = None;
         let mut dropped = Vec::new();
-        self.settings_center.show(ctx, |ui, section| {
+        self.settings_center.show(ctx, &mut self.plugin_settings, |ui, section, plugins| {
             dropped = platform::packages::dropped(ui.ctx());
             match section {
                 ui::SettingsSection::General => {
@@ -1011,16 +1011,14 @@ impl Launcher {
                     self.shelf.tools.settings(ui, self.settings.as_mut().ok());
                 }
                 ui::SettingsSection::Plugins => {
-                    plugin_action = self
-                        .plugin_settings
-                        .draw_plugins(ui, &self.plugins.read().unwrap());
+                    plugin_action = plugins.draw_plugins(ui, &self.plugins.read().unwrap());
                 }
                 ui::SettingsSection::Diagnostics => {
                     let data_dir = match &self.settings {
                         Ok(settings) => Ok(settings.path().parent().unwrap_or(settings.path())),
                         Err(error) => Err(error.to_string()),
                     };
-                    self.plugin_settings.draw_diagnostics(
+                    plugins.draw_diagnostics(
                         ui,
                         &self.plugins.read().unwrap(),
                         match &data_dir {

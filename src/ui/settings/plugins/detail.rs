@@ -11,9 +11,89 @@ impl PluginSettings {
         let id = d.id.as_deref().unwrap_or("未知 ID");
         let path = d.directory.to_string_lossy();
         let state = self.state(registry, d);
-        ui.heading(info.as_ref().map_or(id, |i| i.name));
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [ui.available_width() - 50., 28.],
+                egui::Label::new(
+                    RichText::new(info.as_ref().map_or(id, |i| i.name))
+                        .size(16.)
+                        .strong(),
+                )
+                .truncate(),
+            )
+            .on_hover_text(id);
+            ui.menu_button("更多", |ui| {
+                if let Some(i) = &info {
+                    if !i.disabled
+                        && ui
+                            .button(if i.paused { "重试" } else { "重启插件" })
+                            .clicked()
+                    {
+                        action = Some(PluginSettingsAction::Restart(id.into()));
+                        ui.close();
+                    }
+                    if secondary_button(ui, "读取最近日志", true).clicked() {
+                        let tail = self
+                            .log_path
+                            .as_deref()
+                            .and_then(Path::parent)
+                            .map(|data| crate::plugins::plugin_log(data, id))
+                            .map_or_else(
+                                || "数据目录不可用".into(),
+                                |path| match diagnostics_tail(&path) {
+                                    Ok(log) if log.is_empty() => "暂无运行诊断。".into(),
+                                    Ok(log) => {
+                                        registry.redact_diagnostics(&self.legacy.redact(&log))
+                                    }
+                                    Err(e) => format!("读取失败：{e}"),
+                                },
+                            );
+                        ui.close();
+                        self.selected_log = Some((id.to_owned(), tail));
+                    }
+                }
+                match d.source {
+                    Source::Installed => self.packages.controls(ui, id),
+                    Source::Development => {
+                        if ui
+                            .button(RichText::new("解除关联").color(super::super::CORAL))
+                            .clicked()
+                        {
+                            action =
+                                Some(PluginSettingsAction::Directory(d.directory.clone(), false));
+                            ui.close();
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        });
+        let source = match d.source {
+            Source::BuiltIn => "内置",
+            Source::Development => "开发目录",
+            Source::Installed => "已安装",
+        };
         if let Some(i) = &info {
-            ui.small(format!("v{} · {:?}", i.version, d.source));
+            ui.small(format!(
+                "v{} · {} · {}",
+                i.version,
+                source,
+                i.commands.first().map_or(id, |c| c.0)
+            ));
+        }
+        row_divider(ui);
+        if let Some((selected, text)) = &self.selected_log
+            && selected == id
+        {
+            if ui.small_button("关闭日志").clicked() {
+                self.selected_log = None;
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(128.0)
+                    .show(ui, |ui| {
+                        ui.monospace(text);
+                    });
+            }
         }
         if let Some(error) = &d.error {
             status_banner(ui, Err(error));
@@ -31,54 +111,17 @@ impl PluginSettings {
                 || !i.permissions.is_empty()
                 || d.source != Source::BuiltIn
             {
-                if secondary_button(ui, "配置与权限", true).clicked() {
-                    self.editor = Some(Editor {
-                        id: id.into(),
-                        revision: registry.revision(),
-                        draft: i.prefs.draft(i.fields),
-                        ..Default::default()
-                    });
+                if !i.fields.is_empty() {
+                    ui.strong("配置");
                 }
-                if let Some(editor) = self.editor.as_mut().filter(|e| e.id == id) {
-                    if editor.revision != registry.revision() {
-                        ui.label("插件已变更，请重新打开配置。");
-                    } else if let Some(save) =
-                        editor.draw(ui, i.fields, i.permissions, i.prefs, d.source, &self.legacy)
-                    {
-                        action = Some(save);
-                    }
-                }
+                action = self.edit(ui, registry, d, false).or(action);
             }
             if i.paused {
                 status_banner(ui, Err("一分钟内进程异常退出三次，已暂停调用。"));
             }
-            ui.collapsing(format!("{id} · 命令详情"), |ui| {
+            ui.collapsing("插件信息", |ui| {
+                ui.label(id);
                 ui.label(path.as_ref());
-                if secondary_button(ui, "读取最近日志", true).clicked() {
-                    let tail = self
-                        .log_path
-                        .as_deref()
-                        .and_then(Path::parent)
-                        .map(|data| crate::plugins::plugin_log(data, id))
-                        .map_or_else(
-                            || "数据目录不可用".into(),
-                            |path| match diagnostics_tail(&path) {
-                                Ok(log) if log.is_empty() => "暂无运行诊断。".into(),
-                                Ok(log) => registry.redact_diagnostics(&self.legacy.redact(&log)),
-                                Err(e) => format!("读取失败：{e}"),
-                            },
-                        );
-                    self.selected_log = Some((id.to_owned(), tail));
-                }
-                if let Some((selected, text)) = &self.selected_log
-                    && selected == id
-                {
-                    egui::ScrollArea::vertical()
-                        .max_height(128.0)
-                        .show(ui, |ui| {
-                            ui.monospace(text);
-                        });
-                }
                 for (key, title, words, desc) in &i.commands {
                     ui.label(RichText::new(format!("{title}  ·  {key}")).color(TEXT));
                     if !desc.is_empty() {
@@ -92,29 +135,42 @@ impl PluginSettings {
         } else {
             ui.label(path.as_ref());
         }
-        ui.horizontal_wrapped(|ui| {
-            if let Some(i) = info {
-                if secondary_button(ui, if i.disabled { "启用" } else { "禁用" }, true).clicked()
-                {
-                    action = Some(PluginSettingsAction::Toggle(id.into(), i.disabled));
-                }
-                if !i.disabled
-                    && secondary_button(ui, if i.paused { "重试" } else { "重启" }, true).clicked()
-                {
-                    action = Some(PluginSettingsAction::Restart(id.into()));
-                }
-            } else if secondary_button(ui, "重试", true).clicked() {
-                action = Some(PluginSettingsAction::Reload);
-            }
-            if d.source == Source::Installed {
-                self.packages.controls(ui, id);
-            }
-            if d.source == Source::Development && secondary_button(ui, "解除关联", true).clicked()
-            {
-                action = Some(PluginSettingsAction::Directory(d.directory.clone(), false));
-            }
-        });
 
+        if info.is_none() && ui.button("重试").clicked() {
+            action = Some(PluginSettingsAction::Reload);
+        }
         action
+    }
+    pub(super) fn edit(
+        &mut self,
+        ui: &mut Ui,
+        registry: &Registry,
+        d: &Discovery,
+        secrets: bool,
+    ) -> Option<PluginSettingsAction> {
+        let i = registry.details(d)?;
+        let id = d.id.as_ref()?;
+        let revision = registry.revision();
+        if self.editor.as_ref().is_none_or(|e| {
+            !e.dirty && (e.id != *id || e.revision != revision || e.secrets != secrets)
+        }) {
+            self.editor = Some(Editor {
+                id: id.clone(),
+                revision,
+                draft: i.prefs.draft(i.fields),
+                secrets,
+                pending: i.pending.is_some(),
+                ..Default::default()
+            });
+        }
+        let editor = self.editor.as_mut()?;
+        if editor.revision != revision || editor.id != *id || editor.secrets != secrets {
+            status_banner(ui, Err("插件已变更，旧配置无法保存。"));
+            if ui.button("放弃草稿并重新加载").clicked() {
+                self.editor = None;
+            }
+            return None;
+        }
+        editor.draw(ui, i.fields, i.permissions, i.prefs, d.source, &self.legacy)
     }
 }

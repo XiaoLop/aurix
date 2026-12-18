@@ -55,7 +55,7 @@ impl PluginSettings {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
                     if !wide && ui.button("返回列表").clicked() {
-                        self.in_detail = false;
+                        self.navigate(Destination::Back);
                     }
                     if let Some(d) = current {
                         egui::ScrollArea::vertical()
@@ -186,9 +186,9 @@ impl PluginSettings {
                                 ui.painter().rect_filled(r, 1., CYAN);
                             }
                             if response.clicked() {
-                                self.selected = Some(d.directory.clone());
-                                self.in_detail = true;
-                                self.editor = None;
+                                if !active || self.narrow {
+                                    self.navigate(Destination::Select(d.directory.clone()));
+                                }
                             }
                             if let Some(i) = info {
                                 let mut enabled = !i.disabled;

@@ -67,6 +67,10 @@ impl Packages {
             wake();
         });
     }
+    pub fn cancel_review(&mut self) -> bool {
+        self.trusted = false;
+        self.review.take().is_some()
+    }
     pub fn busy(&self) -> bool {
         self.pending.is_some() || self.review.is_some()
     }

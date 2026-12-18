@@ -30,6 +30,8 @@ pub enum PluginSettingsAction {
 
 mod detail;
 mod list;
+mod navigation;
+use navigation::Destination;
 mod packages;
 use crate::plugins::Discovery;
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,6 +44,7 @@ enum Tab {
 pub struct PluginSettings {
     packages: packages::Packages,
     selected_log: Option<(String, String)>,
+    destination: Option<Destination>,
     tab: Tab,
     selected: Option<PathBuf>,
     narrow: bool,
@@ -71,6 +74,7 @@ impl PluginSettings {
         Self {
             packages: packages::Packages::new(wake),
             selected_log: None,
+            destination: None,
             tab: Tab::Manage,
             selected: None,
             narrow: false,
@@ -147,6 +151,9 @@ impl PluginSettings {
             self.editor = None;
             self.selected_log = None;
         }
+        if result.is_err() {
+            self.destination = None;
+        }
         self.notice = Some(result.map(|_| "已保存，下一次调用将使用新配置。".into()));
     }
 
@@ -163,13 +170,18 @@ impl PluginSettings {
         ui: &mut Ui,
         registry: &Registry,
     ) -> Option<PluginSettingsAction> {
+        if self.destination.is_some() && self.dirty() {
+            return self.confirm_navigation(ui.ctx(), registry.revision());
+        }
         ui.horizontal(|ui| {
             for (tab, label) in [
                 (Tab::Manage, "插件管理"),
                 (Tab::Secrets, "密钥管理"),
                 (Tab::Developer, "开发者"),
             ] {
-                ui.selectable_value(&mut self.tab, tab, label);
+                if ui.selectable_label(self.tab == tab, label).clicked() && self.tab != tab {
+                    self.navigate(Destination::Tab(tab));
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.tab == Tab::Manage
@@ -182,6 +194,11 @@ impl PluginSettings {
         row_divider(ui);
         if let Some(notice) = &self.notice {
             status_banner(ui, notice.as_deref().map_err(String::as_str));
+        }
+        if self.packages.busy() && !self.packages.waiting() && self.dirty() {
+            self.navigate(Destination::Review);
+            ui.ctx().request_repaint();
+            return None;
         }
         if self.packages.busy() {
             egui::ScrollArea::vertical().show(ui, |ui| self.packages.draw(ui, registry));

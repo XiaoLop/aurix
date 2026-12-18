@@ -92,8 +92,12 @@ impl SettingsCenter {
         self.section = SettingsSection::Plugins;
     }
 
-    pub fn select_tools(&mut self) {
-        self.section = SettingsSection::Tools;
+    pub fn select_tools(&mut self, plugins: &mut PluginSettings) {
+        if self.open && self.section == SettingsSection::Plugins {
+            plugins.leave(Some(SettingsSection::Tools));
+        } else {
+            self.section = SettingsSection::Tools;
+        }
     }
 
     pub fn open(&mut self, area: WorkArea) {
@@ -124,12 +128,17 @@ impl SettingsCenter {
         }
     }
 
-    pub fn show(&mut self, ctx: &Context, mut draw: impl FnMut(&mut Ui, SettingsSection)) {
+    pub fn show(
+        &mut self,
+        ctx: &Context,
+        plugins: &mut PluginSettings,
+        mut draw: impl FnMut(&mut Ui, SettingsSection, &mut PluginSettings),
+    ) {
+        plugins.apply_navigation(ctx, self);
         if !self.open {
             return;
         }
-        let is_maximized =
-            ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+        let is_maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
         if let Some(area) = self.placement {
             if is_maximized {
                 self.placement = None;
@@ -151,12 +160,25 @@ impl SettingsCenter {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
-        if ctx.input_mut(|input| {
-            input.viewport().close_requested()
-                || input.consume_key(Modifiers::NONE, Key::Escape)
-        }) {
-            self.close(ctx);
-            return;
+        let close = ctx.input(|i| i.viewport().close_requested());
+        let escape = !egui::Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        if close || escape {
+            if self.section == SettingsSection::Plugins {
+                if close {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                    plugins.leave(None);
+                } else {
+                    plugins.escape();
+                }
+                plugins.apply_navigation(ctx, self);
+                if !self.open {
+                    return;
+                }
+            } else {
+                self.close(ctx);
+                return;
+            }
         }
 
         let mut next_section = self.section;
@@ -180,6 +202,9 @@ impl SettingsCenter {
                         state.is_maximized,
                         state.drag_enabled,
                     );
+                    if self.section == SettingsSection::Plugins && next_section != self.section {
+                        return self.section;
+                    }
                     next_section
                 },
                 |ui, section| {
@@ -195,30 +220,34 @@ impl SettingsCenter {
                     );
                     ui.add_space(3.0);
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(section.subtitle())
-                                .size(12.5)
-                                .color(MUTED),
-                        )
-                        .selectable(false)
-                        .truncate(),
+                        egui::Label::new(RichText::new(section.subtitle()).size(12.5).color(MUTED))
+                            .selectable(false)
+                            .truncate(),
                     );
                 },
                 |ui, section| {
                     apply_settings_style(ui);
                     if *section == SettingsSection::Plugins {
-                        draw(ui, *section);
+                        draw(ui, *section, plugins);
                         return;
                     }
                     egui::ScrollArea::vertical()
                         .id_salt(("aurix-settings-scroll", *section as u8))
                         .auto_shrink([false, false])
-                        .show(ui, |ui| draw(ui, *section));
+                        .show(ui, |ui| draw(ui, *section, plugins));
                 },
             );
-        self.section = next_section;
-
-        if outcome.close_requested {
+        if self.section == SettingsSection::Plugins {
+            if outcome.close_requested {
+                plugins.leave(None);
+            } else if next_section != self.section {
+                plugins.leave(Some(next_section));
+            }
+            plugins.apply_navigation(ctx, self);
+        } else {
+            self.section = next_section;
+        }
+        if outcome.close_requested && self.section != SettingsSection::Plugins {
             self.close(ctx);
         }
     }
@@ -249,7 +278,13 @@ fn draw_sidebar(
             Stroke::new(1.0_f32, MINT.gamma_multiply(0.35)),
             StrokeKind::Inside,
         );
-        icon(ui.painter(), Icon::Settings, badge_rect.center(), 13.0, MINT);
+        icon(
+            ui.painter(),
+            Icon::Settings,
+            badge_rect.center(),
+            13.0,
+            MINT,
+        );
         ui.add(
             egui::Label::new(RichText::new("设置中心").size(15.0).strong().color(TEXT))
                 .selectable(false),
@@ -373,8 +408,11 @@ fn apply_settings_style(ui: &mut Ui) {
 pub(super) fn hairline(ui: &mut Ui) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
-    ui.painter()
-        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, RIM_SOFT));
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0_f32, RIM_SOFT),
+    );
 }
 
 pub(super) fn row_divider(ui: &mut Ui) {
@@ -503,11 +541,7 @@ pub(super) fn toggle_switch(ui: &mut Ui, value: &mut bool, enabled: bool) -> egu
 
 pub(super) fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
     let color = if enabled { MINT } else { MUTED };
-    let fill = if enabled {
-        ISLAND_ACTIVE
-    } else {
-        ISLAND_FIELD
-    };
+    let fill = if enabled { ISLAND_ACTIVE } else { ISLAND_FIELD };
     let stroke = if enabled {
         Stroke::new(1.0_f32, MINT.gamma_multiply(0.45))
     } else {
@@ -526,11 +560,11 @@ pub(super) fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Re
 pub(super) fn secondary_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
     ui.add_enabled(
         enabled,
-        egui::Button::new(RichText::new(text).size(12.5).color(if enabled {
-            TEXT
-        } else {
-            MUTED
-        }))
+        egui::Button::new(
+            RichText::new(text)
+                .size(12.5)
+                .color(if enabled { TEXT } else { MUTED }),
+        )
         .fill(ISLAND_FIELD)
         .stroke(Stroke::new(1.0_f32, RIM_SOFT))
         .corner_radius(8)
@@ -625,7 +659,12 @@ impl ShortcutSettings {
 
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(action.label()).size(13.5).strong().color(TEXT));
+                            ui.label(
+                                RichText::new(action.label())
+                                    .size(13.5)
+                                    .strong()
+                                    .color(TEXT),
+                            );
                             ui.label(
                                 RichText::new(format!("默认热键：{default_text}"))
                                     .size(11.5)
@@ -642,7 +681,9 @@ impl ShortcutSettings {
                                     .corner_radius(6)
                                     .inner_margin(Margin::symmetric(8, 2))
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new("格式未完成").size(11.5).color(CORAL));
+                                        ui.label(
+                                            RichText::new("格式未完成").size(11.5).color(CORAL),
+                                        );
                                     });
                             }
                         });
@@ -707,9 +748,11 @@ impl ShortcutSettings {
                 });
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("常用主键：字母 A–Z、数字 0–9、功能键 F1–F24，以及 Space、Tab、Enter。")
-                        .size(12.0)
-                        .color(MUTED),
+                    RichText::new(
+                        "常用主键：字母 A–Z、数字 0–9、功能键 F1–F24，以及 Space、Tab、Enter。",
+                    )
+                    .size(12.0)
+                    .color(MUTED),
                 );
             },
         );
@@ -922,7 +965,8 @@ fn settings_accepts_clicks_and_escape_without_another_root_frame() {
     let output = ctx.run(Default::default(), |ctx| {
         let state = center.clone();
         center.lock().unwrap().register(ctx, move |ctx| {
-            state.lock().unwrap().show(ctx, |_, _| {});
+            let mut plugins = PluginSettings::new(None, std::path::Path::new("."), || {});
+            state.lock().unwrap().show(ctx, &mut plugins, |_, _, _| {});
         });
     });
     let draw = output.viewport_output[&id].viewport_ui_cb.as_ref().unwrap();
@@ -939,12 +983,16 @@ fn settings_accepts_clicks_and_escape_without_another_root_frame() {
     };
     let first = frame(vec![]);
     for expected in [SettingsSection::Shortcuts, SettingsSection::Plugins] {
-        let pos = first.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == expected.title() => {
-                Some(text.pos + text.galley.size() * 0.5)
-            }
-            _ => None,
-        }).expect("sidebar label");
+        let pos = first
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == expected.title() => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("sidebar label");
         frame(vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
             frame(vec![egui::Event::PointerButton {
