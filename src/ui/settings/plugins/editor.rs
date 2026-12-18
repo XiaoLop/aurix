@@ -244,18 +244,20 @@ impl Editor {
         } else {
             "确认清除并保存"
         };
-        if primary_button(ui, label, self.valid && self.dirty).clicked() {
+        let save = ui
+            .horizontal_wrapped(|ui| {
+                if !self.secrets && secondary_button(ui, "恢复默认", true).clicked() {
+                    self.confirm_reset = true;
+                }
+                primary_button(ui, label, self.valid && self.dirty).clicked()
+            })
+            .inner;
+        if save {
             return Some(PluginSettingsAction::Save(
                 self.id.clone(),
                 self.revision,
                 d.clone(),
             ));
-        }
-        if self.secrets {
-            return None;
-        }
-        if secondary_button(ui, "恢复默认", true).clicked() {
-            self.confirm_reset = true;
         }
         if self.confirm_reset {
             ui.label("确认恢复默认并清除此插件已保存的密钥和自定义授权？");

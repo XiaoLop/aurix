@@ -57,7 +57,7 @@ impl SettingsSection {
             Self::General => "控制悬浮资源架显示、动画功耗以及开机自动启动。",
             Self::Shortcuts => "配置随时呼出 AURIX 命令面板的系统级全局热键。",
             Self::Tools => "选择功能面板中的快捷工具，拖动图标调整顺序。",
-            Self::Plugins => "管理已加载的扩展插件并配置翻译服务密钥。",
+            Self::Plugins => "管理插件、服务密钥和开发目录。",
             Self::Diagnostics => "查看本地配置目录以及插件运行时的最近诊断日志。",
         }
     }
@@ -78,6 +78,7 @@ pub struct SettingsCenter {
     open: bool,
     restore_visible: bool,
     placement: Option<WorkArea>,
+    initial_size: Option<egui::Vec2>,
     focus: bool,
     themed: bool,
     section: SettingsSection,
@@ -102,6 +103,7 @@ impl SettingsCenter {
 
     pub fn open(&mut self, area: WorkArea) {
         if !self.open {
+            self.initial_size = Some(area.logical().size().min(WINDOW_SIZE).max(MIN_WINDOW_SIZE));
             self.placement = Some(area);
             self.themed = false;
             self.restore_visible = true;
@@ -119,7 +121,12 @@ impl SettingsCenter {
             let id = Self::viewport_id();
             ctx.show_viewport_deferred(
                 id,
-                borderless_viewport(TITLE, WINDOW_SIZE, MIN_WINDOW_SIZE).with_drag_and_drop(true),
+                borderless_viewport(
+                    TITLE,
+                    self.initial_size.unwrap_or(WINDOW_SIZE),
+                    MIN_WINDOW_SIZE,
+                )
+                .with_drag_and_drop(true),
                 move |ctx, _| render(ctx),
             );
             if self.focus {
@@ -144,7 +151,10 @@ impl SettingsCenter {
                 self.placement = None;
             } else {
                 let title = TITLE.encode_utf16().chain([0]).collect::<Vec<_>>();
-                if area.place_named(&title, area.logical().center() - WINDOW_SIZE / 2.0) {
+                if area.place_named(
+                    &title,
+                    area.logical().center() - self.initial_size.unwrap_or(WINDOW_SIZE) / 2.0,
+                ) {
                     self.placement = None;
                 }
             }

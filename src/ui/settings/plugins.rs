@@ -53,6 +53,7 @@ pub struct PluginSettings {
     in_detail: bool,
     search: String,
     filter: usize,
+    scan_requested: bool,
     directory: String,
     trust: bool,
     linking: bool,
@@ -84,6 +85,7 @@ impl PluginSettings {
             in_detail: false,
             search: String::new(),
             filter: 0,
+            scan_requested: false,
             directory: String::new(),
             trust: false,
             linking: false,
@@ -109,6 +111,9 @@ impl PluginSettings {
     pub fn poll_packages(&mut self, ctx: &egui::Context) -> bool {
         let waiting = self.packages.waiting();
         let changed = self.packages.poll().is_some();
+        if let Some(message) = self.packages.take_message() {
+            self.notice = Some(message);
+        }
         if waiting && !self.packages.waiting() {
             ctx.request_repaint_of(super::SettingsCenter::viewport_id());
         }
@@ -141,6 +146,13 @@ impl PluginSettings {
 
     pub fn report_reload(&mut self, applied: bool, diagnostics: usize) {
         self.last_read = None;
+        if applied && diagnostics == 0 && !self.scan_requested {
+            return;
+        }
+        self.scan_requested = false;
+        if applied && self.notice.as_ref().is_some_and(Result::is_err) {
+            return;
+        }
         self.notice = Some(if !applied {
             Err("无法重新加载插件。请查看“数据与诊断”中的最近日志。".into())
         } else if diagnostics > 0 {
@@ -201,7 +213,22 @@ impl PluginSettings {
         });
         row_divider(ui);
         if let Some(notice) = &self.notice {
-            status_banner(ui, notice.as_deref().map_err(String::as_str));
+            let (text, color) = match notice {
+                Ok(s) => (s, super::MINT),
+                Err(s) => (s, super::CORAL),
+            };
+            let mut dismiss = false;
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [ui.available_width() - 42., 24.],
+                    egui::Label::new(RichText::new(text).color(color)).truncate(),
+                )
+                .on_hover_text(text);
+                dismiss = ui.small_button("关闭").clicked();
+            });
+            if dismiss {
+                self.notice = None;
+            }
         }
         if self.packages.busy() && !self.packages.waiting() && self.dirty() {
             self.navigate(Destination::Review);
@@ -224,7 +251,12 @@ impl PluginSettings {
         }
         self.packages.draw(ui, registry);
         if self.tab == Tab::Manage {
-            return self.management(ui, registry);
+            let action = self.management(ui, registry);
+            if matches!(action, Some(PluginSettingsAction::Reload)) {
+                self.scan_requested = true;
+                self.notice = None;
+            }
+            return action;
         }
         egui::ScrollArea::vertical()
             .id_salt(self.tab as u8)
@@ -418,3 +450,6 @@ fn a2_management_draws_all_filters_and_invalid_records() {
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

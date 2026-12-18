@@ -10,7 +10,7 @@ impl PluginSettings {
         let info = registry.details(d);
         let id = d.id.as_deref().unwrap_or("未知 ID");
         let path = d.directory.to_string_lossy();
-        let state = self.state(registry, d);
+
         ui.horizontal(|ui| {
             ui.add_sized(
                 [ui.available_width() - 50., 28.],
@@ -19,6 +19,7 @@ impl PluginSettings {
                         .size(16.)
                         .strong(),
                 )
+                .halign(egui::Align::Min)
                 .truncate(),
             )
             .on_hover_text(id);
@@ -99,7 +100,10 @@ impl PluginSettings {
         if let Some(error) = &d.error {
             status_banner(ui, Err(error));
         }
-        if state == 4 {
+        if info
+            .as_ref()
+            .is_some_and(|i| i.pending.is_some() || self.needs_translation_key(id, i.prefs))
+        {
             ui.small(
                 info.as_ref()
                     .and_then(|i| i.pending.as_deref())
@@ -167,8 +171,8 @@ impl PluginSettings {
         let editor = self.editor.as_mut()?;
         if editor.revision != revision || editor.id != *id || editor.secrets != secrets {
             status_banner(ui, Err("插件已变更，旧配置无法保存。"));
-            if ui.button("放弃草稿并重新加载").clicked() {
-                self.editor = None;
+            if ui.button("重新加载").clicked() {
+                self.navigate(Destination::Select(d.directory.clone()));
             }
             return None;
         }

@@ -36,6 +36,8 @@ impl PluginSettings {
         self.editor = None;
         self.selected_log = None;
         self.notice = None;
+        self.linking = false;
+        self.trust = false;
         match target {
             Destination::Tab(tab) => {
                 self.tab = tab;

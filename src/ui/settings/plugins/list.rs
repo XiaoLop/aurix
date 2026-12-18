@@ -1,24 +1,11 @@
 use super::*;
 const FILTERS: [&str; 5] = ["全部", "已启用", "已禁用", "异常", "待配置"];
 impl PluginSettings {
-    pub(super) fn state(&self, registry: &Registry, d: &Discovery) -> usize {
-        let id = d.id.as_deref().unwrap_or_default();
-        let info = registry.details(d);
-        match &info {
-            None => 3,
-            Some(i) if i.paused => 3,
-            Some(i) if i.disabled => 2,
-            Some(i)
-                if i.pending.is_some()
-                    || (id == "translation"
-                        && !i.prefs.has_secret("volcanoKey")
-                        && !i.prefs.has_secret("azureKey")
-                        && (i.prefs.migrated() || !self.legacy.configured())) =>
-            {
-                4
-            }
-            _ => 1,
-        }
+    pub(super) fn needs_translation_key(&self, id: &str, prefs: &State) -> bool {
+        id == "translation"
+            && !prefs.has_secret("volcanoKey")
+            && !prefs.has_secret("azureKey")
+            && (prefs.migrated() || !self.legacy.configured())
     }
     pub(super) fn management(
         &mut self,
@@ -28,11 +15,14 @@ impl PluginSettings {
         let mut action = None;
         let wide = ui.available_width() >= 640.;
         self.narrow = !wide;
-        let selected = self.selected.clone();
+        let selected = self.selected.as_ref();
         let current = registry
             .discoveries
             .iter()
-            .find(|d| Some(&d.directory) == selected.as_ref());
+            .find(|d| Some(&d.directory) == selected);
+        if self.dirty() && current.is_some() {
+            self.in_detail = true;
+        }
         if current.is_none() {
             self.in_detail = false;
         }
@@ -48,6 +38,10 @@ impl PluginSettings {
                     },
                 );
             }
+            let current = registry
+                .discoveries
+                .iter()
+                .find(|d| Some(&d.directory) == self.selected.as_ref());
             if wide {
                 ui.separator();
             }
@@ -107,16 +101,28 @@ impl PluginSettings {
             .show(ui, |ui| {
                 let needle = self.search.trim().to_lowercase();
                 let found = |s: &str| s.to_lowercase().contains(&needle);
-                let mut count = 0;
+                let mut first = None;
+                let mut matched = false;
                 for d in &registry.discoveries {
                     let info = registry.details(d);
                     let id = d.id.as_deref().unwrap_or("未知 ID");
-                    let state = self.state(registry, d);
+                    let state = match &info {
+                        None => 3,
+                        Some(i) if i.paused => 3,
+                        Some(i) if i.disabled => 2,
+                        Some(i)
+                            if i.pending.is_some() || self.needs_translation_key(id, i.prefs) =>
+                        {
+                            4
+                        }
+                        _ => 1,
+                    };
                     if self.filter != 0 && self.filter != state {
                         continue;
                     }
                     let path = d.directory.to_string_lossy();
-                    if !found(id)
+                    if !needle.is_empty()
+                        && !found(id)
                         && !found(&path)
                         && !info.as_ref().is_some_and(|i| {
                             found(i.name)
@@ -128,8 +134,9 @@ impl PluginSettings {
                         continue;
                     }
 
-                    count += 1;
+                    first.get_or_insert(&d.directory);
                     let active = Some(&d.directory) == self.selected.as_ref();
+                    matched |= active;
                     let title = info.as_ref().map_or(id, |i| i.name);
                     let subtitle = match state {
                         3 => RichText::new("异常").color(super::super::CORAL),
@@ -188,10 +195,8 @@ impl PluginSettings {
                                 r.set_width(2.);
                                 ui.painter().rect_filled(r, 1., CYAN);
                             }
-                            if response.clicked() {
-                                if !active || self.narrow {
-                                    self.navigate(Destination::Select(d.directory.clone()));
-                                }
+                            if response.clicked() && (!active || !self.in_detail || self.narrow) {
+                                self.navigate(Destination::Select(d.directory.clone()));
                             }
                             if let Some(i) = info {
                                 let mut enabled = !i.disabled;
@@ -205,7 +210,14 @@ impl PluginSettings {
                         });
                     });
                 }
-                if count == 0 {
+                if !self.narrow && !matched && !self.dirty() && self.selected.as_ref() != first {
+                    self.selected = first.cloned();
+                    self.editor = None;
+                    self.selected_log = None;
+                    self.in_detail = false;
+                    ui.ctx().request_repaint();
+                }
+                if first.is_none() {
                     ui.label(if registry.discoveries.is_empty() {
                         "暂无插件，请导入插件"
                     } else {

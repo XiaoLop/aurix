@@ -49,6 +49,9 @@ impl Packages {
         }
     }
 
+    pub fn take_message(&mut self) -> Option<Result<String, String>> {
+        self.message.take()
+    }
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
     }
@@ -130,9 +133,6 @@ impl Packages {
     pub fn draw(&mut self, ui: &mut Ui, registry: &Registry) {
         if self.pending.is_some() {
             ui.label("正在处理插件包…");
-        }
-        if let Some(message) = &self.message {
-            status_banner(ui, message.as_deref().map_err(String::as_str));
         }
         let Some(review) = &mut self.review else {
             return;
