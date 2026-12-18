@@ -19,9 +19,9 @@ mod plugins;
 pub use plugins::{PluginSettings, PluginSettingsAction};
 
 const TITLE: &str = "AURIX 设置与工具中心";
-const WINDOW_SIZE: egui::Vec2 = vec2(760.0, 560.0);
+const WINDOW_SIZE: egui::Vec2 = vec2(920.0, 640.0);
 const MIN_WINDOW_SIZE: egui::Vec2 = vec2(580.0, 420.0);
-const SIDEBAR_WIDTH: f32 = 192.0;
+const SIDEBAR_WIDTH: f32 = 168.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsSection {
@@ -206,6 +206,10 @@ impl SettingsCenter {
                 },
                 |ui, section| {
                     apply_settings_style(ui);
+                    if *section == SettingsSection::Plugins {
+                        draw(ui, *section);
+                        return;
+                    }
                     egui::ScrollArea::vertical()
                         .id_salt(("aurix-settings-scroll", *section as u8))
                         .auto_shrink([false, false])

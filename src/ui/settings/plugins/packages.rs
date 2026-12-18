@@ -53,10 +53,7 @@ impl Packages {
         self.pending.is_some()
     }
 
-    fn start(
-        &mut self,
-        job: impl FnOnce() -> Result<Response, String> + Send + 'static,
-    ) {
+    fn start(&mut self, job: impl FnOnce() -> Result<Response, String> + Send + 'static) {
         if self.pending.is_some() {
             return;
         }
@@ -122,9 +119,6 @@ impl Packages {
         }
     }
     pub fn draw(&mut self, ui: &mut Ui, registry: &Registry) {
-        if secondary_button(ui, "导入插件…", !self.busy()).clicked() {
-            self.preview(None);
-        }
         if self.pending.is_some() {
             ui.label("正在处理插件包…");
         }

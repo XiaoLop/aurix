@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::{self, Color32, Margin, RichText, Stroke, Ui};
+use eframe::egui::{self, Margin, RichText, Stroke, Ui};
 
 use crate::{
     platform,
@@ -15,7 +15,7 @@ use crate::{
 
 use super::super::AMBER;
 use super::{
-    CYAN, ISLAND_FIELD, MINT, MUTED, RIM_SOFT, TEXT, primary_button, row_divider, secondary_button,
+    CYAN, ISLAND_FIELD, MUTED, RIM_SOFT, TEXT, primary_button, row_divider, secondary_button,
     section_card, status_banner,
 };
 
@@ -28,11 +28,24 @@ pub enum PluginSettingsAction {
     Save(String, u64, Draft),
 }
 
+mod detail;
+mod list;
 mod packages;
+use crate::plugins::Discovery;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Manage,
+    Secrets,
+    Developer,
+}
 
 pub struct PluginSettings {
     packages: packages::Packages,
     selected_log: Option<(String, String)>,
+    tab: Tab,
+    selected: Option<PathBuf>,
+    narrow: bool,
+    in_detail: bool,
     search: String,
     filter: usize,
     directory: String,
@@ -58,6 +71,10 @@ impl PluginSettings {
         Self {
             packages: packages::Packages::new(wake),
             selected_log: None,
+            tab: Tab::Manage,
+            selected: None,
+            narrow: false,
+            in_detail: false,
             search: String::new(),
             filter: 0,
             directory: String::new(),
@@ -146,20 +163,37 @@ impl PluginSettings {
         ui: &mut Ui,
         registry: &Registry,
     ) -> Option<PluginSettingsAction> {
-        self.packages.draw(ui, registry);
-        if self.packages.busy() || self.has_confirmation() {
+        ui.horizontal(|ui| {
+            for (tab, label) in [
+                (Tab::Manage, "插件管理"),
+                (Tab::Secrets, "密钥管理"),
+                (Tab::Developer, "开发者"),
+            ] {
+                ui.selectable_value(&mut self.tab, tab, label);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.tab == Tab::Manage
+                    && secondary_button(ui, "导入插件", !self.packages.busy()).clicked()
+                {
+                    self.packages.preview(None);
+                }
+            });
+        });
+        row_divider(ui);
+        if let Some(notice) = &self.notice {
+            status_banner(ui, notice.as_deref().map_err(String::as_str));
+        }
+        if self.packages.busy() {
+            egui::ScrollArea::vertical().show(ui, |ui| self.packages.draw(ui, registry));
             return None;
         }
+        self.packages.draw(ui, registry);
+        if self.tab == Tab::Manage {
+            return self.management(ui, registry);
+        }
         let mut action = None;
-        let mut reload = false;
-        section_card(
-            ui,
-            "插件管理",
-            Some("按来源和状态管理本地插件。"),
-            Some(&mut |ui| {
-                reload = secondary_button(ui, "重新扫描", true).clicked();
-            }),
-            |ui| {
+        egui::ScrollArea::vertical().id_salt(self.tab as u8).auto_shrink([false,false]).show(ui,|ui|{
+if self.tab==Tab::Secrets{
                 ui.label("截图翻译提供者");
                 let route = registry.translation_route();
                 if let Err(message) = &route {
@@ -181,219 +215,8 @@ impl PluginSettings {
                         action = Some(PluginSettingsAction::Provider(id.to_owned()));
                     }
                 }
-                ui.separator();
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("搜索插件、命令或关键词")
-                        .desired_width(f32::INFINITY),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    for (i, label) in ["全部", "已启用", "已禁用", "异常", "待配置"]
-                        .iter()
-                        .enumerate()
-                    {
-                        ui.selectable_value(&mut self.filter, i, *label);
-                    }
-                });
-                if let Some(notice) = &self.notice {
-                    status_banner(ui, notice.as_deref().map_err(String::as_str));
-                }
-                let needle = self.search.trim().to_lowercase();
-                let found = |s: &str| s.to_lowercase().contains(&needle);
-                let mut count = 0;
-                for d in &registry.discoveries {
-                    let info = registry.details(d);
-                    let id = d.id.as_deref().unwrap_or("未知 ID");
-                    let source = match d.source {
-                        Source::BuiltIn => "内置",
-                        Source::Development => "开发目录",
-                        Source::Installed => "已安装",
-                    };
-                    let state = match &info {
-                        None => 3,
-                        Some(i) if i.paused => 3,
-                        Some(i) if i.disabled => 2,
-                        Some(i)
-                            if i.pending.is_some()
-                                || (id == "translation"
-                                    && !i.prefs.has_secret("volcanoKey")
-                                    && !i.prefs.has_secret("azureKey")
-                                    && (i.prefs.migrated() || !self.legacy.configured())) =>
-                        {
-                            4
-                        }
-                        _ => 1,
-                    };
-                    if self.filter != 0 && self.filter != state {
-                        continue;
-                    }
-                    let path = d.directory.to_string_lossy();
-                    if !found(id)
-                        && !found(&path)
-                        && !info.as_ref().is_some_and(|i| {
-                            found(i.name)
-                                || i.commands.iter().any(|(key, title, words, _)| {
-                                    found(key) || found(title) || words.iter().any(|w| found(w))
-                                })
-                        })
-                    {
-                        continue;
-                    }
-                    count += 1;
-                    row_divider(ui);
-                    ui.push_id(&d.directory, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let title = info.as_ref().map_or(id, |i| i.name);
-                            ui.label(RichText::new(title).strong().color(TEXT));
-                            badge_pill(ui, source, CYAN);
-                            badge_pill(
-                                ui,
-                                ["", "已启用", "已禁用", "异常", "待配置"][state],
-                                match state {
-                                    1 => MINT,
-                                    2 => MUTED,
-                                    _ => AMBER,
-                                },
-                            );
-                            if let Some(i) = &info {
-                                ui.small(format!("v{} · {} 个命令", i.version, i.commands.len()));
-                            }
-                        });
-                        if let Some(error) = &d.error {
-                            status_banner(ui, Err(error));
-                        }
-                        if state == 4 {
-                            ui.small(
-                                info.as_ref()
-                                    .and_then(|i| i.pending.as_deref())
-                                    .unwrap_or("请配置火山引擎或 Azure 翻译密钥。"),
-                            );
-                        }
-                        if let Some(i) = &info {
-                            if i.prefs.error.is_some()
-                                || !i.fields.is_empty()
-                                || !i.permissions.is_empty()
-                                || d.source != Source::BuiltIn
-                            {
-                                if secondary_button(ui, "配置与权限", true).clicked() {
-                                    self.editor = Some(Editor {
-                                        id: id.into(),
-                                        revision: registry.revision(),
-                                        draft: i.prefs.draft(i.fields),
-                                        ..Default::default()
-                                    });
-                                }
-                                if let Some(editor) = self.editor.as_mut().filter(|e| e.id == id) {
-                                    if editor.revision != registry.revision() {
-                                        ui.label("插件已变更，请重新打开配置。");
-                                    } else if let Some(save) = editor.draw(
-                                        ui,
-                                        i.fields,
-                                        i.permissions,
-                                        i.prefs,
-                                        d.source,
-                                        &self.legacy,
-                                    ) {
-                                        action = Some(save);
-                                    }
-                                }
-                            }
-                            if i.paused {
-                                status_banner(ui, Err("一分钟内进程异常退出三次，已暂停调用。"));
-                            }
-                            ui.collapsing(format!("{id} · 命令详情"), |ui| {
-                                ui.label(path.as_ref());
-                                if secondary_button(ui, "读取最近日志", true).clicked() {
-                                    let tail = self
-                                        .log_path
-                                        .as_deref()
-                                        .and_then(Path::parent)
-                                        .map(|data| crate::plugins::plugin_log(data, id))
-                                        .map_or_else(
-                                            || "数据目录不可用".into(),
-                                            |path| match diagnostics_tail(&path) {
-                                                Ok(log) if log.is_empty() => {
-                                                    "暂无运行诊断。".into()
-                                                }
-                                                Ok(log) => registry
-                                                    .redact_diagnostics(&self.legacy.redact(&log)),
-                                                Err(e) => format!("读取失败：{e}"),
-                                            },
-                                        );
-                                    self.selected_log = Some((id.to_owned(), tail));
-                                }
-                                if let Some((selected, text)) = &self.selected_log
-                                    && selected == id
-                                {
-                                    egui::ScrollArea::vertical()
-                                        .max_height(128.0)
-                                        .show(ui, |ui| {
-                                            ui.monospace(text);
-                                        });
-                                }
-                                for (key, title, words, desc) in &i.commands {
-                                    ui.label(
-                                        RichText::new(format!("{title}  ·  {key}")).color(TEXT),
-                                    );
-                                    if !desc.is_empty() {
-                                        ui.small(*desc);
-                                    }
-                                    if !words.is_empty() {
-                                        ui.small(format!("关键词  {}", words.join("、")));
-                                    }
-                                }
-                            });
-                        } else {
-                            ui.label(path.as_ref());
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            if let Some(i) = info {
-                                if secondary_button(
-                                    ui,
-                                    if i.disabled { "启用" } else { "禁用" },
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    action =
-                                        Some(PluginSettingsAction::Toggle(id.into(), i.disabled));
-                                }
-                                if !i.disabled
-                                    && secondary_button(
-                                        ui,
-                                        if i.paused { "重试" } else { "重启" },
-                                        true,
-                                    )
-                                    .clicked()
-                                {
-                                    action = Some(PluginSettingsAction::Restart(id.into()));
-                                }
-                            } else if secondary_button(ui, "重试", true).clicked() {
-                                action = Some(PluginSettingsAction::Reload);
-                            }
-                            if d.source == Source::Installed {
-                                self.packages.controls(ui, id);
-                            }
-                            if d.source == Source::Development
-                                && secondary_button(ui, "解除关联", true).clicked()
-                            {
-                                action = Some(PluginSettingsAction::Directory(
-                                    d.directory.clone(),
-                                    false,
-                                ));
-                            }
-                        });
-                    });
-                }
-                if count == 0 {
-                    ui.label("暂无符合条件的插件。");
-                }
-            },
-        );
-        if reload {
-            action = Some(PluginSettingsAction::Reload);
-        }
-        ui.add_space(12.0);
+
+}else{
         section_card(
             ui,
             "开发目录",
@@ -431,9 +254,11 @@ impl PluginSettings {
                 }
             },
         );
+
+}
+});
         action
     }
-
     pub fn draw_diagnostics(
         &mut self,
         ui: &mut Ui,
@@ -588,17 +413,6 @@ impl PluginSettings {
             self.copied_log_until = now_secs + 1.6;
         }
     }
-}
-
-fn badge_pill(ui: &mut Ui, text: &str, color: Color32) {
-    egui::Frame::NONE
-        .fill(color.gamma_multiply(0.12))
-        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.28)))
-        .corner_radius(10)
-        .inner_margin(Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).color(color));
-        });
 }
 
 mod editor;
