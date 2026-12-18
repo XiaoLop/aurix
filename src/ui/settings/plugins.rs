@@ -50,9 +50,13 @@ pub struct PluginSettings {
 }
 
 impl PluginSettings {
-    pub fn new(data_dir: Option<&Path>, resource_root: &Path) -> Self {
+    pub fn new(
+        data_dir: Option<&Path>,
+        resource_root: &Path,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            packages: Default::default(),
+            packages: packages::Packages::new(wake),
             selected_log: None,
             search: String::new(),
             filter: 0,
@@ -78,20 +82,24 @@ impl PluginSettings {
         self.packages.changing.is_some()
     }
     pub fn poll_packages(&mut self, ctx: &egui::Context) -> bool {
+        let waiting = self.packages.waiting();
         let changed = self.packages.poll().is_some();
+        if waiting && !self.packages.waiting() {
+            ctx.request_repaint_of(super::SettingsCenter::viewport_id());
+        }
         if !self.packages.busy()
             && let Some(path) = self.packages.queued.pop_front()
         {
-            self.packages.preview(ctx, Some(path));
+            self.packages.preview(Some(path));
         }
         changed
     }
-    pub fn start_package_change(&mut self, ctx: &egui::Context, registry: &mut Registry) {
+    pub fn start_package_change(&mut self, registry: &mut Registry) {
         if let Some(review) = self.packages.confirmed.take() {
             registry.withdraw_installed(review.id());
             self.editor = None;
             self.selected_log = None;
-            self.packages.commit(ctx, review);
+            self.packages.commit(review);
         }
     }
     pub fn has_confirmation(&self) -> bool {
@@ -599,7 +607,7 @@ use editor::Editor;
 #[test]
 fn a2_management_draws_all_filters_and_invalid_records() {
     let temp = crate::plugins::python::TaskFiles::for_test();
-    let mut settings = PluginSettings::new(Some(temp.path()), temp.path());
+    let mut settings = PluginSettings::new(Some(temp.path()), temp.path(), || {});
     let (mut r, _) = Registry::load_sources(
         &crate::plugins::resource_root().unwrap().join("plugins"),
         crate::plugins::UiRegistry::built_in(),

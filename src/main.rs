@@ -235,11 +235,14 @@ impl Launcher {
         let (shelf_catalog, shelf_error) = shelf::Shelf::load();
         let resource_root = plugins::resource_root()?;
         let plugin_root = resource_root.join("plugins");
-        let plugin_settings =
-            ui::PluginSettings::new(platform::data_dir().as_deref(), &resource_root);
+        let plugin_settings = ui::PluginSettings::new(
+            platform::data_dir().as_deref(),
+            &resource_root,
+            hotkey.repaint_callback(&cc.egui_ctx),
+        );
         let (plugins, diagnostics) = plugins::Registry::prepare(&plugin_root, settings.as_ref().ok());
         plugins::log_diagnostics(&diagnostics);
-        let scanner = plugins::Scanner::new(&plugins, cc.egui_ctx.clone())?;
+        let scanner = plugins::Scanner::new(&plugins, hotkey.repaint_callback(&cc.egui_ctx))?;
         scanner.request(&plugins);
         if let Some(path) = storage::database_path() {
             palette.load_usage(&path);
@@ -528,6 +531,9 @@ impl Launcher {
                 self.palette.show_plugin_reload(&report);
             }
             self.plugin_settings.report_reload(report.applied, report.diagnostics.len());
+            if self.settings_center.is_open() {
+                ctx.request_repaint_of(ui::SettingsCenter::viewport_id());
+            }
         }
         self.plugins.write().unwrap().collect_crashes();
         self.plugins.read().unwrap().poll_webviews(ctx);
@@ -1034,7 +1040,7 @@ impl Launcher {
         }
         if self.plugin_settings.has_confirmation() {
             self.plugin_settings
-                .start_package_change(ctx, &mut self.plugins.write().unwrap());
+                .start_package_change(&mut self.plugins.write().unwrap());
         }
         match plugin_action {
             Some(ui::PluginSettingsAction::Provider(id)) => {

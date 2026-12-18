@@ -1,5 +1,4 @@
 use super::*;
-use eframe::egui::Context;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io::Read,
@@ -112,7 +111,7 @@ pub struct Scanner {
 }
 
 impl Scanner {
-    pub fn new(registry: &Registry, ctx: Context) -> io::Result<Self> {
+    pub fn new(registry: &Registry, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         let (request, rx) = mpsc::channel::<Sources>();
         let (tx, response) = mpsc::channel();
         let epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -176,7 +175,7 @@ impl Scanner {
                     if tx.send(snapshot).is_err() {
                         return;
                     }
-                    ctx.request_repaint();
+                    wake();
                 }
             })?;
         Ok(Self {

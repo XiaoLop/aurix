@@ -20,8 +20,8 @@ enum Response {
     Review(Option<Review>),
     Finished(String),
 }
-#[derive(Default)]
 pub(super) struct Packages {
+    wake: std::sync::Arc<dyn Fn() + Send + Sync>,
     review: Option<Review>,
     trusted: bool,
     pending: Option<mpsc::Receiver<Result<Response, String>>>,
@@ -36,9 +36,25 @@ fn store() -> Result<Store, String> {
         .ok_or("数据目录不可用".into())
 }
 impl Packages {
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            wake: std::sync::Arc::new(wake),
+            review: None,
+            trusted: false,
+            pending: None,
+            changing: None,
+            queued: Default::default(),
+            confirmed: None,
+            message: None,
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
     fn start(
         &mut self,
-        ctx: &egui::Context,
         job: impl FnOnce() -> Result<Response, String> + Send + 'static,
     ) {
         if self.pending.is_some() {
@@ -48,20 +64,20 @@ impl Packages {
         self.pending = Some(rx);
         self.message = None;
         self.trusted = false;
-        let ctx = ctx.clone();
+        let wake = self.wake.clone();
         std::thread::spawn(move || {
             let _ = tx.send(job());
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
+            wake();
         });
     }
     pub fn busy(&self) -> bool {
         self.pending.is_some() || self.review.is_some()
     }
-    pub fn preview(&mut self, ctx: &egui::Context, path: Option<PathBuf>) {
+    pub fn preview(&mut self, path: Option<PathBuf>) {
         if self.busy() {
             return;
         }
-        self.start(ctx, move || {
+        self.start(move || {
             let path = match path {
                 Some(p) => Some(p),
                 None => platform::packages::choose()?,
@@ -89,7 +105,7 @@ impl Packages {
     pub fn controls(&mut self, ui: &mut Ui, id: &str) {
         if secondary_button(ui, "回退", !self.busy()).clicked() {
             let id = id.to_string();
-            self.start(ui.ctx(), move || {
+            self.start(move || {
                 let (version, origin, permissions, sha) = store()?.previous(&id)?;
                 Ok(Response::Review(Some(Review::Rollback(
                     id,
@@ -107,11 +123,10 @@ impl Packages {
     }
     pub fn draw(&mut self, ui: &mut Ui, registry: &Registry) {
         if secondary_button(ui, "导入插件…", !self.busy()).clicked() {
-            self.preview(ui.ctx(), None);
+            self.preview(None);
         }
         if self.pending.is_some() {
             ui.label("正在处理插件包…");
-            ui.ctx().request_repaint_after(Duration::from_millis(80));
         }
         if let Some(message) = &self.message {
             status_banner(ui, message.as_deref().map_err(String::as_str));
@@ -212,9 +227,9 @@ impl Packages {
         }
         ui.separator();
     }
-    pub fn commit(&mut self, ctx: &egui::Context, review: Review) {
+    pub fn commit(&mut self, review: Review) {
         self.changing = Some(review.id().to_owned());
-        self.start(ctx, move || {
+        self.start(move || {
             let store = store()?;
             match review {
                 Review::Install(p) => store.install(p),

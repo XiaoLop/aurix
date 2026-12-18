@@ -742,7 +742,7 @@ fn a2_development_watcher_persists_debounces_and_detaches() {
     let dev = temp.path().join("dev");
     let mut settings = crate::storage::Settings::open(temp.path().join("settings.db")).unwrap();
     let (mut r, _) = Registry::restore(&root, Some(&settings));
-    let scanner = Scanner::new(&r, Default::default()).unwrap();
+    let scanner = Scanner::new(&r, || {}).unwrap();
     r.development(Some(&mut settings), dev.clone(), true)
         .unwrap();
     scanner.request(&r);
@@ -903,7 +903,7 @@ fn a2_background_scan_100_plugins() {
         );
     }
     let mut r = Registry::scan_fixture(root);
-    let scanner = Scanner::new(&r, Default::default()).unwrap();
+    let scanner = Scanner::new(&r, || {}).unwrap();
     let mut times = vec![];
     let mut apply = vec![];
     for i in 0..20 {
