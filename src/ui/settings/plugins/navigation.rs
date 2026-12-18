@@ -65,7 +65,12 @@ impl PluginSettings {
             e.confirm_reset = false;
             return;
         }
-        if self.tab == Tab::Manage && self.narrow && self.in_detail {
+        if self.tab == Tab::Developer && self.linking {
+            self.linking = false;
+            self.trust = false;
+            return;
+        }
+        if (self.tab == Tab::Manage && self.narrow || self.tab == Tab::Secrets) && self.in_detail {
             self.navigate(Destination::Back);
         } else {
             self.leave(None);

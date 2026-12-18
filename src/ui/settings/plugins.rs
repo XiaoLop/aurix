@@ -29,8 +29,10 @@ pub enum PluginSettingsAction {
 }
 
 mod detail;
+mod developer;
 mod list;
 mod navigation;
+mod secrets;
 use navigation::Destination;
 mod packages;
 use crate::plugins::Discovery;
@@ -53,6 +55,7 @@ pub struct PluginSettings {
     filter: usize,
     directory: String,
     trust: bool,
+    linking: bool,
     legacy: Legacy,
     editor: Option<Editor>,
     config: PluginConfig,
@@ -83,6 +86,7 @@ impl PluginSettings {
             filter: 0,
             directory: String::new(),
             trust: false,
+            linking: false,
             legacy: Default::default(),
             editor: None,
             config: PluginConfig::new(data_dir, resource_root),
@@ -148,6 +152,9 @@ impl PluginSettings {
 
     pub fn saved(&mut self, result: Result<(), String>) {
         if result.is_ok() {
+            if self.tab == Tab::Secrets {
+                self.in_detail = false;
+            }
             self.editor = None;
             self.selected_log = None;
         }
@@ -159,6 +166,7 @@ impl PluginSettings {
 
     pub fn report_change(&mut self, result: Result<(), String>, linked: bool) {
         if linked && result.is_ok() {
+            self.linking = false;
             self.directory.clear();
             self.trust = false
         }
@@ -201,80 +209,34 @@ impl PluginSettings {
             return None;
         }
         if self.packages.busy() {
-            egui::ScrollArea::vertical().show(ui, |ui| self.packages.draw(ui, registry));
+            if self.packages.waiting() {
+                self.packages.draw(ui, registry);
+            } else {
+                egui::Modal::new("plugin-review".into()).show(ui.ctx(), |ui| {
+                    super::apply_settings_style(ui);
+                    ui.set_width((ui.ctx().content_rect().width() - 64.).min(440.));
+                    egui::ScrollArea::vertical()
+                        .max_height(ui.ctx().content_rect().height() - 80.)
+                        .show(ui, |ui| self.packages.draw(ui, registry));
+                });
+            }
             return None;
         }
         self.packages.draw(ui, registry);
         if self.tab == Tab::Manage {
             return self.management(ui, registry);
         }
-        let mut action = None;
-        egui::ScrollArea::vertical().id_salt(self.tab as u8).auto_shrink([false,false]).show(ui,|ui|{
-if self.tab==Tab::Secrets{
-                ui.label("截图翻译提供者");
-                let route = registry.translation_route();
-                if let Err(message) = &route {
-                    ui.small(*message);
+        egui::ScrollArea::vertical()
+            .id_salt(self.tab as u8)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if self.tab == Tab::Secrets {
+                    self.secrets(ui, registry)
+                } else {
+                    self.developer(ui, registry)
                 }
-                for (id, name) in registry.providers() {
-                    let active = route.as_ref().is_ok_and(|cmd| cmd.plugin() == id);
-                    let saved = registry.selected_provider() == Some(id);
-                    let suffix = if saved && !active {
-                        " · 已选但不可用"
-                    } else if active && !saved {
-                        " · 自动"
-                    } else {
-                        ""
-                    };
-                    if ui.radio(active, format!("{name} ({id}){suffix}")).clicked()
-                        && (!active || !saved)
-                    {
-                        action = Some(PluginSettingsAction::Provider(id.to_owned()));
-                    }
-                }
-
-}else{
-        section_card(
-            ui,
-            "开发目录",
-            Some("自动重载模块和资源。解除关联会保留源文件。"),
-            None,
-            |ui| {
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.directory)
-                            .hint_text("含 plugin.json 的绝对目录")
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed()
-                {
-                    self.trust = false;
-                }
-                ui.label(
-                    RichText::new(
-                        "Python 无沙箱，可读取本机文件。关联后请在「配置与权限」中确认执行和自动预览。",
-                    )
-                    .color(AMBER),
-                );
-                ui.checkbox(&mut self.trust, "我信任此目录及后续代码变更");
-                if primary_button(
-                    ui,
-                    "关联开发目录",
-                    self.trust && !self.directory.trim().is_empty(),
-                )
-                .clicked()
-                {
-                    action = Some(PluginSettingsAction::Directory(
-                        self.directory.trim().into(),
-                        true,
-                    ));
-                }
-            },
-        );
-
-}
-});
-        action
+            })
+            .inner
     }
     pub fn draw_diagnostics(
         &mut self,

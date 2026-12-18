@@ -105,6 +105,7 @@ impl Packages {
     }
     pub fn controls(&mut self, ui: &mut Ui, id: &str) {
         if secondary_button(ui, "回退", !self.busy()).clicked() {
+            ui.close();
             let id = id.to_string();
             self.start(move || {
                 let (version, origin, permissions, sha) = store()?.previous(&id)?;
@@ -117,7 +118,11 @@ impl Packages {
                 ))))
             });
         }
-        if secondary_button(ui, "卸载", !self.busy()).clicked() {
+        if ui
+            .button(RichText::new("卸载").color(super::super::CORAL))
+            .clicked()
+        {
+            ui.close();
             self.trusted = false;
             self.review = Some(Review::Remove(id.into(), false));
         }
@@ -152,11 +157,26 @@ impl Packages {
                 ui.small(format!("SHA-256  {}", p.sha()));
                 if p.wheels().next().is_some() {
                     ui.label("离线依赖（可能包含本机代码，不联网安装）");
-                    for file in p.wheels() {
-                        ui.small(file);
-                    }
+                    ui.collapsing("依赖明细", |ui| {
+                        for file in p.wheels() {
+                            ui.small(file);
+                        }
+                    });
                 }
-                ui.label(format!("请求权限  {}", p.permissions().join("、")));
+                if p.permissions()
+                    .iter()
+                    .any(|v| p.old_permissions.contains(v))
+                {
+                    ui.collapsing("已有权限", |ui| {
+                        for name in p
+                            .permissions()
+                            .iter()
+                            .filter(|v| p.old_permissions.contains(v))
+                        {
+                            ui.label(name);
+                        }
+                    });
+                }
                 for permission in p
                     .permissions()
                     .iter()

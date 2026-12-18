@@ -94,7 +94,10 @@ impl PluginSettings {
                         ui.selectable_value(&mut self.filter, n, *label);
                     }
                 });
-            if secondary_button(ui, "重新扫描", true).clicked() {
+            if secondary_button(ui, "重新扫描", !self.dirty())
+                .on_disabled_hover_text("请先保存或放弃更改")
+                .clicked()
+            {
                 action = Some(PluginSettingsAction::Reload);
             }
         });
@@ -192,7 +195,10 @@ impl PluginSettings {
                             }
                             if let Some(i) = info {
                                 let mut enabled = !i.disabled;
-                                if super::super::toggle_switch(ui, &mut enabled, true).changed() {
+                                if super::super::toggle_switch(ui, &mut enabled, !self.dirty())
+                                    .on_disabled_hover_text("请先保存或放弃更改")
+                                    .changed()
+                                {
                                     action = Some(PluginSettingsAction::Toggle(id.into(), enabled));
                                 }
                             }

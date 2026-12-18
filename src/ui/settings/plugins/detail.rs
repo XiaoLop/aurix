@@ -25,6 +25,7 @@ impl PluginSettings {
             ui.menu_button("更多", |ui| {
                 if let Some(i) = &info {
                     if !i.disabled
+                        && !self.dirty()
                         && ui
                             .button(if i.paused { "重试" } else { "重启插件" })
                             .clicked()
@@ -54,7 +55,7 @@ impl PluginSettings {
                 }
                 match d.source {
                     Source::Installed => self.packages.controls(ui, id),
-                    Source::Development => {
+                    Source::Development if !self.dirty() => {
                         if ui
                             .button(RichText::new("解除关联").color(super::super::CORAL))
                             .clicked()
