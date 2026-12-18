@@ -106,105 +106,117 @@ impl SettingsCenter {
         self.focus = true;
     }
 
+    pub fn viewport_id() -> ViewportId {
+        ViewportId::from_hash_of("aurix-settings")
+    }
+
+    pub fn register(&self, ctx: &Context, render: impl Fn(&Context) + Send + Sync + 'static) {
+        if self.open {
+            let id = Self::viewport_id();
+            ctx.show_viewport_deferred(
+                id,
+                borderless_viewport(TITLE, WINDOW_SIZE, MIN_WINDOW_SIZE).with_drag_and_drop(true),
+                move |ctx, _| render(ctx),
+            );
+            if self.focus {
+                ctx.request_repaint_of(id);
+            }
+        }
+    }
+
     pub fn show(&mut self, ctx: &Context, mut draw: impl FnMut(&mut Ui, SettingsSection)) {
         if !self.open {
             return;
         }
-        ctx.show_viewport_immediate(
-            ViewportId::from_hash_of("aurix-settings"),
-            borderless_viewport(TITLE, WINDOW_SIZE, MIN_WINDOW_SIZE).with_drag_and_drop(true),
-            |ctx, _| {
-                let is_maximized =
-                    ctx.input(|input| input.viewport().maximized.unwrap_or(false));
-                if let Some(area) = self.placement {
-                    if is_maximized {
-                        self.placement = None;
-                    } else {
-                        let title = TITLE.encode_utf16().chain([0]).collect::<Vec<_>>();
-                        if area.place_named(&title, area.logical().center() - WINDOW_SIZE / 2.0) {
-                            self.placement = None;
-                        }
-                    }
+        let is_maximized =
+            ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+        if let Some(area) = self.placement {
+            if is_maximized {
+                self.placement = None;
+            } else {
+                let title = TITLE.encode_utf16().chain([0]).collect::<Vec<_>>();
+                if area.place_named(&title, area.logical().center() - WINDOW_SIZE / 2.0) {
+                    self.placement = None;
                 }
-                if std::mem::take(&mut self.restore_visible) {
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                }
-                if !self.themed {
-                    ctx.send_viewport_cmd(ViewportCommand::SetTheme(egui::SystemTheme::Dark));
-                    self.themed = true;
-                }
-                if std::mem::take(&mut self.focus) {
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
-                }
-                if ctx.input_mut(|input| {
-                    input.viewport().close_requested()
-                        || input.consume_key(Modifiers::NONE, Key::Escape)
-                }) {
-                    self.close(ctx);
-                    return;
-                }
+            }
+        }
+        if std::mem::take(&mut self.restore_visible) {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        }
+        if !self.themed {
+            ctx.send_viewport_cmd(ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+            self.themed = true;
+        }
+        if std::mem::take(&mut self.focus) {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
+        if ctx.input_mut(|input| {
+            input.viewport().close_requested()
+                || input.consume_key(Modifiers::NONE, Key::Escape)
+        }) {
+            self.close(ctx);
+            return;
+        }
 
-                let mut next_section = self.section;
-                let outcome = WindowLayout::new("aurix-settings-header-drag")
-                    .header_height(72.0)
-                    .header_padding_x(24.0)
-                    .title_margins(16.0, 8.0, 12.0)
-                    .capsule_inset(Some(14.0), 20.0)
-                    .body_padding(vec2(24.0, 16.0))
-                    .header_layout(Layout::top_down(Align::Min))
-                    .show_with_sidebar(
+        let mut next_section = self.section;
+        let outcome = WindowLayout::new("aurix-settings-header-drag")
+            .header_height(72.0)
+            .header_padding_x(24.0)
+            .title_margins(16.0, 8.0, 12.0)
+            .capsule_inset(Some(14.0), 20.0)
+            .body_padding(vec2(24.0, 16.0))
+            .header_layout(Layout::top_down(Align::Min))
+            .show_with_sidebar(
+                ctx,
+                SIDEBAR_WIDTH,
+                vec2(14.0, 18.0),
+                |ui, state| {
+                    apply_settings_style(ui);
+                    draw_sidebar(
                         ctx,
-                        SIDEBAR_WIDTH,
-                        vec2(14.0, 18.0),
-                        |ui, state| {
-                            apply_settings_style(ui);
-                            draw_sidebar(
-                                ctx,
-                                ui,
-                                &mut next_section,
-                                state.is_maximized,
-                                state.drag_enabled,
-                            );
-                            next_section
-                        },
-                        |ui, section| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(section.title())
-                                        .size(18.0)
-                                        .strong()
-                                        .color(TEXT),
-                                )
-                                .selectable(false)
-                                .truncate(),
-                            );
-                            ui.add_space(3.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(section.subtitle())
-                                        .size(12.5)
-                                        .color(MUTED),
-                                )
-                                .selectable(false)
-                                .truncate(),
-                            );
-                        },
-                        |ui, section| {
-                            apply_settings_style(ui);
-                            egui::ScrollArea::vertical()
-                                .id_salt(("aurix-settings-scroll", *section as u8))
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| draw(ui, *section));
-                        },
+                        ui,
+                        &mut next_section,
+                        state.is_maximized,
+                        state.drag_enabled,
                     );
-                self.section = next_section;
+                    next_section
+                },
+                |ui, section| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(section.title())
+                                .size(18.0)
+                                .strong()
+                                .color(TEXT),
+                        )
+                        .selectable(false)
+                        .truncate(),
+                    );
+                    ui.add_space(3.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(section.subtitle())
+                                .size(12.5)
+                                .color(MUTED),
+                        )
+                        .selectable(false)
+                        .truncate(),
+                    );
+                },
+                |ui, section| {
+                    apply_settings_style(ui);
+                    egui::ScrollArea::vertical()
+                        .id_salt(("aurix-settings-scroll", *section as u8))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| draw(ui, *section));
+                },
+            );
+        self.section = next_section;
 
-                if outcome.close_requested {
-                    self.close(ctx);
-                }
-            },
-        );
+        if outcome.close_requested {
+            self.close(ctx);
+        }
     }
 
     fn close(&mut self, ctx: &Context) {

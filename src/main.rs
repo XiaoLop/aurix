@@ -112,13 +112,15 @@ fn run_launcher(
         "AURIX",
         options,
         Box::new(|cc| {
-            Ok(Box::new(Launcher::new(
+            let launcher = Rc::new(std::cell::RefCell::new(Launcher::new(
                 cc,
                 events,
                 instance,
                 open_at_start,
                 invocation_target,
-            )?))
+            )?));
+            UI_LAUNCHER.replace(Rc::downgrade(&launcher));
+            Ok(Box::new(LauncherApp(launcher)))
         }),
         &event_loop,
     );
@@ -476,8 +478,27 @@ impl Launcher {
     }
 }
 
-impl eframe::App for Launcher {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+// Native eframe runs both viewports on the event-loop thread. The deferred
+// callback must not move HWNDs or the SQLite connection to another thread.
+struct LauncherApp(Rc<std::cell::RefCell<Launcher>>);
+
+thread_local! {
+    static UI_LAUNCHER: std::cell::RefCell<std::rc::Weak<std::cell::RefCell<Launcher>>> =
+        const { std::cell::RefCell::new(std::rc::Weak::new()) };
+}
+
+impl eframe::App for LauncherApp {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.0.borrow_mut().update(ctx);
+    }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+}
+
+impl Launcher {
+    fn update(&mut self, ctx: &Context) {
         if self.quitting {
             self.quit(ctx);
             return;
@@ -918,6 +939,54 @@ impl eframe::App for Launcher {
             Some(ui::Action::Quit) => return self.quit(ctx),
             None => {}
         }
+        self.settings_center.register(ctx, |ctx| {
+            if let Some(app) = UI_LAUNCHER.with_borrow(|weak| weak.upgrade()) {
+                if let Ok(mut launcher) = app.try_borrow_mut() {
+                    launcher.draw_settings(ctx);
+                } else {
+                    ctx.request_repaint();
+                }
+            }
+        });
+        self.palette.sync_plugins(&self.plugins.read().unwrap(), ctx);
+        if previous_revision != self.plugins.read().unwrap().revision()
+            && let Some(panel) = &self.capture_result
+        {
+            panel.refresh_plugins(ctx);
+        }
+        if active {
+            self.hotkey.keep_windows_above_pins(
+                &self.dock_window,
+                &self.shelf_window,
+                &self.pinned_captures,
+            );
+        }
+        let wake_launcher = self.hotkey.repaint_callback(ctx);
+        let (reattached, close_palette) =
+            self.palette
+                .show_plugin_windows(ctx, &self.plugins, &wake_launcher);
+        if reattached || close_palette {
+            self.change_visibility(reattached && !close_palette, now);
+        }
+        if let Some(panel) = &self.capture_result
+            && !panel.show(ctx, &self.plugins, &self.hotkey)
+        {
+            self.capture_result = None;
+        }
+        if !active && let Some(mode) = self.pending_capture.take() {
+            match self
+                .hotkey
+                .start_capture(ctx, &self.dock_window, &self.shelf_window, mode)
+            {
+                Ok(capture) => self.capture = Some(capture),
+                Err(error) => platform::show_error(&format!("无法启动截图：{error}")),
+            }
+        }
+    }
+
+    fn draw_settings(&mut self, ctx: &Context) {
+        let appearance = self.appearance_settings.appearance;
+        let revision = self.plugins.read().unwrap().revision();
         let mut plugin_action = None;
         let mut dropped = Vec::new();
         self.settings_center.show(ctx, |ui, section| {
@@ -956,6 +1025,8 @@ impl eframe::App for Launcher {
                 }
             }
         });
+        let changed = !dropped.is_empty() || plugin_action.is_some()
+            || self.plugin_settings.has_confirmation() || !self.settings_center.is_open();
         if !dropped.is_empty() {
             self.plugin_settings.import(dropped);
             self.settings_center.select_plugins();
@@ -1002,50 +1073,16 @@ impl eframe::App for Launcher {
             }
             None => {}
         }
-        self.palette.sync_plugins(&self.plugins.read().unwrap(), ctx);
-        if previous_revision != self.plugins.read().unwrap().revision()
-            && let Some(panel) = &self.capture_result
-        {
+        let updated = self.appearance_settings.appearance;
+        self.motion.power_saving = updated.power_saving;
+        let plugins_changed = revision != self.plugins.read().unwrap().revision();
+        if plugins_changed && let Some(panel) = &self.capture_result {
             panel.refresh_plugins(ctx);
         }
-        let updated = self.appearance_settings.appearance;
-        if appearance != updated {
-            self.motion.power_saving = updated.power_saving;
-
+        if changed || appearance != updated || plugins_changed {
             ctx.request_repaint();
+            self.hotkey.repaint_callback(ctx)();
         }
-        if active {
-            self.hotkey.keep_windows_above_pins(
-                &self.dock_window,
-                &self.shelf_window,
-                &self.pinned_captures,
-            );
-        }
-        let wake_launcher = self.hotkey.repaint_callback(ctx);
-        let (reattached, close_palette) =
-            self.palette
-                .show_plugin_windows(ctx, &self.plugins, &wake_launcher);
-        if reattached || close_palette {
-            self.change_visibility(reattached && !close_palette, now);
-        }
-        if let Some(panel) = &self.capture_result
-            && !panel.show(ctx, &self.plugins, &self.hotkey)
-        {
-            self.capture_result = None;
-        }
-        if !active && let Some(mode) = self.pending_capture.take() {
-            match self
-                .hotkey
-                .start_capture(ctx, &self.dock_window, &self.shelf_window, mode)
-            {
-                Ok(capture) => self.capture = Some(capture),
-                Err(error) => platform::show_error(&format!("无法启动截图：{error}")),
-            }
-        }
-    }
-
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0; 4]
     }
 }
 
