@@ -14,7 +14,7 @@ use crate::{
 };
 
 use super::super::AMBER;
-use super::{ISLAND_FIELD, MINT, MUTED, RIM_SOFT, TEXT, row_divider, section_card, status_banner};
+use super::{ISLAND_FIELD, MINT, MUTED, RIM_SOFT, TEXT, row_divider, section, status_banner};
 
 use super::style;
 use style::{CONTROL_HEIGHT, field, primary_button, secondary_button, trailing_row};
@@ -291,7 +291,7 @@ impl PluginSettings {
         }
         ui.ctx().request_repaint_after(refresh_interval);
 
-        section_card(
+        section(
             ui,
             "本地数据目录",
             Some("存储快捷配置数据库、环境文件与插件日志。"),
@@ -302,22 +302,21 @@ impl PluginSettings {
                     egui::Frame::NONE
                         .fill(ISLAND_FIELD)
                         .stroke(Stroke::new(1.0_f32, RIM_SOFT))
-                        .corner_radius(8)
+                        .corner_radius(6)
                         .inner_margin(Margin::symmetric(10, 8))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.add(
-                                egui::Label::new(
-                                    RichText::new(&path_text).size(12.0).monospace().color(TEXT),
-                                )
-                                .wrap(),
+                                egui::Label::new(RichText::new(&path_text).size(13.).color(TEXT))
+                                    .wrap()
+                                    .selectable(true),
                             );
                         });
                     ui.add_space(8.0);
                     let now_secs = ui.input(|i| i.time);
                     let copied = now_secs < self.copied_path_until;
                     ui.horizontal(|ui| {
-                        if secondary_button(ui, "打开目录", true).clicked() {
+                        if primary_button(ui, "打开目录", true).clicked() {
                             match platform::open_path(location) {
                                 Ok(()) => self.open_dir_error = None,
                                 Err(error) => {
@@ -378,7 +377,7 @@ impl PluginSettings {
             }
         };
 
-        section_card(
+        section(
             ui,
             "最近诊断",
             Some("每秒自动刷新 plugins.log（已自动脱敏本地密钥）。"),
@@ -388,7 +387,7 @@ impl PluginSettings {
                     egui::Frame::NONE
                         .fill(ISLAND_FIELD)
                         .stroke(Stroke::new(1.0_f32, RIM_SOFT))
-                        .corner_radius(8)
+                        .corner_radius(6)
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
@@ -399,7 +398,7 @@ impl PluginSettings {
                                 .show(ui, |ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(log).size(11.5).monospace().color(MUTED),
+                                            RichText::new(log).size(12.).monospace().color(MUTED),
                                         )
                                         .wrap()
                                         .selectable(true),

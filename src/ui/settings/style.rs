@@ -5,6 +5,7 @@ use super::{
 use eframe::egui::{self, Margin, RichText, Stroke, Ui};
 use egui::{Align, Button, FontId, Layout, Response, TextEdit, TextStyle, vec2};
 
+const FIELD_PADDING: i8 = 10;
 pub(super) const SWITCH_SIZE: egui::Vec2 = vec2(32., 18.);
 pub(super) const CONTROL_HEIGHT: f32 = 30.;
 
@@ -47,7 +48,7 @@ pub(super) fn apply(ui: &mut Ui) {
 
 pub(crate) fn field(value: &mut String) -> TextEdit<'_> {
     TextEdit::singleline(value)
-        .margin(Margin::symmetric(10, 4))
+        .margin(Margin::symmetric(FIELD_PADDING, 4))
         .min_size(vec2(0., CONTROL_HEIGHT))
         .vertical_align(Align::Center)
 }
@@ -164,4 +165,24 @@ pub(in crate::ui) fn search_field(ui: &mut Ui, value: &mut String, hint: &str) {
         14.,
         MUTED,
     );
+}
+
+// Measure the actual button labels so the field can fill the row at any DPI.
+pub(crate) fn field_before_buttons<'a>(
+    ui: &Ui,
+    value: &'a mut String,
+    labels: &[&str],
+) -> TextEdit<'a> {
+    let font = TextStyle::Button.resolve(ui.style());
+    let actions: f32 = labels
+        .iter()
+        .map(|label| {
+            let size = ui
+                .painter()
+                .layout_no_wrap((*label).into(), font.clone(), TEXT)
+                .size();
+            size.x + 2. * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
+        })
+        .sum();
+    field(value).desired_width(ui.available_width() - actions - 2. * f32::from(FIELD_PADDING))
 }

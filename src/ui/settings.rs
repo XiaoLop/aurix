@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::{
-    CORAL, CYAN, DIM, ISLAND_ACTIVE, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT, MUTED, RIM,
+    CORAL, DIM, ISLAND_ACTIVE, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT, MUTED, RIM,
     RIM_SOFT, TEXT,
     chrome::{WindowLayout, borderless_viewport, handle_window_drag},
     widgets::{Icon, icon},
@@ -56,11 +56,11 @@ impl SettingsSection {
 
     fn subtitle(self) -> &'static str {
         match self {
-            Self::General => "控制悬浮资源架显示、动画功耗以及开机自动启动。",
-            Self::Shortcuts => "配置随时呼出 AURIX 命令面板的系统级全局热键。",
-            Self::Tools => "选择功能面板中的快捷工具，拖动图标调整顺序。",
+            Self::General => "设置文件搜索、面板和登录启动。",
+            Self::Shortcuts => "设置唤起 AURIX 命令面板的组合键。",
+            Self::Tools => "选择快捷工具，拖动图标调整顺序。",
             Self::Plugins => "管理插件、服务密钥和开发目录。",
-            Self::Diagnostics => "查看本地配置目录以及插件运行时的最近诊断日志。",
+            Self::Diagnostics => "查看本地数据目录和插件日志。",
         }
     }
 
@@ -206,7 +206,7 @@ impl SettingsCenter {
                 SIDEBAR_WIDTH,
                 vec2(14.0, 18.0),
                 |ui, state| {
-                    style::apply(ui);
+                    ui.spacing_mut().item_spacing = vec2(8., 8.);
                     draw_sidebar(
                         ctx,
                         ui,
@@ -403,37 +403,28 @@ pub(super) fn row_divider(ui: &mut Ui) {
     ui.add_space(6.0);
 }
 
-pub(super) fn section_card(
+pub(super) fn section(
     ui: &mut Ui,
     title: &str,
     subtitle: Option<&str>,
     header_action: Option<&mut dyn FnMut(&mut Ui)>,
     body: impl FnOnce(&mut Ui),
 ) {
-    egui::Frame::NONE
-        .fill(ISLAND_SURFACE)
-        .stroke(Stroke::new(1.0_f32, RIM_SOFT))
-        .corner_radius(12)
-        .inner_margin(16)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(title).size(14.5).strong().color(TEXT));
-                    if let Some(subtitle) = subtitle {
-                        ui.add_space(2.0);
-                        ui.label(RichText::new(subtitle).size(12.0).color(MUTED));
-                    }
-                });
-                if let Some(action) = header_action {
-                    ui.with_layout(Layout::right_to_left(Align::Center), action);
-                }
-            });
-            ui.add_space(10.0);
-            hairline(ui);
-            ui.add_space(10.0);
-            body(ui);
+    let title = RichText::new(title).size(16.).strong().color(TEXT);
+    if let Some(action) = header_action {
+        style::trailing_row(ui, title, action);
+    } else {
+        ui.horizontal(|ui| {
+            ui.label(title);
         });
+    }
+    if let Some(subtitle) = subtitle {
+        ui.add(egui::Label::new(RichText::new(subtitle).size(12.).color(MUTED)).wrap());
+    }
+    ui.add_space(4.);
+    hairline(ui);
+    ui.add_space(4.);
+    body(ui);
 }
 
 pub(super) fn setting_row(
@@ -446,7 +437,7 @@ pub(super) fn setting_row(
     let total_width = ui.available_width();
     let gap = ui.spacing().item_spacing.x;
     let text_width = (total_width - control_width - gap).max(120.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         let left = ui.allocate_ui_with_layout(
             vec2(text_width, 0.0),
             Layout::top_down(Align::LEFT),
@@ -539,25 +530,30 @@ pub(crate) fn status_banner(ui: &mut Ui, status: Result<&str, &str>) {
         });
 }
 
+fn keycap(ui: &mut Ui, text: &str, active: bool) {
+    egui::Frame::NONE
+        .fill(ISLAND_FIELD)
+        .stroke(Stroke::new(1.0_f32, RIM))
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(7, 3))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .size(12.)
+                    .color(if active { MINT } else { TEXT }),
+            );
+        });
+}
+
 fn draw_keycaps(ui: &mut Ui, shortcut: Shortcut) {
-    let formatted = shortcut.to_string();
-    let parts: Vec<&str> = formatted.split('+').collect();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for (index, part) in parts.iter().enumerate() {
-            if index > 0 {
-                ui.label(RichText::new("+").size(11.5).color(DIM));
-            }
-            egui::Frame::NONE
-                .fill(ISLAND_FIELD)
-                .stroke(Stroke::new(1.0_f32, RIM))
-                .corner_radius(6)
-                .inner_margin(Margin::symmetric(7, 2))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(*part).size(11.5).strong().color(CYAN));
-                });
+    // The preview is anchored on the right. Preserve reading order inside it.
+    ui.spacing_mut().item_spacing.x = 4.;
+    for (index, part) in shortcut.to_string().split('+').rev().enumerate() {
+        if index > 0 {
+            ui.label(RichText::new("+").size(12.).color(MUTED));
         }
-    });
+        keycap(ui, part, true);
+    }
 }
 
 pub struct ShortcutSettings {
@@ -594,10 +590,22 @@ impl ShortcutSettings {
 
     pub fn draw(&mut self, ui: &mut Ui, settings: Option<&mut Settings>, hotkey: &mut Hotkey) {
         let mut settings = settings;
-        section_card(
+        self.bindings(ui, settings.is_some(), |action, text| {
+            let settings = settings.as_deref_mut().ok_or("无法读取设置")?;
+            save_shortcut(action, text, settings, hotkey)
+        });
+    }
+
+    fn bindings(
+        &mut self,
+        ui: &mut Ui,
+        editable: bool,
+        mut save: impl FnMut(ShortcutAction, &mut String) -> Result<(), String>,
+    ) {
+        section(
             ui,
             "热键绑定",
-            Some("输入组合键名称（如 Ctrl+Alt+A、Alt+X、Ctrl+F9），保存后立即生效。"),
+            Some("输入修饰键 + 主键，例如 Alt+X 或 Ctrl+F9。保存后立即生效。"),
             None,
             |ui| {
                 for (index, action) in ShortcutAction::ALL.into_iter().enumerate() {
@@ -608,61 +616,39 @@ impl ShortcutSettings {
                     let (text, status) = &mut self.fields[action as usize];
                     let parsed = text.trim().parse::<Shortcut>().ok();
 
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(action.label())
-                                    .size(13.5)
-                                    .strong()
-                                    .color(TEXT),
-                            );
-                            ui.label(
-                                RichText::new(format!("默认热键：{default_text}"))
-                                    .size(11.5)
-                                    .color(MUTED),
-                            );
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if let Some(shortcut) = parsed {
-                                draw_keycaps(ui, shortcut);
-                            } else {
-                                egui::Frame::NONE
-                                    .fill(CORAL.gamma_multiply(0.12))
-                                    .stroke(Stroke::new(1.0_f32, CORAL.gamma_multiply(0.32)))
-                                    .corner_radius(6)
-                                    .inner_margin(Margin::symmetric(8, 2))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new("格式未完成").size(11.5).color(CORAL),
-                                        );
-                                    });
-                            }
-                        });
+                    style::trailing_row(ui, RichText::new(action.label()).size(13.5), |ui| {
+                        if let Some(shortcut) = parsed {
+                            draw_keycaps(ui, shortcut);
+                        } else {
+                            ui.colored_label(CORAL, "格式未完成");
+                        }
                     });
+                    ui.label(
+                        RichText::new(format!("默认热键  {default_text}"))
+                            .size(12.)
+                            .color(MUTED),
+                    );
 
-                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        let editor = ui.add_enabled(
-                            settings.is_some(),
-                            egui::TextEdit::singleline(text)
-                                .id_salt(action.settings_key())
-                                .hint_text("例如 Alt+X")
-                                .desired_width(220.0),
-                        );
+                        let field = style::field_before_buttons(ui, text, &["保存", "恢复默认"])
+                            .id_salt(action.settings_key())
+                            .hint_text(RichText::new("例如 Alt+X").color(MUTED));
+                        let editor = ui.add_enabled(editable, field);
                         if editor.changed() && matches!(status, Some(Ok(()))) {
                             *status = None;
                         }
                         let submit_enter =
                             editor.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-                        if let Some(settings) = settings.as_deref_mut() {
-                            if primary_button(ui, "保存", true).clicked() || submit_enter {
-                                *status = Some(save_shortcut(action, text, settings, hotkey));
-                            }
-                            let is_default = text.trim() == default_text;
-                            if secondary_button(ui, "恢复默认", !is_default).clicked() {
-                                *text = default_text;
-                                *status = Some(save_shortcut(action, text, settings, hotkey));
-                            }
+                        if primary_button(ui, "保存", editable).clicked()
+                            || (editable && submit_enter)
+                        {
+                            *status = Some(save(action, text));
+                        }
+                        if secondary_button(ui, "恢复默认", editable && text.trim() != default_text)
+                            .clicked()
+                        {
+                            *text = default_text;
+                            *status = Some(save(action, text));
                         }
                     });
 
@@ -677,36 +663,21 @@ impl ShortcutSettings {
             },
         );
 
-        ui.add_space(12.0);
-        section_card(
-            ui,
-            "组合键格式参考",
-            Some("请使用“修饰键 + 主键”的组合形式。"),
-            None,
-            |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("修饰键：").size(12.0).color(MUTED));
-                    for modifier in ["Ctrl", "Alt", "Shift", "Win"] {
-                        egui::Frame::NONE
-                            .fill(ISLAND_FIELD)
-                            .stroke(Stroke::new(1.0_f32, RIM_SOFT))
-                            .corner_radius(6)
-                            .inner_margin(Margin::symmetric(7, 2))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(modifier).size(11.5).color(TEXT));
-                            });
-                    }
-                });
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(
-                        "常用主键：字母 A–Z、数字 0–9、功能键 F1–F24，以及 Space、Tab、Enter。",
-                    )
+        ui.add_space(6.0);
+        section(ui, "组合键格式参考", None, None, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("修饰键：").size(12.0).color(MUTED));
+                for modifier in ["Ctrl", "Alt", "Shift", "Win"] {
+                    keycap(ui, modifier, false);
+                }
+            });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("常用主键：A–Z、0–9、F1–F24、Space、Tab、Enter。")
                     .size(12.0)
                     .color(MUTED),
-                );
-            },
-        );
+            );
+        });
     }
 }
 
@@ -799,38 +770,32 @@ impl AppearanceSettings {
         let mut next = self.appearance;
         let editable = settings.is_some();
 
-        section_card(
-            ui,
-            "界面与动效",
-            Some("所有改动会立即同步到桌面悬浮组件。"),
-            None,
-            |ui| {
-                setting_row(
-                    ui,
-                    "显示功能面板",
-                    Some("在右侧显示快捷工具、常用文件夹和常用文件。"),
-                    52.0,
-                    |ui| {
-                        toggle_switch(ui, &mut next.shelf, editable);
-                    },
-                );
-                row_divider(ui);
-                setting_row(
-                    ui,
-                    "节能动画",
-                    Some("静置时停止 Logo、状态指示和频谱动画，降低后台占用。"),
-                    52.0,
-                    |ui| {
-                        toggle_switch(ui, &mut next.power_saving, editable);
-                    },
-                );
+        section(ui, "界面与动效", None, None, |ui| {
+            setting_row(
+                ui,
+                "显示功能面板",
+                Some("在右侧显示快捷工具、常用文件夹和常用文件。"),
+                52.0,
+                |ui| {
+                    toggle_switch(ui, &mut next.shelf, editable);
+                },
+            );
+            hairline(ui);
+            setting_row(
+                ui,
+                "节能动画",
+                Some("空闲时暂停标志、状态和频谱动画，降低后台占用。"),
+                52.0,
+                |ui| {
+                    toggle_switch(ui, &mut next.power_saving, editable);
+                },
+            );
 
-                if let Some(error) = &self.appearance_error {
-                    ui.add_space(10.0);
-                    status_banner(ui, Err(error.as_str()));
-                }
-            },
-        );
+            if let Some(error) = &self.appearance_error {
+                ui.add_space(10.0);
+                status_banner(ui, Err(error.as_str()));
+            }
+        });
 
         if let Some(settings) = settings
             && next != self.appearance
@@ -844,47 +809,41 @@ impl AppearanceSettings {
             }
         }
 
-        ui.add_space(12.0);
-        section_card(
-            ui,
-            "系统启动",
-            Some("管理 Windows 登录后的后台启动行为。"),
-            None,
-            |ui| {
-                match &mut self.startup {
-                    Ok(current) => {
-                        let mut new = *current;
-                        setting_row(
-                            ui,
-                            "登录 Windows 时在后台启动 AURIX",
-                            Some("启动后保持在系统托盘静默运行，随时响应全局快捷键。"),
-                            52.0,
-                            |ui| {
-                                if toggle_switch(ui, &mut new, true).changed() {
-                                    match platform::set_startup_enabled(new) {
-                                        Ok(()) => {
-                                            *current = new;
-                                            self.startup_error = None;
-                                        }
-                                        Err(error) => {
-                                            self.startup_error =
-                                                Some(format!("无法更新启动项：{error}"));
-                                        }
+        ui.add_space(6.0);
+        section(ui, "系统启动", None, None, |ui| {
+            match &mut self.startup {
+                Ok(current) => {
+                    let mut new = *current;
+                    setting_row(
+                        ui,
+                        "登录 Windows 时在后台启动 AURIX",
+                        Some("启动后在系统托盘运行，可用全局快捷键唤起。"),
+                        52.0,
+                        |ui| {
+                            if toggle_switch(ui, &mut new, true).changed() {
+                                match platform::set_startup_enabled(new) {
+                                    Ok(()) => {
+                                        *current = new;
+                                        self.startup_error = None;
+                                    }
+                                    Err(error) => {
+                                        self.startup_error =
+                                            Some(format!("无法更新启动项：{error}"));
                                     }
                                 }
-                            },
-                        );
-                    }
-                    Err(error) => {
-                        status_banner(ui, Err(&format!("无法读取启动项：{error}")));
-                    }
+                            }
+                        },
+                    );
                 }
-                if let Some(error) = &self.startup_error {
-                    ui.add_space(10.0);
-                    status_banner(ui, Err(error.as_str()));
+                Err(error) => {
+                    status_banner(ui, Err(&format!("无法读取启动项：{error}")));
                 }
-            },
-        );
+            }
+            if let Some(error) = &self.startup_error {
+                ui.add_space(10.0);
+                status_banner(ui, Err(error.as_str()));
+            }
+        });
     }
 }
 

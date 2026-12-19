@@ -141,7 +141,9 @@ impl Tools {
         };
         let mut cells = Vec::with_capacity(8);
         let add = self.slots.iter().position(Option::is_none);
-        let width = b.width() / 4.;
+        // Preview cells share the edges of the search field. Keep the shelf hit boxes unchanged.
+        let grid_bounds = if preview { b.expand2(vec2(2., 0.)) } else { b };
+        let width = grid_bounds.width() / 4.;
         if self
             .flash
             .is_some_and(|(_, t)| t.elapsed().as_millis() > 600)
@@ -154,7 +156,7 @@ impl Tools {
         }
         for i in 0..8 {
             let rect = Rect::from_min_size(
-                b.min + vec2((i % 4) as f32 * width, (i / 4) as f32 * 53.),
+                grid_bounds.min + vec2((i % 4) as f32 * width, (i / 4) as f32 * 53.),
                 vec2(width, 53.),
             )
             .shrink(2.);
@@ -173,6 +175,15 @@ impl Tools {
                 || (drag.is_some()
                     && rect.contains(ui.ctx().pointer_hover_pos().unwrap_or_default()));
             let p = ui.painter().with_clip_rect(rect);
+            if preview {
+                p.rect(
+                    rect,
+                    6,
+                    ISLAND_FIELD,
+                    Stroke::new(1.0_f32, RIM_SOFT),
+                    StrokeKind::Inside,
+                );
+            }
             if target || self.flash.is_some_and(|(slot, _)| slot == i) {
                 p.rect_stroke(rect, 9, Stroke::new(1.3_f32, MINT), StrokeKind::Inside);
             }
@@ -217,7 +228,7 @@ impl Tools {
                 rect.center() + vec2(0., 12.),
                 Align2::CENTER_CENTER,
                 &title.chars().take(5).collect::<String>(),
-                11.,
+                if preview { 12. } else { 11. },
                 if info.is_some() { TEXT } else { MUTED },
             );
             if !enabled {
@@ -270,35 +281,46 @@ impl Tools {
 
     pub fn settings(&mut self, ui: &mut Ui, settings: Option<&mut Settings>) {
         use crate::ui::settings::{
-            primary_button, row_divider, secondary_button, section_card, setting_row, status_banner,
+            hairline, primary_button, secondary_button, section, setting_row, status_banner,
+            style::search_field,
         };
         let count = self.slots.iter().flatten().count();
-        section_card(ui, &format!("已添加   {count} / 8"), None, None, |ui| {
-            let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width().min(340.), 106.), Sense::hover());
-            self.grid(ui, rect, true, true);
-            ui.horizontal(|ui| {
-                if self.reset {
-                    ui.label("恢复默认布局？");
-                    if primary_button(ui, "恢复", true).clicked() {
-                        self.slots = defaults();
-                        self.reset = false;
-                    }
-                    if secondary_button(ui, "取消", true).clicked() {
-                        self.reset = false;
-                    }
-                } else if secondary_button(ui, "恢复默认", true).clicked() {
-                    self.reset = true;
+        let mut request_reset = false;
+        let confirming = self.reset;
+
+        section(
+            ui,
+            &format!("已添加   {count} / 8"),
+            None,
+            Some(&mut |ui| {
+                if !confirming && secondary_button(ui, "恢复默认", true).clicked() {
+                    request_reset = true;
                 }
-            });
-        });
-        ui.add_space(12.);
-        section_card(ui, "可用工具", None, None, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("搜索工具")
-                    .desired_width(f32::INFINITY),
-            );
+            }),
+            |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 106.), Sense::hover());
+                self.grid(ui, rect, true, true);
+                if self.reset {
+                    ui.horizontal(|ui| {
+                        ui.label("恢复默认布局？");
+                        if primary_button(ui, "恢复", true).clicked() {
+                            self.slots = defaults();
+                            self.reset = false;
+                        }
+                        if secondary_button(ui, "取消", true).clicked() {
+                            self.reset = false;
+                        }
+                    });
+                }
+            },
+        );
+        if request_reset {
+            self.reset = true;
+        }
+        ui.add_space(6.);
+        section(ui, "可用工具", None, None, |ui| {
+            search_field(ui, &mut self.filter, "搜索工具");
             let filter = self.filter.trim().to_lowercase();
             let mut choices = self.choices.clone();
             for key in self.slots.iter().flatten() {
@@ -314,8 +336,12 @@ impl Tools {
                 {
                     continue;
                 }
+                if found {
+                    hairline(ui);
+                } else {
+                    ui.add_space(4.);
+                }
                 found = true;
-                row_divider(ui);
                 let current = self.slots.iter().position(|c| c.as_ref() == Some(&key));
                 ui.push_id(&key, |ui| {
                     setting_row(ui, &name, Some(&desc), 88., |ui| {

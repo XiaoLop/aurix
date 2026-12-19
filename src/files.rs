@@ -182,60 +182,82 @@ impl Index {
             .unwrap_or_default();
     }
     pub fn settings(&mut self, ui: &mut egui::Ui, settings: Option<&mut Settings>) {
-        ui.collapsing("文件搜索", |ui| {
-            let old = self.config.clone();
-            let toggle = |ui: &mut egui::Ui, x: &mut bool, name: &str| {
-                let mut value = !*x;
-                ui.checkbox(&mut value, name);
-                *x = !value;
-            };
-            toggle(ui, &mut self.config.off, "启用文件搜索");
-            ui.horizontal_wrapped(|ui| {
-                for (i, name) in ["桌面", "下载", "文档", "固定文件夹", "固定文件"]
-                    .iter()
-                    .enumerate()
-                {
-                    toggle(ui, &mut self.config.skip[i], name);
+        use crate::ui::settings::{status_banner, style, toggle_switch};
+        use aurix_plugin_sdk::theme::MUTED;
+        egui::CollapsingHeader::new(egui::RichText::new("文件搜索").size(16.).strong())
+            .icon(style::disclosure)
+            .show_unindented(ui, |ui| {
+                let old = self.config.clone();
+                let toggle = |ui: &mut egui::Ui, x: &mut bool, name: &str| {
+                    let mut value = !*x;
+                    ui.checkbox(&mut value, name);
+                    *x = !value;
+                };
+                for (name, off) in [
+                    ("启用文件搜索", &mut self.config.off),
+                    ("搜索子目录", &mut self.config.shallow),
+                ] {
+                    style::trailing_row(ui, egui::RichText::new(name).size(13.5), |ui| {
+                        let mut enabled = !*off;
+                        toggle_switch(ui, &mut enabled, true);
+                        *off = !enabled;
+                    });
                 }
-            });
-            toggle(ui, &mut self.config.shallow, "搜索子目录");
-            self.config.extra.retain(|p| {
+                ui.horizontal_wrapped(|ui| {
+                    for (i, name) in ["桌面", "下载", "文档", "固定文件夹", "固定文件"]
+                        .iter()
+                        .enumerate()
+                    {
+                        toggle(ui, &mut self.config.skip[i], name);
+                    }
+                });
+                self.config.extra.retain(|p| {
+                    style::trailing_row(ui, egui::RichText::new(p.display().to_string()), |ui| {
+                        !style::secondary_button(ui, "移除", true).clicked()
+                    })
+                });
                 ui.horizontal(|ui| {
-                    ui.label(p.display().to_string());
-                    !ui.button("移除").clicked()
-                })
-                .inner
-            });
-            ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut self.input);
-                if ui.button("添加目录").clicked() {
-                    let path = PathBuf::from(self.input.trim().trim_matches('"'));
-                    if path.is_absolute() && path.is_dir() && !self.config.extra.contains(&path) {
-                        self.config.extra.push(path);
-                        self.input.clear();
+                    ui.add(
+                        style::field_before_buttons(ui, &mut self.input, &["添加目录", "刷新索引"])
+                            .hint_text(egui::RichText::new("目录绝对路径").color(MUTED)),
+                    );
+                    if style::primary_button(ui, "添加目录", true).clicked() {
+                        let path = PathBuf::from(self.input.trim().trim_matches('"'));
+                        if path.is_absolute() && path.is_dir() && !self.config.extra.contains(&path)
+                        {
+                            self.config.extra.push(path);
+                            self.input.clear();
+                            self.error.clear()
+                        } else {
+                            self.error = "请输入有效且未添加的绝对目录路径".into()
+                        }
+                    }
+                    if ui.button("刷新索引").clicked() {
+                        self.dirty = true;
+                    }
+                });
+                if old != self.config {
+                    let json = serde_json::to_string(&self.config).unwrap();
+                    if settings.is_some_and(|s| s.save(&[("files.config", &json)]).is_ok()) {
+                        self.dirty = true;
+                        self.last.take();
+                        self.entries = Arc::default();
                         self.error.clear()
                     } else {
-                        self.error = "请输入有效且未添加的绝对目录路径".into()
+                        self.config = old;
+                        self.error = "无法保存搜索设置".into()
                     }
                 }
-                if ui.button("刷新索引").clicked() {
-                    self.dirty = true;
+                ui.label(
+                    egui::RichText::new(format!("已索引 {} 项", self.entries.len()))
+                        .size(12.)
+                        .color(MUTED),
+                );
+                if !self.error.is_empty() {
+                    status_banner(ui, Err(&self.error));
                 }
             });
-            if old != self.config {
-                let json = serde_json::to_string(&self.config).unwrap();
-                if settings.is_some_and(|s| s.save(&[("files.config", &json)]).is_ok()) {
-                    self.dirty = true;
-                    self.last.take();
-                    self.entries = Arc::default();
-                    self.error.clear()
-                } else {
-                    self.config = old;
-                    self.error = "无法保存搜索设置".into()
-                }
-            }
-            ui.label(format!("已索引 {} 项  {}", self.entries.len(), self.error));
-        });
+        ui.add_space(4.);
     }
     pub fn update(&mut self, ctx: &egui::Context, shelf: &Shelf, visible: bool) {
         if let Some(rx) = &self.pending {
