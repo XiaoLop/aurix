@@ -6,7 +6,7 @@ impl PluginSettings {
         registry: &Registry,
     ) -> Option<PluginSettingsAction> {
         let mut action = None;
-        ui.label("截图翻译提供者");
+        ui.strong("截图翻译提供者");
         let route = registry.translation_route();
         if let Err(message) = &route {
             ui.small(*message);
@@ -46,13 +46,7 @@ impl PluginSettings {
             any = true;
             ui.push_id(&d.directory, |ui| {
                 let expanded = self.in_detail && self.selected.as_ref() == Some(&d.directory);
-                ui.horizontal(|ui| {
-                    let title = row_label(
-                        ui,
-                        [ui.available_width() - 76., 26.],
-                        egui::Label::new(RichText::new(i.name).strong()).truncate(),
-                    );
-                    title.on_hover_text(i.name);
+                trailing_row(ui, RichText::new(i.name).strong(), |ui| {
                     if secondary_button(ui, if expanded { "收起" } else { "编辑" }, true).clicked()
                     {
                         self.navigate(if expanded {
@@ -75,13 +69,7 @@ impl PluginSettings {
                         status_banner(ui, Err(err));
                     }
                     for f in i.fields.iter().filter(|f| f.kind == Type::Secret) {
-                        ui.horizontal(|ui| {
-                            row_label(
-                                ui,
-                                [ui.available_width() - 80., 22.],
-                                egui::Label::new(&f.label).truncate(),
-                            )
-                            .on_hover_text(&f.label);
+                        trailing_row(ui, RichText::new(&f.label), |ui| {
                             let status = if i.prefs.error.is_some() {
                                 "不可用"
                             } else if i.prefs.has_secret(&f.key) {

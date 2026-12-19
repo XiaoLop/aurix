@@ -14,23 +14,10 @@ use crate::{
 };
 
 use super::super::AMBER;
-use super::{
-    CYAN, ISLAND_FIELD, MUTED, RIM_SOFT, TEXT, primary_button, row_divider, secondary_button,
-    section_card, status_banner,
-};
+use super::{ISLAND_FIELD, MINT, MUTED, RIM_SOFT, TEXT, row_divider, section_card, status_banner};
 
-// Reserve space for a trailing action without centering short labels.
-fn row_label(ui: &mut Ui, size: [f32; 2], label: egui::Label) -> egui::Response {
-    ui.allocate_ui_with_layout(
-        size.into(),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.set_min_size(size.into());
-            ui.add(label)
-        },
-    )
-    .inner
-}
+mod style;
+use style::{CONTROL_HEIGHT, field, primary_button, secondary_button, trailing_row};
 
 pub enum PluginSettingsAction {
     Provider(String),
@@ -206,39 +193,36 @@ impl PluginSettings {
         if self.destination.is_some() && self.dirty() {
             return self.confirm_navigation(ui.ctx(), registry.revision());
         }
+        style::apply(ui);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 20.;
             for (tab, label) in [
                 (Tab::Manage, "插件管理"),
                 (Tab::Secrets, "密钥管理"),
                 (Tab::Developer, "开发者"),
             ] {
-                if ui.selectable_label(self.tab == tab, label).clicked() && self.tab != tab {
+                if style::tab(ui, label, self.tab == tab).clicked() && self.tab != tab {
                     self.navigate(Destination::Tab(tab));
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.tab == Tab::Manage
-                    && secondary_button(ui, "导入插件", !self.packages.busy()).clicked()
+                    && primary_button(ui, "导入插件", !self.packages.busy()).clicked()
                 {
                     self.packages.preview(None);
                 }
             });
         });
-        row_divider(ui);
+        ui.add_space(4.);
+        super::hairline(ui);
+        ui.add_space(8.);
         if let Some(notice) = &self.notice {
             let (text, color) = match notice {
                 Ok(s) => (s, super::MINT),
                 Err(s) => (s, super::CORAL),
             };
-            let mut dismiss = false;
-            ui.horizontal(|ui| {
-                row_label(
-                    ui,
-                    [ui.available_width() - 42., 24.],
-                    egui::Label::new(RichText::new(text).color(color)).truncate(),
-                )
-                .on_hover_text(text);
-                dismiss = ui.small_button("关闭").clicked();
+            let dismiss = trailing_row(ui, RichText::new(text).color(color), |ui| {
+                ui.button("关闭").clicked()
             });
             if dismiss {
                 self.notice = None;
@@ -255,6 +239,7 @@ impl PluginSettings {
             } else {
                 egui::Modal::new("plugin-review".into()).show(ui.ctx(), |ui| {
                     super::apply_settings_style(ui);
+                    style::apply(ui);
                     ui.set_width((ui.ctx().content_rect().width() - 64.).min(440.));
                     egui::ScrollArea::vertical()
                         .max_height(ui.ctx().content_rect().height() - 80.)
@@ -334,7 +319,7 @@ impl PluginSettings {
                     let now_secs = ui.input(|i| i.time);
                     let copied = now_secs < self.copied_path_until;
                     ui.horizontal(|ui| {
-                        if secondary_button(ui, "打开目录", true).clicked() {
+                        if super::secondary_button(ui, "打开目录", true).clicked() {
                             match platform::open_path(location) {
                                 Ok(()) => self.open_dir_error = None,
                                 Err(error) => {
@@ -342,7 +327,7 @@ impl PluginSettings {
                                 }
                             }
                         }
-                        if secondary_button(
+                        if super::secondary_button(
                             ui,
                             if copied {
                                 "已复制路径"
@@ -380,7 +365,7 @@ impl PluginSettings {
         let mut copy_clicked = false;
         let mut copy_action = |ui: &mut Ui| {
             let can_copy = log_snapshot.is_some();
-            if secondary_button(
+            if super::secondary_button(
                 ui,
                 if copied_log {
                     "已复制日志"

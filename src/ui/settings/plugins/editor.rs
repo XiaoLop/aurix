@@ -23,7 +23,7 @@ impl Editor {
         legacy: &Legacy,
     ) -> Option<PluginSettingsAction> {
         let d = &mut self.draft;
-        ui.spacing_mut().text_edit_width = (ui.available_width() - 12.).min(440.);
+        ui.spacing_mut().text_edit_width = ui.available_width() - 20.;
         if let Some(error) = &prefs.error {
             status_banner(ui, Err(error));
         }
@@ -59,6 +59,7 @@ impl Editor {
                 continue;
             }
             ui.push_id(&f.key, |ui| {
+                ui.spacing_mut().item_spacing.y = 5.;
                 let k = &f.key;
                 ui.label(format!("{}{}", f.label, if f.required { " *" } else { "" }));
                 match f.kind {
@@ -68,12 +69,13 @@ impl Editor {
                         self.dirty |= ui
                             .add_enabled(
                                 !clear,
-                                egui::TextEdit::singleline(value).password(true).hint_text(
-                                    if prefs.has_secret(k) {
+                                field(value).password(true).hint_text(
+                                    RichText::new(if prefs.has_secret(k) {
                                         "已保存，留空保留"
                                     } else {
                                         "未配置"
-                                    },
+                                    })
+                                    .color(MUTED),
                                 ),
                             )
                             .changed();
@@ -104,7 +106,7 @@ impl Editor {
                         let s = self.numbers.entry(k.clone()).or_insert_with(|| {
                             d.values.get(k).map(Value::to_string).unwrap_or_default()
                         });
-                        self.dirty |= ui.text_edit_singleline(s).changed();
+                        self.dirty |= ui.add(field(s)).changed();
                         if s.trim().is_empty() {
                             d.values.remove(k);
                         } else if let Ok(n) = serde_json::from_str::<serde_json::Number>(s) {
@@ -122,9 +124,14 @@ impl Editor {
                             .unwrap_or_default()
                             .to_owned();
                         if f.kind == Type::String {
-                            self.dirty |= ui.text_edit_singleline(&mut s).changed();
+                            self.dirty |= ui.add(field(&mut s)).changed();
                         } else {
-                            self.dirty |= ui.text_edit_multiline(&mut s).changed();
+                            self.dirty |= ui
+                                .add(
+                                    egui::TextEdit::multiline(&mut s)
+                                        .margin(Margin::symmetric(10, 6)),
+                                )
+                                .changed();
                         }
                         d.values.insert(k.clone(), s.into());
                     }
@@ -198,6 +205,7 @@ impl Editor {
         if !self.secrets && (!permissions.is_empty() || source != Source::BuiltIn) {
             egui::CollapsingHeader::new("权限管理")
                 .id_salt((&self.id, self.pending))
+                .icon(style::disclosure)
                 .default_open(self.pending)
                 .show(ui, |ui| {
                     ui.label(

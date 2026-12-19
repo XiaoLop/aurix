@@ -88,6 +88,8 @@ impl PluginSettings {
         let mut discard = false;
         let mut cancel = false;
         egui::Modal::new("plugin-draft".into()).show(ctx, |ui| {
+            super::super::apply_settings_style(ui);
+            style::apply(ui);
             ui.set_width(320.);
             ui.strong("当前配置尚未保存");
             if revision != e.revision {

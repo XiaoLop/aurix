@@ -496,7 +496,15 @@ pub(super) fn setting_row(
 }
 
 pub(super) fn toggle_switch(ui: &mut Ui, value: &mut bool, enabled: bool) -> egui::Response {
-    let desired_size = vec2(38.0, 22.0);
+    sized_toggle(ui, value, enabled, vec2(38., 22.))
+}
+
+fn sized_toggle(
+    ui: &mut Ui,
+    value: &mut bool,
+    enabled: bool,
+    desired_size: egui::Vec2,
+) -> egui::Response {
     let (rect, mut response) = ui.allocate_exact_size(
         desired_size,
         if enabled {

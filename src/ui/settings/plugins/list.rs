@@ -43,7 +43,9 @@ impl PluginSettings {
                 .iter()
                 .find(|d| Some(&d.directory) == self.selected.as_ref());
             if wide {
+                ui.add_space(4.);
                 ui.separator();
+                ui.add_space(4.);
             }
             if wide || !show_list {
                 ui.vertical(|ui| {
@@ -75,30 +77,59 @@ impl PluginSettings {
 impl PluginSettings {
     fn plugin_list(&mut self, ui: &mut Ui, registry: &Registry) -> Option<PluginSettingsAction> {
         let mut action = None;
-        ui.add(
-            egui::TextEdit::singleline(&mut self.search)
-                .hint_text("搜索插件或命令")
+        let search = ui.add(
+            field(&mut self.search)
+                .margin(Margin {
+                    left: 30,
+                    right: 10,
+                    top: 4,
+                    bottom: 4,
+                })
+                .hint_text(RichText::new("搜索插件或命令").color(MUTED))
                 .desired_width(f32::INFINITY),
         );
+        super::super::icon(
+            ui.painter(),
+            super::super::Icon::Search,
+            search.rect.left_center() + egui::vec2(15., 0.),
+            14.,
+            MUTED,
+        );
         ui.horizontal(|ui| {
+            const SCAN_WIDTH: f32 = 82.;
+            let width = ui.available_width() - SCAN_WIDTH - ui.spacing().item_spacing.x;
             egui::ComboBox::from_id_salt("filter")
+                .width(width)
+                .icon(|ui, rect, _, open| {
+                    style::chevron(
+                        ui,
+                        rect.center(),
+                        if open { -1. } else { 1. } * std::f32::consts::FRAC_PI_2,
+                    )
+                })
                 .selected_text(FILTERS[self.filter])
                 .show_ui(ui, |ui| {
                     for (n, label) in FILTERS.iter().enumerate() {
                         ui.selectable_value(&mut self.filter, n, *label);
                     }
                 });
-            if secondary_button(ui, "重新扫描", !self.dirty())
+            if ui
+                .add_enabled(
+                    !self.dirty(),
+                    egui::Button::new("重新扫描").min_size(egui::vec2(SCAN_WIDTH, CONTROL_HEIGHT)),
+                )
                 .on_disabled_hover_text("请先保存或放弃更改")
                 .clicked()
             {
                 action = Some(PluginSettingsAction::Reload);
             }
         });
+        ui.add_space(4.);
         egui::ScrollArea::vertical()
             .id_salt("plugins-list")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.;
                 let needle = self.search.trim().to_lowercase();
                 let found = |s: &str| s.to_lowercase().contains(&needle);
                 let mut first = None;
@@ -151,58 +182,96 @@ impl PluginSettings {
                     ui.push_id(&d.directory, |ui| {
                         let width = ui.available_width();
                         ui.horizontal(|ui| {
+                            const SWITCH: egui::Vec2 = egui::vec2(32., 18.);
+                            let inset = 10.;
+                            let reserved = if info.is_some() {
+                                SWITCH.x + inset + ui.spacing().item_spacing.x
+                            } else {
+                                0.
+                            };
                             let (rect, response) = ui.allocate_exact_size(
-                                egui::vec2(width - 50., 48.),
+                                egui::vec2(width - reserved, 50.),
                                 egui::Sense::click(),
                             );
+                            let row = egui::Rect::from_min_size(
+                                rect.min,
+                                egui::vec2(width, rect.height()),
+                            );
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::SelectableLabel,
+                                    true,
+                                    active,
+                                    title,
+                                )
+                            });
                             let response = response.on_hover_text(format!("{title} · {id}"));
                             if active || response.hovered() || response.has_focus() {
                                 ui.painter().rect_filled(
-                                    rect,
+                                    row,
                                     6.,
                                     if active {
-                                        super::super::ISLAND_ACTIVE
+                                        MINT.gamma_multiply(0.10)
                                     } else {
                                         super::super::ISLAND_HOVER
                                     },
                                 );
                             }
+                            if response.has_focus() {
+                                ui.painter().rect_stroke(
+                                    row,
+                                    6.,
+                                    Stroke::new(1.0_f32, MINT),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
                             for (offset, text) in [
                                 (
-                                    6.,
-                                    RichText::new(title).strong().color(if state == 2 {
+                                    -9.,
+                                    RichText::new(title).size(13.5).color(if state == 2 {
                                         MUTED
                                     } else {
                                         TEXT
                                     }),
                                 ),
-                                (26., subtitle.size(12.)),
+                                (10., subtitle.size(12.)),
                             ] {
                                 let galley = egui::WidgetText::from(text).into_galley(
                                     ui,
                                     Some(egui::TextWrapMode::Truncate),
-                                    rect.width() - 18.,
+                                    rect.width() - 16.,
                                     egui::TextStyle::Body,
                                 );
                                 ui.painter().galley(
-                                    rect.min + egui::vec2(10., offset),
+                                    rect.left_center()
+                                        + egui::vec2(12., offset - galley.size().y * 0.5),
                                     galley,
                                     TEXT,
                                 );
                             }
                             if active {
-                                let mut r = response.rect.shrink2(egui::vec2(0., 9.));
+                                let mut r = row.shrink2(egui::vec2(0., 14.));
                                 r.set_width(2.);
-                                ui.painter().rect_filled(r, 1., CYAN);
+                                ui.painter().rect_filled(r, 1., MINT);
                             }
                             if response.clicked() && (!active || !self.in_detail || self.narrow) {
                                 self.navigate(Destination::Select(d.directory.clone()));
                             }
                             if let Some(i) = info {
                                 let mut enabled = !i.disabled;
-                                if super::super::toggle_switch(ui, &mut enabled, !self.dirty())
-                                    .on_disabled_hover_text("请先保存或放弃更改")
-                                    .changed()
+                                if super::super::sized_toggle(
+                                    ui,
+                                    &mut enabled,
+                                    !self.dirty(),
+                                    SWITCH,
+                                )
+                                .on_hover_text(format!(
+                                    "{}{}",
+                                    if enabled { "禁用" } else { "启用" },
+                                    title
+                                ))
+                                .on_disabled_hover_text("请先保存或放弃更改")
+                                .changed()
                                 {
                                     action = Some(PluginSettingsAction::Toggle(id.into(), enabled));
                                 }

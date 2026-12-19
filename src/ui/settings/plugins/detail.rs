@@ -11,19 +11,8 @@ impl PluginSettings {
         let id = d.id.as_deref().unwrap_or("未知 ID");
         let path = d.directory.to_string_lossy();
 
-        ui.horizontal(|ui| {
-            row_label(
-                ui,
-                [ui.available_width() - 50., 28.],
-                egui::Label::new(
-                    RichText::new(info.as_ref().map_or(id, |i| i.name))
-                        .size(16.)
-                        .strong(),
-                )
-                .halign(egui::Align::Min)
-                .truncate(),
-            )
-            .on_hover_text(id);
+        let title = info.as_ref().map_or(id, |i| i.name);
+        trailing_row(ui, RichText::new(title).size(16.).strong(), |ui| {
             ui.menu_button("更多", |ui| {
                 if let Some(i) = &info {
                     if !i.disabled
@@ -77,14 +66,24 @@ impl PluginSettings {
             Source::Installed => "已安装",
         };
         if let Some(i) = &info {
-            ui.small(format!(
-                "v{} · {} · {}",
-                i.version,
-                source,
-                i.commands.first().map_or(id, |c| c.0)
-            ));
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "v{}    ·    {}    ·    {}",
+                            i.version,
+                            source,
+                            i.commands.first().map_or(id, |c| c.0)
+                        ))
+                        .size(12.)
+                        .color(MUTED),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(id);
+            });
         }
-        row_divider(ui);
+        super::super::hairline(ui);
         if let Some((selected, text)) = &self.selected_log
             && selected == id
         {
@@ -105,7 +104,8 @@ impl PluginSettings {
             .as_ref()
             .is_some_and(|i| i.pending.is_some() || self.needs_translation_key(id, i.prefs))
         {
-            ui.small(
+            ui.colored_label(
+                AMBER,
                 info.as_ref()
                     .and_then(|i| i.pending.as_deref())
                     .unwrap_or("请配置火山引擎或 Azure 翻译密钥。"),
@@ -125,25 +125,26 @@ impl PluginSettings {
             if i.paused {
                 status_banner(ui, Err("一分钟内进程异常退出三次，已暂停调用。"));
             }
-            egui::CollapsingHeader::new("插件信息")
+            egui::CollapsingHeader::new(RichText::new("插件信息").strong())
+                .icon(style::disclosure)
                 .default_open(!configurable)
-                .show(ui, |ui| {
-                    ui.label(id);
-                    ui.label(path.as_ref());
+                .show_unindented(ui, |ui| {
+                    info_row(ui, "标识", id);
+                    info_row(ui, "目录", path.as_ref());
                     for (key, title, words, desc) in &i.commands {
-                        ui.label(RichText::new(format!("{title}  ·  {key}")).color(TEXT));
+                        super::super::hairline(ui);
+                        info_row(ui, "命令", &format!("{title}  ·  {key}"));
                         if !desc.is_empty() {
-                            ui.small(*desc);
+                            info_row(ui, "说明", desc);
                         }
                         if !words.is_empty() {
-                            ui.small(format!("关键词  {}", words.join("、")));
+                            info_row(ui, "关键词", &words.join("、"));
                         }
                     }
                 });
         } else {
-            ui.label(path.as_ref());
+            info_row(ui, "目录", path.as_ref());
         }
-
         if info.is_none() && ui.button("重试").clicked() {
             action = Some(PluginSettingsAction::Reload);
         }
@@ -181,4 +182,22 @@ impl PluginSettings {
         }
         editor.draw(ui, i.fields, i.permissions, i.prefs, d.source, &self.legacy)
     }
+}
+
+fn info_row(ui: &mut Ui, label: &str, value: &str) {
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(56., 0.),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(56.);
+                ui.label(RichText::new(label).size(12.5).color(MUTED));
+            },
+        );
+        ui.add(
+            egui::Label::new(RichText::new(value).size(12.5))
+                .wrap()
+                .selectable(true),
+        );
+    });
 }

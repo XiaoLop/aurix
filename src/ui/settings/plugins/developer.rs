@@ -25,12 +25,12 @@ impl PluginSettings {
                 }
             });
         });
-        ui.small("模块和资源自动重载。解除关联会保留源文件。");
+        ui.colored_label(MUTED, "模块和资源自动重载。解除关联会保留源文件。");
         if self.linking {
             if ui
                 .add(
-                    egui::TextEdit::singleline(&mut self.directory)
-                        .hint_text("含 plugin.json 的绝对目录")
+                    field(&mut self.directory)
+                        .hint_text(RichText::new("含 plugin.json 的绝对目录").color(MUTED))
                         .desired_width(f32::INFINITY),
                 )
                 .changed()
@@ -64,14 +64,8 @@ impl PluginSettings {
         {
             row_divider(ui);
             ui.push_id(&d.directory, |ui| {
-                ui.horizontal(|ui| {
-                    let label = registry.details(d).map_or("未加载", |i| i.name);
-                    row_label(
-                        ui,
-                        [ui.available_width() - 100., 28.],
-                        egui::Label::new(RichText::new(label).strong()).truncate(),
-                    )
-                    .on_hover_text(label);
+                let label = registry.details(d).map_or("未加载", |i| i.name);
+                trailing_row(ui, RichText::new(label).strong(), |ui| {
                     if ui
                         .button(RichText::new("解除关联").color(super::super::CORAL))
                         .clicked()
