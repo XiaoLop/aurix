@@ -187,3 +187,63 @@ fn stale_edit_cannot_replace_newer_configuration() {
     assert!(position(&frame, "保存更改").is_none());
     assert!(page.plugins.dirty());
 }
+
+fn control_rect(frame: &FullOutput, label: &str) -> Rect {
+    let center = position(frame, label).unwrap_or_else(|| panic!("missing {label}"));
+    frame
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(r) if r.rect.contains(center) && r.rect.height() > 15. => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .unwrap_or_else(|| panic!("missing frame for {label}"))
+}
+
+#[test]
+fn toolbar_and_plugin_controls_share_edges_across_scales() {
+    let mut page = Page::new();
+    crate::ui::configure(&page.ctx);
+    page.plugins.search.clear();
+    for (w, h) in [(580., 420.), (760., 560.), (920., 640.), (1200., 800.)] {
+        for scale in [1., 1.25, 1.5, 2.] {
+            page.frame(w, h, scale, vec![]);
+            let frame = page.frame(w, h, scale, vec![]);
+            let aligned =
+                |a: f32, b: f32| assert!((a - b).abs() <= 1.1, "{w} at {scale}: {a} vs {b}");
+            let search = control_rect(&frame, "搜索插件或命令");
+            let filter = control_rect(&frame, "全部");
+            let scan = control_rect(&frame, "重新扫描");
+            let import = control_rect(&frame, "导入插件");
+            for rect in [search, filter, scan, import] {
+                aligned(rect.height(), CONTROL_HEIGHT);
+                assert!(rect.right() <= w && rect.top() >= 0.);
+            }
+            aligned(filter.left(), search.left());
+            aligned(scan.right(), search.right());
+            aligned(filter.center().y, scan.center().y);
+            aligned(position(&frame, "插件管理").unwrap().y, import.center().y);
+            assert!(position(&frame, "开发者").unwrap().x + 24. < import.left());
+            if !page.plugins.narrow {
+                let more = control_rect(&frame, "更多");
+                aligned(more.right(), import.right());
+                aligned(more.center().y, search.center().y);
+                let row = control_rect(&frame, "计算器");
+                aligned(row.left(), search.left());
+                aligned(row.right(), search.right());
+            }
+        }
+    }
+    page.click("翻译");
+    let frame = page.draw(vec![]);
+    aligned_editor_field(&frame);
+}
+fn aligned_editor_field(frame: &FullOutput) {
+    let field = control_rect(frame, "未配置");
+    let more = control_rect(frame, "更多");
+    assert!((field.right() - more.right()).abs() <= 1.1);
+    assert!((field.height() - CONTROL_HEIGHT).abs() <= 1.1);
+}
