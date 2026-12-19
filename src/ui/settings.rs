@@ -16,7 +16,9 @@ use super::{
 };
 
 mod plugins;
+pub(crate) mod style;
 pub use plugins::{PluginSettings, PluginSettingsAction};
+pub(super) use style::{primary_button, secondary_button};
 
 const TITLE: &str = "AURIX 设置与工具中心";
 const WINDOW_SIZE: egui::Vec2 = vec2(920.0, 640.0);
@@ -204,7 +206,7 @@ impl SettingsCenter {
                 SIDEBAR_WIDTH,
                 vec2(14.0, 18.0),
                 |ui, state| {
-                    apply_settings_style(ui);
+                    style::apply(ui);
                     draw_sidebar(
                         ctx,
                         ui,
@@ -236,7 +238,7 @@ impl SettingsCenter {
                     );
                 },
                 |ui, section| {
-                    apply_settings_style(ui);
+                    style::apply(ui);
                     if *section == SettingsSection::Plugins {
                         draw(ui, *section, plugins);
                         return;
@@ -385,36 +387,6 @@ fn draw_sidebar(
     });
 }
 
-fn apply_settings_style(ui: &mut Ui) {
-    let style = ui.style_mut();
-    style.spacing.item_spacing = vec2(8.0, 8.0);
-    let visuals = &mut style.visuals;
-    visuals.extreme_bg_color = ISLAND_FIELD;
-    visuals.text_cursor.stroke = Stroke::new(1.5_f32, MINT);
-    visuals.selection.bg_fill = ISLAND_ACTIVE;
-    visuals.selection.stroke = Stroke::new(1.0_f32, MINT);
-
-    visuals.widgets.noninteractive.bg_fill = ISLAND_SURFACE;
-    visuals.widgets.noninteractive.weak_bg_fill = ISLAND_SURFACE;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, RIM_SOFT);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
-
-    visuals.widgets.inactive.bg_fill = ISLAND_FIELD;
-    visuals.widgets.inactive.weak_bg_fill = ISLAND_FIELD;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, RIM_SOFT);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
-
-    visuals.widgets.hovered.bg_fill = ISLAND_HOVER;
-    visuals.widgets.hovered.weak_bg_fill = ISLAND_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, RIM);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
-
-    visuals.widgets.active.bg_fill = ISLAND_ACTIVE;
-    visuals.widgets.active.weak_bg_fill = ISLAND_ACTIVE;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, MINT.gamma_multiply(0.55));
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
-}
-
 pub(super) fn hairline(ui: &mut Ui) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
@@ -472,7 +444,7 @@ pub(super) fn setting_row(
     control: impl FnOnce(&mut Ui),
 ) {
     let total_width = ui.available_width();
-    let gap = 14.0;
+    let gap = ui.spacing().item_spacing.x;
     let text_width = (total_width - control_width - gap).max(120.0);
     ui.horizontal(|ui| {
         let left = ui.allocate_ui_with_layout(
@@ -480,33 +452,27 @@ pub(super) fn setting_row(
             Layout::top_down(Align::LEFT),
             |ui| {
                 ui.set_width(text_width);
+                ui.spacing_mut().item_spacing.y = 3.;
                 ui.label(RichText::new(title).size(13.5).color(TEXT));
                 if let Some(desc) = description {
-                    ui.add_space(2.0);
                     ui.add(egui::Label::new(RichText::new(desc).size(12.0).color(MUTED)).wrap());
                 }
             },
         );
         ui.allocate_ui_with_layout(
-            vec2(control_width, left.response.rect.height().max(26.0)),
+            vec2(
+                control_width,
+                left.response.rect.height().max(style::CONTROL_HEIGHT),
+            ),
             Layout::right_to_left(Align::Center),
             control,
         );
     });
 }
 
-pub(super) fn toggle_switch(ui: &mut Ui, value: &mut bool, enabled: bool) -> egui::Response {
-    sized_toggle(ui, value, enabled, vec2(38., 22.))
-}
-
-fn sized_toggle(
-    ui: &mut Ui,
-    value: &mut bool,
-    enabled: bool,
-    desired_size: egui::Vec2,
-) -> egui::Response {
+pub(crate) fn toggle_switch(ui: &mut Ui, value: &mut bool, enabled: bool) -> egui::Response {
     let (rect, mut response) = ui.allocate_exact_size(
-        desired_size,
+        style::SWITCH_SIZE,
         if enabled {
             Sense::click()
         } else {
@@ -557,40 +523,7 @@ fn sized_toggle(
     response
 }
 
-pub(super) fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
-    let color = if enabled { MINT } else { MUTED };
-    let fill = if enabled { ISLAND_ACTIVE } else { ISLAND_FIELD };
-    let stroke = if enabled {
-        Stroke::new(1.0_f32, MINT.gamma_multiply(0.45))
-    } else {
-        Stroke::new(1.0_f32, RIM_SOFT)
-    };
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(RichText::new(text).size(12.5).color(color))
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(8)
-            .min_size(vec2(0.0, 28.0)),
-    )
-}
-
-pub(super) fn secondary_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(
-            RichText::new(text)
-                .size(12.5)
-                .color(if enabled { TEXT } else { MUTED }),
-        )
-        .fill(ISLAND_FIELD)
-        .stroke(Stroke::new(1.0_f32, RIM_SOFT))
-        .corner_radius(8)
-        .min_size(vec2(0.0, 28.0)),
-    )
-}
-
-pub(super) fn status_banner(ui: &mut Ui, status: Result<&str, &str>) {
+pub(crate) fn status_banner(ui: &mut Ui, status: Result<&str, &str>) {
     let (color, message) = match status {
         Ok(msg) => (MINT, msg),
         Err(msg) => (CORAL, msg),
@@ -598,7 +531,7 @@ pub(super) fn status_banner(ui: &mut Ui, status: Result<&str, &str>) {
     egui::Frame::NONE
         .fill(color.gamma_multiply(0.10))
         .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.32)))
-        .corner_radius(8)
+        .corner_radius(6)
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());

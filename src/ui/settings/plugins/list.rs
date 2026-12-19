@@ -77,24 +77,7 @@ impl PluginSettings {
 impl PluginSettings {
     fn plugin_list(&mut self, ui: &mut Ui, registry: &Registry) -> Option<PluginSettingsAction> {
         let mut action = None;
-        let search = ui.add(
-            field(&mut self.search)
-                .margin(Margin {
-                    left: 30,
-                    right: 10,
-                    top: 4,
-                    bottom: 4,
-                })
-                .hint_text(RichText::new("搜索插件或命令").color(MUTED))
-                .desired_width(f32::INFINITY),
-        );
-        super::super::icon(
-            ui.painter(),
-            super::super::Icon::Search,
-            search.rect.left_center() + egui::vec2(15., 0.),
-            14.,
-            MUTED,
-        );
+        style::search_field(ui, &mut self.search, "搜索插件或命令");
         ui.horizontal(|ui| {
             const SCAN_WIDTH: f32 = 82.;
             let width = ui.available_width() - SCAN_WIDTH - ui.spacing().item_spacing.x;
@@ -182,10 +165,9 @@ impl PluginSettings {
                     ui.push_id(&d.directory, |ui| {
                         let width = ui.available_width();
                         ui.horizontal(|ui| {
-                            const SWITCH: egui::Vec2 = egui::vec2(32., 18.);
                             let inset = 10.;
                             let reserved = if info.is_some() {
-                                SWITCH.x + inset + ui.spacing().item_spacing.x
+                                style::SWITCH_SIZE.x + inset + ui.spacing().item_spacing.x
                             } else {
                                 0.
                             };
@@ -259,19 +241,14 @@ impl PluginSettings {
                             }
                             if let Some(i) = info {
                                 let mut enabled = !i.disabled;
-                                if super::super::sized_toggle(
-                                    ui,
-                                    &mut enabled,
-                                    !self.dirty(),
-                                    SWITCH,
-                                )
-                                .on_hover_text(format!(
-                                    "{}{}",
-                                    if enabled { "禁用" } else { "启用" },
-                                    title
-                                ))
-                                .on_disabled_hover_text("请先保存或放弃更改")
-                                .changed()
+                                if super::super::toggle_switch(ui, &mut enabled, !self.dirty())
+                                    .on_hover_text(format!(
+                                        "{}{}",
+                                        if enabled { "禁用" } else { "启用" },
+                                        title
+                                    ))
+                                    .on_disabled_hover_text("请先保存或放弃更改")
+                                    .changed()
                                 {
                                     action = Some(PluginSettingsAction::Toggle(id.into(), enabled));
                                 }

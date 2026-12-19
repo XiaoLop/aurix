@@ -1,6 +1,11 @@
-use super::*;
+use super::{
+    ISLAND_ACTIVE, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, Icon, MINT, MUTED, RIM_SOFT, TEXT,
+    icon,
+};
+use eframe::egui::{self, Margin, RichText, Stroke, Ui};
 use egui::{Align, Button, FontId, Layout, Response, TextEdit, TextStyle, vec2};
 
+pub(super) const SWITCH_SIZE: egui::Vec2 = vec2(32., 18.);
 pub(super) const CONTROL_HEIGHT: f32 = 30.;
 
 pub(super) fn apply(ui: &mut Ui) {
@@ -16,11 +21,23 @@ pub(super) fn apply(ui: &mut Ui) {
     style.spacing.button_padding = vec2(10., 5.);
     style.spacing.item_spacing = vec2(8., 8.);
     style.visuals.weak_text_color = Some(MUTED);
-    let w = &mut style.visuals.widgets;
-    w.inactive.weak_bg_fill = super::super::ISLAND_SURFACE;
+    let visuals = &mut style.visuals;
+    visuals.extreme_bg_color = ISLAND_FIELD;
+    visuals.text_cursor.stroke = Stroke::new(1.5_f32, MINT);
+    visuals.selection.bg_fill = ISLAND_ACTIVE;
+    visuals.selection.stroke = Stroke::new(1.0_f32, MINT);
+    let w = &mut visuals.widgets;
+    w.noninteractive.bg_fill = ISLAND_SURFACE;
+    w.noninteractive.weak_bg_fill = ISLAND_SURFACE;
+    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, RIM_SOFT);
+    w.inactive.bg_fill = ISLAND_FIELD;
+    w.hovered.bg_fill = ISLAND_HOVER;
+    w.active.bg_fill = ISLAND_ACTIVE;
+    w.active.weak_bg_fill = ISLAND_ACTIVE;
+    w.inactive.weak_bg_fill = ISLAND_SURFACE;
     w.inactive.bg_stroke = Stroke::new(1.0_f32, egui::Color32::from_white_alpha(32));
     w.hovered.bg_stroke = Stroke::new(1.0_f32, egui::Color32::from_white_alpha(64));
-    w.hovered.weak_bg_fill = super::super::ISLAND_HOVER;
+    w.hovered.weak_bg_fill = ISLAND_HOVER;
     w.active.bg_stroke = Stroke::new(1.0_f32, MINT.gamma_multiply(0.7));
     for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
         state.corner_radius = egui::CornerRadius::same(6);
@@ -28,14 +45,14 @@ pub(super) fn apply(ui: &mut Ui) {
     }
 }
 
-pub(super) fn field(value: &mut String) -> TextEdit<'_> {
+pub(crate) fn field(value: &mut String) -> TextEdit<'_> {
     TextEdit::singleline(value)
         .margin(Margin::symmetric(10, 4))
         .min_size(vec2(0., CONTROL_HEIGHT))
         .vertical_align(Align::Center)
 }
 
-pub(super) fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
+pub(crate) fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
     if !enabled {
         return secondary_button(ui, text, false);
     }
@@ -54,7 +71,7 @@ pub(super) fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response
     .inner
 }
 
-pub(super) fn secondary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
+pub(crate) fn secondary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
     ui.add_enabled(enabled, Button::new(text))
 }
 
@@ -91,7 +108,7 @@ pub(super) fn tab(ui: &mut Ui, label: &str, selected: bool) -> Response {
 }
 
 // Anchor the action to the far edge before measuring a potentially long label.
-pub(super) fn trailing_row<R>(
+pub(crate) fn trailing_row<R>(
     ui: &mut Ui,
     label: RichText,
     action: impl FnOnce(&mut Ui) -> R,
@@ -120,10 +137,31 @@ pub(super) fn chevron(ui: &Ui, center: egui::Pos2, angle: f32) {
     ));
 }
 
-pub(super) fn disclosure(ui: &mut Ui, openness: f32, response: &Response) {
+pub(crate) fn disclosure(ui: &mut Ui, openness: f32, response: &Response) {
     chevron(
         ui,
         response.rect.center(),
         openness * std::f32::consts::FRAC_PI_2,
     )
+}
+
+pub(in crate::ui) fn search_field(ui: &mut Ui, value: &mut String, hint: &str) {
+    let search = ui.add(
+        field(value)
+            .margin(Margin {
+                left: 30,
+                right: 10,
+                top: 4,
+                bottom: 4,
+            })
+            .hint_text(RichText::new(hint).color(MUTED))
+            .desired_width(f32::INFINITY),
+    );
+    icon(
+        ui.painter(),
+        Icon::Search,
+        search.rect.left_center() + egui::vec2(15., 0.),
+        14.,
+        MUTED,
+    );
 }

@@ -7,7 +7,7 @@ mod chrome;
 mod dock;
 mod palette;
 mod preview;
-mod settings;
+pub(crate) mod settings;
 mod shelf;
 mod widgets;
 

@@ -16,7 +16,7 @@ use crate::{
 use super::super::AMBER;
 use super::{ISLAND_FIELD, MINT, MUTED, RIM_SOFT, TEXT, row_divider, section_card, status_banner};
 
-mod style;
+use super::style;
 use style::{CONTROL_HEIGHT, field, primary_button, secondary_button, trailing_row};
 
 pub enum PluginSettingsAction {
@@ -193,7 +193,6 @@ impl PluginSettings {
         if self.destination.is_some() && self.dirty() {
             return self.confirm_navigation(ui.ctx(), registry.revision());
         }
-        style::apply(ui);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 20.;
             for (tab, label) in [
@@ -238,7 +237,6 @@ impl PluginSettings {
                 self.packages.draw(ui, registry);
             } else {
                 egui::Modal::new("plugin-review".into()).show(ui.ctx(), |ui| {
-                    super::apply_settings_style(ui);
                     style::apply(ui);
                     ui.set_width((ui.ctx().content_rect().width() - 64.).min(440.));
                     egui::ScrollArea::vertical()
@@ -319,7 +317,7 @@ impl PluginSettings {
                     let now_secs = ui.input(|i| i.time);
                     let copied = now_secs < self.copied_path_until;
                     ui.horizontal(|ui| {
-                        if super::secondary_button(ui, "打开目录", true).clicked() {
+                        if secondary_button(ui, "打开目录", true).clicked() {
                             match platform::open_path(location) {
                                 Ok(()) => self.open_dir_error = None,
                                 Err(error) => {
@@ -327,7 +325,7 @@ impl PluginSettings {
                                 }
                             }
                         }
-                        if super::secondary_button(
+                        if secondary_button(
                             ui,
                             if copied {
                                 "已复制路径"
@@ -365,7 +363,7 @@ impl PluginSettings {
         let mut copy_clicked = false;
         let mut copy_action = |ui: &mut Ui| {
             let can_copy = log_snapshot.is_some();
-            if super::secondary_button(
+            if secondary_button(
                 ui,
                 if copied_log {
                     "已复制日志"
