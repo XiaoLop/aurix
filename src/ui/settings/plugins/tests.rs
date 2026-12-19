@@ -1,80 +1,16 @@
-use super::super::{SettingsCenter, SettingsSection};
+use super::super::tests::{Page, control_rect, position};
 use super::*;
-use egui::{Context, Event, FullOutput, Modifiers, Pos2, Rect, vec2};
+use egui::{Event, FullOutput, Modifiers};
 
-struct Page {
-    ctx: Context,
-    center: SettingsCenter,
-    plugins: PluginSettings,
-    registry: Registry,
+fn plugin_page() -> Page {
+    let mut page = Page::new();
+    page.plugins.search = "translation".into();
+    page
 }
-impl Page {
-    fn new() -> Self {
-        let temp = crate::plugins::python::TaskFiles::for_test();
-        let (registry, _) = Registry::load_sources(
-            &crate::plugins::resource_root().unwrap().join("plugins"),
-            crate::plugins::UiRegistry::built_in(),
-            vec![],
-        );
-        let mut plugins = PluginSettings::new(Some(temp.path()), temp.path(), || {});
-        plugins.search = "translation".into();
-        Self {
-            ctx: Context::default(),
-            center: SettingsCenter {
-                open: true,
-                section: SettingsSection::Plugins,
-                ..Default::default()
-            },
-            plugins,
-            registry,
-        }
-    }
-    fn frame(&mut self, width: f32, height: f32, scale: f32, events: Vec<Event>) -> FullOutput {
-        let mut input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))),
-            events,
-            ..Default::default()
-        };
-        input
-            .viewports
-            .get_mut(&egui::ViewportId::ROOT)
-            .unwrap()
-            .native_pixels_per_point = Some(scale);
-        self.ctx.run(input, |ctx| {
-            self.center.show(ctx, &mut self.plugins, |ui, section, p| {
-                if section == SettingsSection::Plugins {
-                    assert!(p.draw_plugins(ui, &self.registry).is_none());
-                }
-            });
-        })
-    }
-    fn draw(&mut self, events: Vec<Event>) -> FullOutput {
-        self.frame(920., 640., 1., events)
-    }
-    fn click(&mut self, label: &str) {
-        self.draw(vec![]);
-        let frame = self.draw(vec![]);
-        let pos = position(&frame, label).unwrap_or_else(|| panic!("missing {label}"));
-        self.draw(vec![Event::PointerMoved(pos)]);
-        for pressed in [true, false] {
-            self.draw(vec![Event::PointerButton {
-                pos,
-                pressed,
-                button: egui::PointerButton::Primary,
-                modifiers: Modifiers::NONE,
-            }]);
-        }
-    }
-}
-fn position(frame: &FullOutput, label: &str) -> Option<Pos2> {
-    frame.shapes.iter().find_map(|shape| match &shape.shape {
-        egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
-        _ => None,
-    })
-}
+
 #[test]
 fn responsive_plugin_page_preserves_selected_editor() {
-    let mut page = Page::new();
+    let mut page = plugin_page();
     page.click("翻译");
     for (w, h, narrow) in [
         (920., 640., false),
@@ -103,7 +39,7 @@ fn responsive_plugin_page_preserves_selected_editor() {
 }
 #[test]
 fn secret_navigation_keeps_draft_until_confirmed() {
-    let mut page = Page::new();
+    let mut page = plugin_page();
     page.click("密钥管理");
     page.click("编辑");
     let frame = page.draw(vec![]);
@@ -129,7 +65,7 @@ fn secret_navigation_keeps_draft_until_confirmed() {
 }
 #[test]
 fn dirty_close_and_failed_save_preserve_editor() {
-    let mut page = Page::new();
+    let mut page = plugin_page();
     page.click("翻译");
     page.draw(vec![]);
     page.plugins.editor.as_mut().unwrap().dirty = true;
@@ -151,7 +87,7 @@ fn dirty_close_and_failed_save_preserve_editor() {
 
 #[test]
 fn fifty_long_paths_filter_and_return_from_narrow_detail() {
-    let mut page = Page::new();
+    let mut page = plugin_page();
     page.plugins.search.clear();
     for n in 0..50 {
         page.registry.discoveries.push(Discovery {
@@ -176,7 +112,7 @@ fn fifty_long_paths_filter_and_return_from_narrow_detail() {
 
 #[test]
 fn stale_edit_cannot_replace_newer_configuration() {
-    let mut page = Page::new();
+    let mut page = plugin_page();
     page.click("翻译");
     page.draw(vec![]);
     let editor = page.plugins.editor.as_mut().unwrap();
@@ -188,24 +124,9 @@ fn stale_edit_cannot_replace_newer_configuration() {
     assert!(page.plugins.dirty());
 }
 
-fn control_rect(frame: &FullOutput, label: &str) -> Rect {
-    let center = position(frame, label).unwrap_or_else(|| panic!("missing {label}"));
-    frame
-        .shapes
-        .iter()
-        .filter_map(|shape| match &shape.shape {
-            egui::Shape::Rect(r) if r.rect.contains(center) && r.rect.height() > 15. => {
-                Some(r.rect)
-            }
-            _ => None,
-        })
-        .min_by(|a, b| a.area().total_cmp(&b.area()))
-        .unwrap_or_else(|| panic!("missing frame for {label}"))
-}
-
 #[test]
 fn toolbar_and_plugin_controls_share_edges_across_scales() {
-    let mut page = Page::new();
+    let mut page = plugin_page();
     crate::ui::configure(&page.ctx);
     page.plugins.search.clear();
     for (w, h) in [(580., 420.), (760., 560.), (920., 640.), (1200., 800.)] {

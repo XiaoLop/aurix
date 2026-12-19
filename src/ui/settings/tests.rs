@@ -1,0 +1,282 @@
+use super::*;
+use crate::plugins::Registry;
+use egui::{Event, FullOutput, Pos2};
+
+const COMBO: &str = "Ctrl+Alt+Shift+Win+Backspace";
+pub(super) struct Page {
+    db: Settings,
+    files: crate::files::Index,
+    appearance: AppearanceSettings,
+    shelf: crate::ui::Shelf,
+    keys: ShortcutSettings,
+    bounds: Rect,
+    pub(super) ctx: Context,
+    pub(super) center: SettingsCenter,
+    pub(super) plugins: PluginSettings,
+    pub(super) registry: Registry,
+}
+impl Page {
+    pub(super) fn new() -> Self {
+        let temp = crate::plugins::python::TaskFiles::for_test();
+        let (registry, _) = Registry::load_sources(
+            &crate::plugins::resource_root().unwrap().join("plugins"),
+            crate::plugins::UiRegistry::built_in(),
+            vec![],
+        );
+        let plugins = PluginSettings::new(Some(temp.path()), temp.path(), || {});
+        let mut shelf = crate::ui::Shelf::default();
+        shelf.tools.sync(&registry);
+        Self {
+            ctx: Context::default(),
+            db: Settings::open(":memory:".into()).unwrap(),
+            files: Default::default(),
+            appearance: AppearanceSettings::load(None),
+            shelf,
+            keys: ShortcutSettings {
+                fields: [(COMBO.into(), None)],
+            },
+            bounds: Rect::NOTHING,
+            center: SettingsCenter {
+                open: true,
+                section: SettingsSection::Plugins,
+                ..Default::default()
+            },
+            plugins,
+            registry,
+        }
+    }
+    pub(super) fn frame(
+        &mut self,
+        width: f32,
+        height: f32,
+        scale: f32,
+        events: Vec<Event>,
+    ) -> FullOutput {
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))),
+            events,
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
+        self.ctx.run(input, |ctx| {
+            self.center.show(ctx, &mut self.plugins, |ui, section, p| {
+                self.bounds = ui.max_rect();
+                match section {
+                    SettingsSection::General => {
+                        self.files.settings(ui, Some(&mut self.db));
+                        self.appearance.draw(ui, Some(&mut self.db));
+                    }
+                    SettingsSection::Tools => self.shelf.tools.settings(ui, Some(&mut self.db)),
+                    SettingsSection::Shortcuts => self.keys.bindings(ui, true, |_, _| Ok(())),
+                    SettingsSection::Diagnostics => p.draw_diagnostics(
+                        ui,
+                        &self.registry,
+                        Ok(std::path::Path::new(
+                            r"C:\Users\Aurix\AppData\Roaming\AURIX",
+                        )),
+                    ),
+                    SettingsSection::Plugins => {
+                        assert!(p.draw_plugins(ui, &self.registry).is_none())
+                    }
+                }
+            });
+        })
+    }
+    pub(super) fn draw(&mut self, events: Vec<Event>) -> FullOutput {
+        self.frame(920., 640., 1., events)
+    }
+    pub(super) fn click(&mut self, label: &str) {
+        self.draw(vec![]);
+        let frame = self.draw(vec![]);
+        let pos = position(&frame, label).unwrap_or_else(|| panic!("missing {label}"));
+        self.draw(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            self.draw(vec![Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+    }
+}
+pub(super) fn position(frame: &FullOutput, label: &str) -> Option<Pos2> {
+    frame.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+        _ => None,
+    })
+}
+pub(super) fn control_rect(frame: &FullOutput, label: &str) -> Rect {
+    let center = position(frame, label).unwrap_or_else(|| panic!("missing {label}"));
+    frame
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(r) if r.rect.contains(center) && r.rect.height() > 15. => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .unwrap_or_else(|| panic!("missing frame for {label}"))
+}
+
+#[test]
+fn settings_controls_align_across_sizes_and_scales() {
+    use SettingsSection::*;
+    let mut page = Page::new();
+    crate::ui::configure(&page.ctx);
+    page.ctx.style_mut(|s| s.animation_time = 0.);
+    for section in [General, Shortcuts, Tools, Diagnostics] {
+        page.center.section = section;
+        if section == General {
+            page.click("文件搜索");
+        }
+        for size in [
+            MIN_WINDOW_SIZE,
+            vec2(760., 560.),
+            WINDOW_SIZE,
+            vec2(1200., 800.),
+        ] {
+            for scale in [1., 1.25, 1.5, 2.] {
+                page.frame(size.x, size.y, scale, vec![]);
+                let frame = page.frame(size.x, size.y, scale, vec![]);
+                let aligned = |a: f32, b: f32| {
+                    assert!(
+                        (a - b).abs() <= 1.1,
+                        "{} {size:?} {scale}x: {a} vs {b}",
+                        section.title()
+                    )
+                };
+                let control = |label: &str| {
+                    let rect = control_rect(&frame, label);
+                    aligned(rect.height(), style::CONTROL_HEIGHT);
+                    assert!(
+                        rect.right() <= size.x && rect.bottom() <= size.y,
+                        "{label} {rect:?}"
+                    );
+                    rect
+                };
+                match section {
+                    General | Shortcuts => {
+                        let [field, first, last] = if section == General {
+                            ["目录绝对路径", "添加目录", "刷新索引"]
+                        } else {
+                            [COMBO, "保存", "恢复默认"]
+                        };
+                        let (field, first, last) = (control(field), control(first), control(last));
+                        aligned(field.left(), page.bounds.left());
+                        aligned(last.right(), page.bounds.right());
+                        aligned(field.center().y, first.center().y);
+                        aligned(first.center().y, last.center().y);
+                        assert!(field.right() < first.left() && first.right() < last.left());
+                        if section == Shortcuts {
+                            assert!(position(&frame, "唤起面板").is_some());
+                            assert!(
+                                position(&frame, "Ctrl").unwrap().x
+                                    < position(&frame, "Backspace").unwrap().x
+                            );
+                        }
+                    }
+                    Tools => {
+                        let search = control("搜索工具");
+                        aligned(search.left(), page.bounds.left());
+                        aligned(search.right(), page.bounds.right());
+                        aligned(control("恢复默认").right(), search.right());
+                        aligned(control("移除").right(), search.right());
+                        aligned(control_rect(&frame, "截图").left(), search.left());
+                        aligned(control_rect(&frame, "取色").right(), search.right());
+                    }
+                    Diagnostics => {
+                        aligned(control("打开目录").left(), page.bounds.left());
+                        aligned(control("复制日志").right(), page.bounds.right());
+                        aligned(
+                            control("复制路径").center().y,
+                            control("打开目录").center().y,
+                        );
+                    }
+                    Plugins => unreachable!(),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_controls_still_apply_and_confirm_changes() {
+    let mut page = Page::new();
+    page.ctx.style_mut(|s| s.animation_time = 0.);
+    page.center.section = SettingsSection::General;
+    page.click("文件搜索");
+    page.click("添加目录");
+    assert!(position(&page.draw(vec![]), "请输入有效且未添加的绝对目录路径").is_some());
+    page.click("快捷工具");
+    page.click("移除");
+    assert!(position(&page.draw(vec![]), "添加").is_some());
+    page.click("恢复默认");
+    page.click("取消");
+    assert!(position(&page.draw(vec![]), "添加").is_some());
+    page.click("恢复默认");
+    page.click("恢复");
+    assert!(position(&page.draw(vec![]), "添加").is_none());
+    page.click("全局快捷键");
+    page.click("恢复默认");
+    assert_eq!(page.keys.fields[0].0, "Alt+X");
+    assert_eq!(page.keys.fields[0].1, Some(Ok(())));
+    page.click("数据与诊断");
+    page.click("复制路径");
+    assert!(position(&page.draw(vec![]), "已复制路径").is_some());
+}
+
+#[test]
+fn appearance_switch_and_tool_drag_keep_their_hit_areas() {
+    let mut page = Page::new();
+    crate::ui::configure(&page.ctx);
+    page.center.section = SettingsSection::General;
+    let frame = page.draw(vec![]);
+    let switches: Vec<Rect> = frame
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if (r.rect.size() - style::SWITCH_SIZE).length() < 1. => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(switches.len(), 3);
+    for r in &switches {
+        assert!((r.right() - page.bounds.right()).abs() < 1.1);
+    }
+    let label = position(&frame, "显示功能面板").unwrap();
+    let help = position(&frame, "在右侧显示快捷工具、常用文件夹和常用文件。").unwrap();
+    let pos = switches[0].center();
+    assert!((pos.y - (label.y + help.y) / 2.).abs() < 1.5);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    };
+    page.draw(vec![Event::PointerMoved(pos)]);
+    page.draw(vec![button(pos, true)]);
+    page.draw(vec![button(pos, false)]);
+    assert!(!Appearance::load(&page.db).unwrap().shelf);
+
+    page.click("快捷工具");
+    let frame = page.draw(vec![]);
+    let from = control_rect(&frame, "截图").center();
+    let to = control_rect(&frame, "OCR").center();
+    page.draw(vec![Event::PointerMoved(from)]);
+    page.draw(vec![button(from, true)]);
+    page.draw(vec![Event::PointerMoved(to)]);
+    page.draw(vec![button(to, false)]);
+    let slots: Vec<Option<String>> =
+        serde_json::from_str(&page.db.get("quick.tools").unwrap().expect("saved slots")).unwrap();
+    assert_eq!(slots[0].as_deref(), Some("ocr"));
+    assert_eq!(slots[1].as_deref(), Some("capture"));
+}

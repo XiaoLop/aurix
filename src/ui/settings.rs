@@ -924,3 +924,6 @@ fn settings_accepts_clicks_and_escape_without_another_root_frame() {
     }]);
     assert!(!center.lock().unwrap().is_open());
 }
+
+#[cfg(test)]
+mod tests;
