@@ -286,17 +286,17 @@ pub(super) fn borderless_viewport(title: &str, size: Vec2, min_size: Vec2) -> Vi
 
 pub(super) fn draw_title_badge(ui: &mut Ui, badge_icon: Icon, title: &str) {
     ui.spacing_mut().item_spacing.x = 8.0;
-    let (badge_rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+    let (badge_rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
     ui.painter().rect(
         badge_rect,
-        6,
-        MINT.gamma_multiply(0.14),
-        Stroke::new(1.0_f32, MINT.gamma_multiply(0.35)),
+        8,
+        MINT.gamma_multiply(0.12),
+        Stroke::NONE,
         StrokeKind::Inside,
     );
-    icon(ui.painter(), badge_icon, badge_rect.center(), 12.5, MINT);
+    icon(ui.painter(), badge_icon, badge_rect.center(), 16.0, MINT);
     ui.add(
-        egui::Label::new(RichText::new(title).size(14.5).strong().color(TEXT))
+        egui::Label::new(RichText::new(title).size(16.0).strong().color(TEXT))
             .selectable(false)
             .truncate(),
     );

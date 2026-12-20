@@ -5,7 +5,7 @@ use aurix_plugin_sdk::{
     panel::Choice,
     serde_json::{self, json},
     theme::{
-        CORAL, CYAN, MINT, MUTED, TEXT, badge, card, draw_select, field_box, ghost_button,
+        CONTROL_HEIGHT, CORAL, CYAN, MINT, MUTED, TEXT, badge, card, draw_select, field_box, ghost_button,
         primary_button, secondary_button, segmented_pills, status,
     },
 };
@@ -345,7 +345,7 @@ impl TranslationUi {
         let left_w = ((total_w - gap) * 0.5).floor().max(170.0);
         let right_w = (total_w - gap - left_w).max(170.0);
         let panel_h = ui.available_height().max(120.0);
-        let footer_h = 28.0;
+        let footer_h = CONTROL_HEIGHT;
         let footer_gap = 10.0;
         let box_margin_y = field_box().total_margin().sum().y;
 
@@ -582,7 +582,7 @@ impl PluginUi for TranslationUi {
             self.tick(&host.backend, host.ctx, committed && host.enabled);
             let mut copy = false;
             ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), 28.0),
+                egui::vec2(ui.available_width(), CONTROL_HEIGHT),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.spacing_mut().interact_size.y = 28.0;
@@ -830,7 +830,8 @@ mod tests {
             .iter()
             .copied()
             .filter(|rect| {
-                rect.top() < 30.0 && (26.0..=32.0).contains(&rect.height()) && rect.width() < 300.0
+                rect.top() < 30.0 && (26.0..=CONTROL_HEIGHT).contains(&rect.height())
+                    && rect.width() < 300.0
             })
             .collect();
         assert_eq!(

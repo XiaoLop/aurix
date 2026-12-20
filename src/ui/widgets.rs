@@ -106,7 +106,7 @@ pub(super) fn pill_button(
             rect,
             radius,
             ISLAND_ACTIVE,
-            Stroke::new(1.0_f32, MINT.gamma_multiply(0.45)),
+            Stroke::new(1.0_f32, MINT.gamma_multiply(0.14)),
             StrokeKind::Inside,
         );
     } else if hover_t > 0.01 {
@@ -120,27 +120,42 @@ pub(super) fn pill_button(
     response
 }
 
-pub(super) fn kind_badge(painter: &Painter, right_center: Pos2, text: &str, color: Color32) {
-    let width = (text.len() as f32 * 6.4 + 14.0).max(38.0);
-    let rect = Rect::from_min_size(
-        pos2(right_center.x - width, right_center.y - 10.0),
-        vec2(width, 20.0),
-    );
-    painter.rect(
-        rect,
-        10,
-        color.gamma_multiply(0.12),
-        Stroke::new(1.0_f32, color.gamma_multiply(0.28)),
-        StrokeKind::Inside,
-    );
-    label(
-        painter,
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        10.5,
-        color,
-    );
+pub(super) fn kind_badge(painter: &Painter, right_center: Pos2, text: &str, color: Color32) -> Rect {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.), color);
+    let width = (galley.size().x + 12.).max(36.);
+    let rect = Align2::RIGHT_CENTER.anchor_size(right_center, vec2(width, 20.));
+    painter.rect_filled(rect, 5, color.gamma_multiply(0.12));
+    painter.galley(rect.center() - galley.size() * 0.5, galley, color);
+    rect
+}
+
+pub(super) fn empty_state(ui: &mut Ui, glyph: Icon, title: &str, hint: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(12.);
+        ui.spacing_mut().item_spacing.y = 6.;
+        let (tile, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
+        ui.painter().rect_filled(tile, 10, MINT.gamma_multiply(0.10));
+        icon(ui.painter(), glyph, tile.center(), 19., MINT);
+        ui.add(egui::Label::new(egui::RichText::new(title).strong().color(super::TEXT)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(hint).small().color(super::MUTED)).wrap());
+        ui.add_space(8.);
+    });
+}
+
+pub(super) fn menu_style(ui: &mut Ui) {
+    let style = ui.style_mut();
+    style.spacing.interact_size.y = 30.;
+    style.spacing.button_padding = vec2(10., 4.);
+    style.spacing.item_spacing.y = 3.;
+    let w = &mut style.visuals.widgets;
+    for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+        state.corner_radius = egui::CornerRadius::same(6);
+        state.bg_stroke = Stroke::NONE;
+        state.expansion = 0.;
+    }
+    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    w.hovered.weak_bg_fill = ISLAND_HOVER;
+    w.active.weak_bg_fill = ISLAND_ACTIVE;
 }
 
 pub(super) fn label(

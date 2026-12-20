@@ -107,7 +107,7 @@ impl QrPanel {
         let left_w = ((total_w - gap) * 0.48).floor().max(170.0);
         let right_w = (total_w - gap - left_w).max(170.0);
         let panel_h = ui.available_height().max(120.0);
-        let footer_h = 28.0;
+        let footer_h = aurix_plugin_sdk::theme::CONTROL_HEIGHT;
         let footer_gap = 10.0;
         let box_margin_y = field_box().total_margin().sum().y;
 

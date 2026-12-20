@@ -623,6 +623,12 @@ impl Launcher {
         let active = self.motion.open || self.motion.progress > 0.0;
         let paint_palette = active || self.windows_visible == Some(true);
         if self.windows_visible != Some(active) {
+            let reduce = self.motion.reduce_motion;
+            ctx.style_mut(|style| {
+                style.animation_time = if reduce { 0. } else {
+                    aurix_plugin_sdk::theme::INTERACTION_MS as f32 / 1000.
+                };
+            });
             if active {
                 self.hotkey.allow_initial_show();
             }
@@ -666,7 +672,7 @@ impl Launcher {
         let area = self.work_area.logical();
         let target = Layout::for_area(area, self.dock.height(&self.catalog));
         let animation_time = if active && !self.motion.reduce_motion {
-            0.16
+            aurix_plugin_sdk::theme::PANEL_MS as f32 / 1000.
         } else {
             0.0
         };

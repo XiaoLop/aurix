@@ -21,23 +21,55 @@ pub use settings::{
 };
 pub use shelf::Shelf;
 
-const ISLAND_HOVER: Color32 = Color32::from_rgb(29, 32, 42);
-const ISLAND_ACTIVE: Color32 = Color32::from_rgb(31, 41, 56);
-const ISLAND_FIELD: Color32 = Color32::from_rgb(16, 18, 24);
-const RIM: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 46);
-const DIM: Color32 = Color32::from_rgb(98, 106, 124);
-const CYAN: Color32 = Color32::from_rgb(96, 195, 255);
 const VIOLET: Color32 = Color32::from_rgb(176, 148, 255);
 
 pub fn configure(ctx: &Context) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.set_visuals(egui::Visuals {
         override_text_color: Some(TEXT),
+        window_fill: ISLAND_SURFACE,
+        window_stroke: Stroke::new(1.0_f32, RIM),
+        menu_corner_radius: egui::CornerRadius::same(10),
+        popup_shadow: egui::epaint::Shadow {
+            offset: [0, 5],
+            blur: 16,
+            spread: 0,
+            color: Color32::from_black_alpha(96),
+        },
+        panel_fill: ISLAND_BG,
+        extreme_bg_color: ISLAND_FIELD,
+        weak_text_color: Some(MUTED),
         selection: egui::style::Selection {
             bg_fill: ISLAND_ACTIVE,
             stroke: Stroke::new(1.0_f32, MINT),
         },
         ..egui::Visuals::dark()
+    });
+    ctx.style_mut(|style| {
+        aurix_plugin_sdk::theme::apply_typography(style);
+        style.animation_time = if crate::platform::reduce_motion() {
+            0.
+        } else {
+            aurix_plugin_sdk::theme::INTERACTION_MS as f32 / 1000.
+        };
+        // Overlay the scrollbar so content does not shift as a list grows.
+        let scroll = &mut style.spacing.scroll;
+        scroll.floating = true;
+        scroll.floating_allocated_width = 0.;
+        scroll.floating_width = 3.;
+        scroll.bar_width = 8.;
+        scroll.handle_min_length = 28.;
+        scroll.foreground_color = true;
+        scroll.dormant_background_opacity = 0.;
+        scroll.active_background_opacity = 0.;
+        scroll.interact_background_opacity = 0.10;
+        scroll.dormant_handle_opacity = 0.16;
+        scroll.active_handle_opacity = 0.36;
+        scroll.interact_handle_opacity = 0.65;
+        style.spacing.menu_margin = egui::Margin::symmetric(8, 6);
+        style.spacing.tooltip_width = 320.;
+        style.interaction.tooltip_delay = 0.35;
+        style.interaction.tooltip_grace_time = 0.18;
     });
     if let Some(windows) = std::env::var_os("WINDIR") {
         let fonts_dir = std::path::PathBuf::from(windows).join("Fonts");

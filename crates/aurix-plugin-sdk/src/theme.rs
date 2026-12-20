@@ -5,66 +5,85 @@ use egui::{
     Color32, CornerRadius, Margin, Response, RichText, Sense, Stroke, StrokeKind, Ui, vec2,
 };
 
-pub const ISLAND_BG: Color32 = Color32::from_rgb(12, 13, 17);
-pub const ISLAND_FIELD: Color32 = Color32::from_rgb(16, 18, 24);
-pub const ISLAND_SURFACE: Color32 = Color32::from_rgb(20, 22, 29);
-pub const ISLAND_HOVER: Color32 = Color32::from_rgb(29, 32, 42);
-pub const ISLAND_ACTIVE: Color32 = Color32::from_rgb(31, 41, 56);
+pub const ISLAND_BG: Color32 = Color32::from_rgb(19, 20, 24);
+pub const ISLAND_FIELD: Color32 = Color32::from_rgb(17, 18, 22);
+pub const ISLAND_SURFACE: Color32 = Color32::from_rgb(27, 28, 33);
+pub const ISLAND_HOVER: Color32 = Color32::from_rgb(40, 42, 49);
+pub const ISLAND_ACTIVE: Color32 = Color32::from_rgb(27, 41, 39);
 pub const RIM_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 18);
-pub const RIM: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 46);
-pub const TEXT: Color32 = Color32::from_rgb(245, 247, 252);
-pub const MUTED: Color32 = Color32::from_rgb(150, 158, 176);
-pub const DIM: Color32 = Color32::from_rgb(98, 106, 124);
+pub const RIM: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 34);
+pub const TEXT: Color32 = Color32::from_rgb(239, 241, 244);
+pub const MUTED: Color32 = Color32::from_rgb(164, 169, 180);
+pub const DIM: Color32 = Color32::from_rgb(135, 141, 154);
 pub const MINT: Color32 = Color32::from_rgb(110, 231, 183);
 pub const CYAN: Color32 = Color32::from_rgb(96, 195, 255);
 pub const AMBER: Color32 = Color32::from_rgb(251, 191, 108);
-pub const CORAL: Color32 = Color32::from_rgb(251, 113, 133);
+pub const CORAL: Color32 = Color32::from_rgb(244, 125, 131);
+
+pub const INTERACTION_MS: u32 = 120;
+pub const PANEL_MS: u32 = 160;
+pub const BODY_SIZE: f32 = 13.;
+pub const CAPTION_SIZE: f32 = 12.;
+pub const CONTROL_HEIGHT: f32 = 34.0;
+pub const CONTROL_RADIUS: u8 = 8;
+pub const FIELD_PADDING: i8 = 12;
+pub const ON_MINT: Color32 = Color32::from_rgb(16, 44, 35);
+pub const SWITCH_OFF: Color32 = Color32::from_rgb(73, 77, 87);
+pub const BUTTON_BG: Color32 = Color32::from_rgb(36, 38, 44);
+
+pub fn apply_typography(style: &mut egui::Style) {
+    for (kind, size) in [
+        (egui::TextStyle::Heading, 18.),
+        (egui::TextStyle::Body, BODY_SIZE),
+        (egui::TextStyle::Button, BODY_SIZE),
+        (egui::TextStyle::Small, CAPTION_SIZE),
+    ] {
+        style.text_styles.insert(kind, egui::FontId::proportional(size));
+    }
+}
 
 pub fn apply_panel_style(ui: &mut Ui) {
     let style = ui.style_mut();
+    apply_typography(style);
     style.spacing.item_spacing = vec2(8.0, 8.0);
-    style.spacing.button_padding = vec2(10.0, 5.0);
+    style.spacing.interact_size.y = CONTROL_HEIGHT;
+    style.spacing.button_padding = vec2(12.0, 5.0);
     let visuals = &mut style.visuals;
+    visuals.weak_text_color = Some(MUTED);
     visuals.extreme_bg_color = ISLAND_FIELD;
     visuals.text_cursor.stroke = Stroke::new(1.5_f32, MINT);
     visuals.selection.bg_fill = ISLAND_ACTIVE;
     visuals.selection.stroke = Stroke::new(1.0_f32, MINT);
-
-    visuals.widgets.noninteractive.bg_fill = ISLAND_SURFACE;
-    visuals.widgets.noninteractive.weak_bg_fill = ISLAND_SURFACE;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, RIM_SOFT);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
-
-    visuals.widgets.inactive.bg_fill = ISLAND_FIELD;
-    visuals.widgets.inactive.weak_bg_fill = ISLAND_FIELD;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, RIM_SOFT);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
-
-    visuals.widgets.hovered.bg_fill = ISLAND_HOVER;
-    visuals.widgets.hovered.weak_bg_fill = ISLAND_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, RIM);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
-
-    visuals.widgets.active.bg_fill = ISLAND_ACTIVE;
-    visuals.widgets.active.weak_bg_fill = ISLAND_ACTIVE;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, MINT.gamma_multiply(0.55));
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    let w = &mut visuals.widgets;
+    for (state, fill, stroke) in [
+        (&mut w.noninteractive, ISLAND_SURFACE, RIM_SOFT),
+        (&mut w.inactive, BUTTON_BG, RIM),
+        (&mut w.hovered, ISLAND_HOVER, Color32::from_white_alpha(52)),
+        (&mut w.active, ISLAND_ACTIVE, MINT),
+        (&mut w.open, ISLAND_ACTIVE, MINT),
+    ] {
+        state.bg_fill = fill;
+        state.weak_bg_fill = fill;
+        state.bg_stroke = Stroke::new(1.0_f32, stroke);
+        state.corner_radius = CornerRadius::same(CONTROL_RADIUS);
+        state.expansion = 0.0;
+    }
 }
 
 pub fn card() -> egui::Frame {
     egui::Frame::NONE
         .fill(ISLAND_SURFACE)
         .stroke(Stroke::new(1.0_f32, RIM_SOFT))
-        .corner_radius(14)
-        .inner_margin(14)
+        .corner_radius(12)
+        .inner_margin(Margin::symmetric(16, 12))
 }
 
 pub fn field_box() -> egui::Frame {
     egui::Frame::NONE
         .fill(ISLAND_FIELD)
         .stroke(Stroke::new(1.0_f32, RIM_SOFT))
-        .corner_radius(10)
-        .inner_margin(Margin::symmetric(12, 10))
+        .corner_radius(CONTROL_RADIUS)
+        .inner_margin(Margin::symmetric(FIELD_PADDING, 8))
 }
 
 pub fn hairline(ui: &mut Ui) {
@@ -88,39 +107,30 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
 }
 
 pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
-    let button = egui::Button::new(RichText::new(text).size(12.5).strong().color(if enabled {
-        MINT
-    } else {
-        DIM
-    }))
-    .fill(if enabled {
-        MINT.gamma_multiply(0.14)
-    } else {
-        ISLAND_FIELD
+    if !enabled {
+        return secondary_button(ui, text, false);
+    }
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for (state, fill) in [
+            (&mut w.inactive, MINT),
+            (&mut w.hovered, Color32::from_rgb(146, 242, 207)),
+            (&mut w.active, Color32::from_rgb(87, 202, 159)),
+        ] {
+            state.weak_bg_fill = fill;
+            state.bg_stroke = Stroke::NONE;
+        }
+        ui.add(egui::Button::new(RichText::new(text).size(13.0).strong().color(ON_MINT))
+            .corner_radius(CONTROL_RADIUS)
+            .min_size(vec2(0.0, CONTROL_HEIGHT)))
     })
-    .stroke(Stroke::new(
-        1.0_f32,
-        if enabled {
-            MINT.gamma_multiply(0.45)
-        } else {
-            RIM_SOFT
-        },
-    ))
-    .corner_radius(8)
-    .min_size(vec2(0.0, 28.0));
-    ui.add_enabled(enabled, button)
+    .inner
 }
 
 pub fn secondary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
-    let button = egui::Button::new(
-        RichText::new(text)
-            .size(12.5)
-            .color(if enabled { TEXT } else { DIM }),
-    )
-    .fill(ISLAND_FIELD)
-    .stroke(Stroke::new(1.0_f32, RIM_SOFT))
-    .corner_radius(8)
-    .min_size(vec2(0.0, 28.0));
+    let button = egui::Button::new(RichText::new(text).size(13.0).color(TEXT))
+        .corner_radius(CONTROL_RADIUS)
+        .min_size(vec2(0.0, CONTROL_HEIGHT));
     ui.add_enabled(enabled, button)
 }
 
