@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::widgets::{Icon, empty_state};
 const FILTERS: [&str; 5] = ["全部", "已启用", "已禁用", "异常", "待配置"];
 impl PluginSettings {
     pub(super) fn needs_translation_key(&self, id: &str, prefs: &State) -> bool {
@@ -64,8 +65,8 @@ impl PluginSettings {
                                     }
                                 });
                             });
-                    } else {
-                        ui.label("选择插件以查看配置");
+                    } else if !registry.discoveries.is_empty() && self.search.is_empty() && self.filter == 0 {
+                        empty_state(ui, Icon::Settings, "选择插件以查看配置", "在列表中选择插件，查看命令和权限。");
                     }
                 });
             }
@@ -81,21 +82,34 @@ impl PluginSettings {
         ui.horizontal(|ui| {
             const SCAN_WIDTH: f32 = 82.;
             let width = ui.available_width() - SCAN_WIDTH - ui.spacing().item_spacing.x;
-            egui::ComboBox::from_id_salt("filter")
-                .width(width)
-                .icon(|ui, rect, _, open| {
-                    style::chevron(
-                        ui,
-                        rect.center(),
-                        if open { -1. } else { 1. } * std::f32::consts::FRAC_PI_2,
-                    )
-                })
-                .selected_text(FILTERS[self.filter])
-                .show_ui(ui, |ui| {
+            // Keep the compact picker when the detail pane is visible.
+            if width >= 328. {
+                ui.allocate_ui(egui::vec2(width, CONTROL_HEIGHT), |ui| {
+                    ui.set_min_width(width);
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    ui.spacing_mut().button_padding.x = 8.;
                     for (n, label) in FILTERS.iter().enumerate() {
-                        ui.selectable_value(&mut self.filter, n, *label);
+                        let active = self.filter == n;
+                        let text = RichText::new(*label)
+                            .size(12.)
+                            .color(if active { MINT } else { MUTED });
+                        let tab = egui::Button::selectable(active, text)
+                            .frame_when_inactive(false)
+                            .min_size(egui::vec2(0., CONTROL_HEIGHT));
+                        if ui.add(tab).clicked() {
+                            self.filter = n;
+                        }
                     }
                 });
+            } else {
+                style::combo("filter", width)
+                    .selected_text(FILTERS[self.filter])
+                    .show_ui(ui, |ui| {
+                        for (n, label) in FILTERS.iter().enumerate() {
+                            ui.selectable_value(&mut self.filter, n, *label);
+                        }
+                    });
+            }
             if ui
                 .add_enabled(
                     !self.dirty(),
@@ -172,7 +186,7 @@ impl PluginSettings {
                                 0.
                             };
                             let (rect, response) = ui.allocate_exact_size(
-                                egui::vec2(width - reserved, 50.),
+                                egui::vec2(width - reserved, 56.),
                                 egui::Sense::click(),
                             );
                             let row = egui::Rect::from_min_size(
@@ -188,24 +202,42 @@ impl PluginSettings {
                                 )
                             });
                             let response = response.on_hover_text(format!("{title} · {id}"));
-                            if active || response.hovered() || response.has_focus() {
+                            let hover = ui.ctx().animate_bool_responsive(
+                                response.id.with("hover"), response.hovered() || response.has_focus(),
+                            );
+                            if active || hover > 0.01 {
                                 ui.painter().rect_filled(
                                     row,
-                                    6.,
+                                    8.,
                                     if active {
-                                        MINT.gamma_multiply(0.10)
+                                        super::super::ISLAND_ACTIVE
                                     } else {
-                                        super::super::ISLAND_HOVER
+                                        super::super::ISLAND_HOVER.gamma_multiply(hover)
                                     },
                                 );
                             }
                             if response.has_focus() {
                                 ui.painter().rect_stroke(
                                     row,
-                                    6.,
+                                    8.,
                                     Stroke::new(1.0_f32, MINT),
                                     egui::StrokeKind::Inside,
                                 );
+                            }
+                            let tint = match state {
+                                2 => MUTED,
+                                3 => super::super::CORAL,
+                                4 => AMBER,
+                                _ => MINT,
+                            };
+                            let center = rect.left_center() + egui::vec2(24., 0.);
+                            ui.painter().rect_filled(
+                                egui::Rect::from_center_size(center, egui::Vec2::splat(30.)),
+                                8., tint.gamma_multiply(0.12),
+                            );
+                            if let Some(initial) = title.chars().next() {
+                                ui.painter().text(center, egui::Align2::CENTER_CENTER, initial,
+                                    egui::FontId::proportional(15.), tint);
                             }
                             for (offset, text) in [
                                 (
@@ -221,12 +253,12 @@ impl PluginSettings {
                                 let galley = egui::WidgetText::from(text).into_galley(
                                     ui,
                                     Some(egui::TextWrapMode::Truncate),
-                                    rect.width() - 16.,
+                                    rect.width() - 52.,
                                     egui::TextStyle::Body,
                                 );
                                 ui.painter().galley(
                                     rect.left_center()
-                                        + egui::vec2(12., offset - galley.size().y * 0.5),
+                                        + egui::vec2(48., offset - galley.size().y * 0.5),
                                     galley,
                                     TEXT,
                                 );
@@ -264,14 +296,16 @@ impl PluginSettings {
                     ui.ctx().request_repaint();
                 }
                 if first.is_none() {
-                    ui.label(if registry.discoveries.is_empty() {
-                        "暂无插件，请导入插件"
+                    if registry.discoveries.is_empty() {
+                        empty_state(ui, Icon::Grid, "暂无插件", "点击上方「导入插件」选择本地插件包。");
                     } else {
-                        "没有匹配的插件"
-                    });
-                    if ui.button("清除筛选").clicked() {
-                        self.search.clear();
-                        self.filter = 0;
+                        empty_state(ui, Icon::Search, "没有匹配的插件", "换个关键词，或清除筛选条件。");
+                        ui.vertical_centered(|ui| {
+                            if secondary_button(ui, "清除筛选", true).clicked() {
+                                self.search.clear();
+                                self.filter = 0;
+                            }
+                        });
                     }
                 }
             });

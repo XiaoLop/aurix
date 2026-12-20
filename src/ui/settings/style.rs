@@ -1,49 +1,14 @@
-use super::{
-    ISLAND_ACTIVE, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, Icon, MINT, MUTED, RIM_SOFT, TEXT,
-    icon,
-};
+use super::{Icon, MINT, MUTED, TEXT, icon};
+pub(super) use aurix_plugin_sdk::theme::CONTROL_HEIGHT;
+use aurix_plugin_sdk::theme::FIELD_PADDING;
+pub(crate) use aurix_plugin_sdk::theme::{primary_button, secondary_button};
 use eframe::egui::{self, Margin, RichText, Stroke, Ui};
-use egui::{Align, Button, FontId, Layout, Response, TextEdit, TextStyle, vec2};
+use egui::{Align, Button, Layout, Response, TextEdit, TextStyle, vec2};
 
-const FIELD_PADDING: i8 = 10;
-pub(super) const SWITCH_SIZE: egui::Vec2 = vec2(32., 18.);
-pub(super) const CONTROL_HEIGHT: f32 = 30.;
+pub(super) const SWITCH_SIZE: egui::Vec2 = vec2(36., 20.);
 
-pub(super) fn apply(ui: &mut Ui) {
-    let style = ui.style_mut();
-    for (kind, size) in [
-        (TextStyle::Body, 13.),
-        (TextStyle::Button, 13.),
-        (TextStyle::Small, 12.),
-    ] {
-        style.text_styles.insert(kind, FontId::proportional(size));
-    }
-    style.spacing.interact_size.y = CONTROL_HEIGHT;
-    style.spacing.button_padding = vec2(10., 5.);
-    style.spacing.item_spacing = vec2(8., 8.);
-    style.visuals.weak_text_color = Some(MUTED);
-    let visuals = &mut style.visuals;
-    visuals.extreme_bg_color = ISLAND_FIELD;
-    visuals.text_cursor.stroke = Stroke::new(1.5_f32, MINT);
-    visuals.selection.bg_fill = ISLAND_ACTIVE;
-    visuals.selection.stroke = Stroke::new(1.0_f32, MINT);
-    let w = &mut visuals.widgets;
-    w.noninteractive.bg_fill = ISLAND_SURFACE;
-    w.noninteractive.weak_bg_fill = ISLAND_SURFACE;
-    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, RIM_SOFT);
-    w.inactive.bg_fill = ISLAND_FIELD;
-    w.hovered.bg_fill = ISLAND_HOVER;
-    w.active.bg_fill = ISLAND_ACTIVE;
-    w.active.weak_bg_fill = ISLAND_ACTIVE;
-    w.inactive.weak_bg_fill = ISLAND_SURFACE;
-    w.inactive.bg_stroke = Stroke::new(1.0_f32, egui::Color32::from_white_alpha(32));
-    w.hovered.bg_stroke = Stroke::new(1.0_f32, egui::Color32::from_white_alpha(64));
-    w.hovered.weak_bg_fill = ISLAND_HOVER;
-    w.active.bg_stroke = Stroke::new(1.0_f32, MINT.gamma_multiply(0.7));
-    for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-        state.corner_radius = egui::CornerRadius::same(6);
-        state.expansion = 0.;
-    }
+pub(in crate::ui) fn apply(ui: &mut Ui) {
+    aurix_plugin_sdk::theme::apply_panel_style(ui);
 }
 
 pub(crate) fn field(value: &mut String) -> TextEdit<'_> {
@@ -53,27 +18,58 @@ pub(crate) fn field(value: &mut String) -> TextEdit<'_> {
         .vertical_align(Align::Center)
 }
 
-pub(crate) fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
-    if !enabled {
-        return secondary_button(ui, text, false);
-    }
+pub(crate) fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetText>) -> Response {
+    // Retain egui's native click target, keyboard handling and accessibility metadata.
     ui.scope(|ui| {
+        ui.spacing_mut().icon_width = 16.;
+        ui.spacing_mut().icon_width_inner = 9.;
+        ui.spacing_mut().icon_spacing = 8.;
         let w = &mut ui.visuals_mut().widgets;
-        for (state, opacity) in [
-            (&mut w.inactive, 0.10),
-            (&mut w.hovered, 0.18),
-            (&mut w.active, 0.25),
-        ] {
-            state.weak_bg_fill = MINT.gamma_multiply(opacity);
-            state.bg_stroke = Stroke::new(1.0_f32, MINT.gamma_multiply(opacity * 2.5));
+        for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+            state.corner_radius = egui::CornerRadius::same(4);
+            if *checked {
+                state.bg_fill = MINT;
+                state.fg_stroke = Stroke::new(2.0_f32, aurix_plugin_sdk::theme::ON_MINT);
+            }
         }
-        ui.button(RichText::new(text).color(MINT))
-    })
-    .inner
+        let label: egui::WidgetText = text.into();
+        let response = ui.checkbox(checked, label);
+        if response.has_focus() {
+            ui.painter().rect_stroke(response.rect.expand(1.), 5, Stroke::new(1.0_f32, MINT), egui::StrokeKind::Outside);
+        }
+        response
+    }).inner
 }
 
-pub(crate) fn secondary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
-    ui.add_enabled(enabled, Button::new(text))
+pub(in crate::ui) fn combo(id: impl std::hash::Hash, width: f32) -> egui::ComboBox {
+    egui::ComboBox::from_id_salt(id)
+        .width(width)
+        .truncate()
+        .icon(|ui, rect, _, open| {
+            let direction = if open { -1. } else { 1. };
+            chevron(ui, rect.center(), direction * std::f32::consts::FRAC_PI_2)
+        })
+}
+
+pub(super) fn modal(id: &'static str) -> egui::Modal {
+    egui::Modal::new(id.into())
+        .backdrop_color(egui::Color32::from_black_alpha(155))
+        .frame(egui::Frame::NONE
+            .fill(aurix_plugin_sdk::theme::ISLAND_SURFACE)
+            .stroke(Stroke::new(1.0_f32, super::RIM))
+            .corner_radius(16)
+            .inner_margin(20))
+}
+
+pub(super) fn danger_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for (state, opacity) in [(&mut w.inactive, 0.10), (&mut w.hovered, 0.20), (&mut w.active, 0.28)] {
+            state.weak_bg_fill = super::CORAL.gamma_multiply(opacity);
+            state.bg_stroke = Stroke::new(1.0_f32, super::CORAL.gamma_multiply(0.45));
+        }
+        ui.add_enabled(enabled, Button::new(RichText::new(text).color(super::CORAL)))
+    }).inner
 }
 
 pub(super) fn tab(ui: &mut Ui, label: &str, selected: bool) -> Response {
@@ -151,7 +147,7 @@ pub(in crate::ui) fn search_field(ui: &mut Ui, value: &mut String, hint: &str) {
         field(value)
             .margin(Margin {
                 left: 30,
-                right: 10,
+                right: FIELD_PADDING,
                 top: 4,
                 bottom: 4,
             })
@@ -184,5 +180,6 @@ pub(crate) fn field_before_buttons<'a>(
             size.x + 2. * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
         })
         .sum();
-    field(value).desired_width(ui.available_width() - actions - 2. * f32::from(FIELD_PADDING))
+    let inner = ui.available_width() - actions - 2. * f32::from(FIELD_PADDING);
+    field(value).desired_width(inner.max(24.))
 }

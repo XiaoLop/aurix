@@ -9,8 +9,8 @@ use crate::{
 };
 
 use super::{
-    CORAL, DIM, ISLAND_ACTIVE, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT, MUTED, RIM,
-    RIM_SOFT, TEXT,
+    CORAL, DIM, ISLAND_ACTIVE, ISLAND_FIELD, ISLAND_HOVER, MINT, MUTED, RIM,
+    TEXT,
     chrome::{WindowLayout, borderless_viewport, handle_window_drag},
     widgets::{Icon, icon},
 };
@@ -204,9 +204,9 @@ impl SettingsCenter {
             .show_with_sidebar(
                 ctx,
                 SIDEBAR_WIDTH,
-                vec2(14.0, 18.0),
+                vec2(12.0, 20.0),
                 |ui, state| {
-                    ui.spacing_mut().item_spacing = vec2(8., 8.);
+                    ui.spacing_mut().item_spacing = vec2(8., 4.);
                     draw_sidebar(
                         ctx,
                         ui,
@@ -223,7 +223,7 @@ impl SettingsCenter {
                     ui.add(
                         egui::Label::new(
                             RichText::new(section.title())
-                                .size(18.0)
+                                .size(20.0)
                                 .strong()
                                 .color(TEXT),
                         )
@@ -328,25 +328,14 @@ fn draw_sidebar(
             .ctx()
             .animate_bool_responsive(response.id.with("hover"), response.hovered() && !selected);
         if selected {
-            ui.painter().rect(
-                rect,
-                9,
-                ISLAND_ACTIVE,
-                Stroke::new(1.0_f32, MINT.gamma_multiply(0.42)),
-                StrokeKind::Inside,
-            );
-            let indicator = egui::Rect::from_min_size(
-                pos2(rect.left() + 4.0, rect.center().y - 7.0),
-                vec2(3.0, 14.0),
-            );
-            ui.painter().rect_filled(indicator, 2, MINT);
+            ui.painter().rect_filled(rect, 8, ISLAND_ACTIVE);
         } else if hover_t > 0.01 {
             ui.painter()
-                .rect_filled(rect, 9, ISLAND_HOVER.gamma_multiply(hover_t));
+                .rect_filled(rect, 8, ISLAND_HOVER.gamma_multiply(hover_t));
         }
         if response.has_focus() {
             ui.painter()
-                .rect_stroke(rect, 9, Stroke::new(1.0_f32, MINT), StrokeKind::Inside);
+                .rect_stroke(rect, 8, Stroke::new(1.0_f32, MINT), StrokeKind::Inside);
         }
 
         let icon_color = if selected {
@@ -356,11 +345,7 @@ fn draw_sidebar(
         } else {
             MUTED
         };
-        let text_color = if selected || response.hovered() {
-            TEXT
-        } else {
-            MUTED
-        };
+        let text_color = icon_color;
         icon(
             ui.painter(),
             section.icon(),
@@ -387,15 +372,7 @@ fn draw_sidebar(
     });
 }
 
-pub(super) fn hairline(ui: &mut Ui) {
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
-    ui.painter().hline(
-        rect.x_range(),
-        rect.center().y,
-        Stroke::new(1.0_f32, RIM_SOFT),
-    );
-}
+pub(super) use aurix_plugin_sdk::theme::hairline;
 
 pub(super) fn row_divider(ui: &mut Ui) {
     ui.add_space(6.0);
@@ -410,21 +387,26 @@ pub(super) fn section(
     header_action: Option<&mut dyn FnMut(&mut Ui)>,
     body: impl FnOnce(&mut Ui),
 ) {
-    let title = RichText::new(title).size(16.).strong().color(TEXT);
-    if let Some(action) = header_action {
-        style::trailing_row(ui, title, action);
-    } else {
-        ui.horizontal(|ui| {
-            ui.label(title);
+    let inset = aurix_plugin_sdk::theme::card().total_margin();
+    egui::Frame::NONE
+        .inner_margin(Margin::symmetric(inset.left as i8, 0))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let title = RichText::new(title).size(14.).strong().color(TEXT);
+            if let Some(action) = header_action {
+                style::trailing_row(ui, title, action);
+            } else {
+                ui.label(title);
+            }
+            if let Some(subtitle) = subtitle {
+                ui.add(egui::Label::new(RichText::new(subtitle).size(12.).color(MUTED)).wrap());
+            }
         });
-    }
-    if let Some(subtitle) = subtitle {
-        ui.add(egui::Label::new(RichText::new(subtitle).size(12.).color(MUTED)).wrap());
-    }
     ui.add_space(4.);
-    hairline(ui);
-    ui.add_space(4.);
-    body(ui);
+    aurix_plugin_sdk::theme::card().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        body(ui);
+    });
 }
 
 pub(super) fn setting_row(
@@ -443,7 +425,7 @@ pub(super) fn setting_row(
             Layout::top_down(Align::LEFT),
             |ui| {
                 ui.set_width(text_width);
-                ui.spacing_mut().item_spacing.y = 3.;
+                ui.spacing_mut().item_spacing.y = 4.;
                 ui.label(RichText::new(title).size(13.5).color(TEXT));
                 if let Some(desc) = description {
                     ui.add(egui::Label::new(RichText::new(desc).size(12.0).color(MUTED)).wrap());
@@ -462,14 +444,12 @@ pub(super) fn setting_row(
 }
 
 pub(crate) fn toggle_switch(ui: &mut Ui, value: &mut bool, enabled: bool) -> egui::Response {
-    let (rect, mut response) = ui.allocate_exact_size(
-        style::SWITCH_SIZE,
-        if enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
+    ui.add_enabled_ui(enabled, |ui| draw_switch(ui, value)).inner
+}
+
+fn draw_switch(ui: &mut Ui, value: &mut bool) -> egui::Response {
+    let enabled = ui.is_enabled();
+    let (rect, mut response) = ui.allocate_exact_size(style::SWITCH_SIZE, Sense::click());
     if enabled && response.clicked() {
         *value = !*value;
         response.mark_changed();
@@ -479,7 +459,10 @@ pub(crate) fn toggle_switch(ui: &mut Ui, value: &mut bool, enabled: bool) -> egu
     });
     if ui.is_rect_visible(rect) {
         let how_on = ui.ctx().animate_bool_responsive(response.id, *value);
-        let track_bg = ISLAND_FIELD.lerp_to_gamma(MINT.gamma_multiply(0.28), how_on);
+        let track_bg = aurix_plugin_sdk::theme::SWITCH_OFF.lerp_to_gamma(
+            if enabled { MINT } else { DIM },
+            how_on,
+        );
         let border_color = if response.hovered() && enabled {
             RIM.lerp_to_gamma(MINT.gamma_multiply(0.85), how_on)
         } else {
@@ -494,11 +477,11 @@ pub(crate) fn toggle_switch(ui: &mut Ui, value: &mut bool, enabled: bool) -> egu
             StrokeKind::Inside,
         );
         let thumb_color = if enabled {
-            (if response.hovered() { TEXT } else { MUTED }).lerp_to_gamma(MINT, how_on)
+            TEXT.lerp_to_gamma(aurix_plugin_sdk::theme::ON_MINT, how_on)
         } else {
-            DIM
+            MUTED.lerp_to_gamma(ISLAND_FIELD, how_on)
         };
-        let thumb_radius = radius - 3.5;
+        let thumb_radius = radius - 2.0;
         let thumb_x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
         ui.painter()
             .circle_filled(pos2(thumb_x, rect.center().y), thumb_radius, thumb_color);
@@ -522,8 +505,8 @@ pub(crate) fn status_banner(ui: &mut Ui, status: Result<&str, &str>) {
     egui::Frame::NONE
         .fill(color.gamma_multiply(0.10))
         .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.32)))
-        .corner_radius(6)
-        .inner_margin(Margin::symmetric(10, 7))
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.add(egui::Label::new(RichText::new(message).size(12.0).color(color)).wrap());
@@ -534,8 +517,8 @@ fn keycap(ui: &mut Ui, text: &str, active: bool) {
     egui::Frame::NONE
         .fill(ISLAND_FIELD)
         .stroke(Stroke::new(1.0_f32, RIM))
-        .corner_radius(6)
-        .inner_margin(Margin::symmetric(7, 3))
+        .corner_radius(5)
+        .inner_margin(Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.label(
                 RichText::new(text)
@@ -616,13 +599,23 @@ impl ShortcutSettings {
                     let (text, status) = &mut self.fields[action as usize];
                     let parsed = text.trim().parse::<Shortcut>().ok();
 
-                    style::trailing_row(ui, RichText::new(action.label()).size(13.5), |ui| {
+                    let title = RichText::new(action.label()).size(13.5);
+                    let preview = |ui: &mut Ui| {
                         if let Some(shortcut) = parsed {
                             draw_keycaps(ui, shortcut);
                         } else {
                             ui.colored_label(CORAL, "格式未完成");
                         }
-                    });
+                    };
+                    // Leave room for the full action label even with all four modifiers.
+                    if ui.available_width() < 380. {
+                        ui.label(title);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), preview);
+                        });
+                    } else {
+                        style::trailing_row(ui, title, preview);
+                    }
                     ui.label(
                         RichText::new(format!("默认热键  {default_text}"))
                             .size(12.)

@@ -14,7 +14,7 @@ use crate::{
 };
 
 use super::super::AMBER;
-use super::{ISLAND_FIELD, MINT, MUTED, RIM_SOFT, TEXT, row_divider, section, status_banner};
+use super::{MINT, MUTED, TEXT, row_divider, section, status_banner};
 
 use super::style;
 use style::{CONTROL_HEIGHT, field, primary_button, secondary_button, trailing_row};
@@ -63,6 +63,7 @@ pub struct PluginSettings {
     log_path: Option<PathBuf>,
     last_read: Option<Instant>,
     notice: Option<Result<String, String>>,
+    notice_started: Option<Instant>,
     log: Result<String, String>,
     copied_path_until: f64,
     copied_log_until: f64,
@@ -95,6 +96,7 @@ impl PluginSettings {
             log_path: data_dir.map(|path| path.join("plugins.log")),
             last_read: None,
             notice: None,
+            notice_started: None,
             log: Ok(String::new()),
             copied_path_until: 0.0,
             copied_log_until: 0.0,
@@ -112,7 +114,7 @@ impl PluginSettings {
         let waiting = self.packages.waiting();
         let changed = self.packages.poll().is_some();
         if let Some(message) = self.packages.take_message() {
-            self.notice = Some(message);
+            self.notify(message);
         }
         if waiting && !self.packages.waiting() {
             ctx.request_repaint_of(super::SettingsCenter::viewport_id());
@@ -153,7 +155,7 @@ impl PluginSettings {
         if applied && self.notice.as_ref().is_some_and(Result::is_err) {
             return;
         }
-        self.notice = Some(if !applied {
+        self.notify(if !applied {
             Err("无法重新加载插件。请查看“数据与诊断”中的最近日志。".into())
         } else if diagnostics > 0 {
             Ok(format!("已重新加载插件，共 {diagnostics} 条诊断。"))
@@ -173,7 +175,7 @@ impl PluginSettings {
         if result.is_err() {
             self.destination = None;
         }
-        self.notice = Some(result.map(|_| "已保存，下一次调用将使用新配置。".into()));
+        self.notify(result.map(|_| "已保存，下一次调用将使用新配置。".into()));
     }
 
     pub fn report_change(&mut self, result: Result<(), String>, linked: bool) {
@@ -182,7 +184,55 @@ impl PluginSettings {
             self.directory.clear();
             self.trust = false
         }
-        self.notice = Some(result.map(|_| "插件状态已更新。".into()));
+        self.notify(result.map(|_| "插件状态已更新。".into()));
+    }
+
+    fn notify(&mut self, notice: Result<String, String>) {
+        self.notice = Some(notice);
+        // Count visible time from the first frame, not from a background operation.
+        self.notice_started = None;
+    }
+
+    fn draw_notice(&mut self, ui: &mut Ui) {
+        match &self.notice {
+            Some(Ok(text)) => {
+                let started = self.notice_started.get_or_insert_with(Instant::now);
+                let remaining = Duration::from_secs(3).saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    self.notice = None;
+                    return;
+                }
+                ui.ctx().request_repaint_after(remaining);
+                egui::Area::new(ui.id().with("plugin-success"))
+                    .order(egui::Order::Foreground)
+                    .anchor(egui::Align2::CENTER_BOTTOM, [0., -16.])
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::NONE
+                            .fill(aurix_plugin_sdk::theme::ISLAND_SURFACE)
+                            .stroke(Stroke::new(1.0_f32, MINT.gamma_multiply(0.35)))
+                            .corner_radius(10)
+                            .inner_margin(Margin::symmetric(16, 10))
+                            .show(ui, |ui| {
+                                ui.set_max_width(360.);
+                                ui.add(egui::Label::new(RichText::new(text).color(MINT)).wrap());
+                            });
+                    });
+            }
+            Some(Err(text)) => {
+                let dismiss = ui.horizontal_top(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        let close = secondary_button(ui, "关闭", true).clicked();
+                        ui.vertical(|ui| status_banner(ui, Err(text)));
+                        close
+                    }).inner
+                }).inner;
+                if dismiss {
+                    self.notice = None;
+                }
+            }
+            None => {}
+        }
     }
 
     pub fn draw_plugins(
@@ -194,7 +244,11 @@ impl PluginSettings {
             return self.confirm_navigation(ui.ctx(), registry.revision());
         }
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 20.;
+            let compact = ui.available_width() < 420.;
+            ui.spacing_mut().item_spacing.x = if compact { 8. } else { 20. };
+            if compact {
+                ui.spacing_mut().button_padding.x = 6.;
+            }
             for (tab, label) in [
                 (Tab::Manage, "插件管理"),
                 (Tab::Secrets, "密钥管理"),
@@ -215,18 +269,7 @@ impl PluginSettings {
         ui.add_space(4.);
         super::hairline(ui);
         ui.add_space(8.);
-        if let Some(notice) = &self.notice {
-            let (text, color) = match notice {
-                Ok(s) => (s, super::MINT),
-                Err(s) => (s, super::CORAL),
-            };
-            let dismiss = trailing_row(ui, RichText::new(text).color(color), |ui| {
-                ui.button("关闭").clicked()
-            });
-            if dismiss {
-                self.notice = None;
-            }
-        }
+        self.draw_notice(ui);
         if self.packages.busy() && !self.packages.waiting() && self.dirty() {
             self.navigate(Destination::Review);
             ui.ctx().request_repaint();
@@ -236,7 +279,7 @@ impl PluginSettings {
             if self.packages.waiting() {
                 self.packages.draw(ui, registry);
             } else {
-                egui::Modal::new("plugin-review".into()).show(ui.ctx(), |ui| {
+                style::modal("plugin-review").show(ui.ctx(), |ui| {
                     style::apply(ui);
                     ui.set_width((ui.ctx().content_rect().width() - 64.).min(440.));
                     egui::ScrollArea::vertical()
@@ -289,7 +332,11 @@ impl PluginSettings {
             );
             self.last_read = Some(now);
         }
-        ui.ctx().request_repaint_after(refresh_interval);
+        if let Some(last) = self.last_read
+            && self.log_path.is_some()
+        {
+            crate::request_repaint_in(ui.ctx(), refresh_interval.saturating_sub(last.elapsed()));
+        }
 
         section(
             ui,
@@ -299,11 +346,7 @@ impl PluginSettings {
             |ui| match data_dir {
                 Ok(location) => {
                     let path_text = location.display().to_string();
-                    egui::Frame::NONE
-                        .fill(ISLAND_FIELD)
-                        .stroke(Stroke::new(1.0_f32, RIM_SOFT))
-                        .corner_radius(6)
-                        .inner_margin(Margin::symmetric(10, 8))
+                    aurix_plugin_sdk::theme::field_box()
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.add(
@@ -315,6 +358,9 @@ impl PluginSettings {
                     ui.add_space(8.0);
                     let now_secs = ui.input(|i| i.time);
                     let copied = now_secs < self.copied_path_until;
+                    if copied {
+                        ui.ctx().request_repaint_after(Duration::from_secs_f64(self.copied_path_until - now_secs));
+                    }
                     ui.horizontal(|ui| {
                         if primary_button(ui, "打开目录", true).clicked() {
                             match platform::open_path(location) {
@@ -337,6 +383,7 @@ impl PluginSettings {
                         {
                             ui.ctx().copy_text(path_text);
                             self.copied_path_until = now_secs + 1.6;
+                            ui.ctx().request_repaint();
                         }
                     });
                     if let Some(error) = &self.open_dir_error {
@@ -351,14 +398,12 @@ impl PluginSettings {
         );
 
         ui.add_space(12.0);
-        let log_snapshot = self
-            .log
-            .as_ref()
-            .ok()
-            .filter(|log| !log.is_empty())
-            .cloned();
+        let log_snapshot = self.log.as_ref().ok().filter(|log| !log.is_empty());
         let now_secs = ui.input(|i| i.time);
         let copied_log = now_secs < self.copied_log_until;
+        if copied_log {
+            ui.ctx().request_repaint_after(Duration::from_secs_f64(self.copied_log_until - now_secs));
+        }
         let mut copy_clicked = false;
         let mut copy_action = |ui: &mut Ui| {
             let can_copy = log_snapshot.is_some();
@@ -384,11 +429,7 @@ impl PluginSettings {
             Some(&mut copy_action),
             |ui| match &self.log {
                 Ok(log) if !log.is_empty() => {
-                    egui::Frame::NONE
-                        .fill(ISLAND_FIELD)
-                        .stroke(Stroke::new(1.0_f32, RIM_SOFT))
-                        .corner_radius(6)
-                        .inner_margin(Margin::same(10))
+                    aurix_plugin_sdk::theme::field_box()
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             egui::ScrollArea::vertical()
@@ -407,7 +448,10 @@ impl PluginSettings {
                         });
                 }
                 Ok(_) => {
-                    ui.label(RichText::new("暂无插件诊断记录。").size(12.5).color(MUTED));
+                    crate::ui::widgets::empty_state(
+                        ui, crate::ui::widgets::Icon::Terminal, "暂无插件诊断记录",
+                        "有新日志时，此处会自动更新。",
+                    );
                 }
                 Err(error) => {
                     status_banner(ui, Err(&format!("无法读取 plugins.log：{error}")));
@@ -416,8 +460,9 @@ impl PluginSettings {
         );
 
         if copy_clicked && let Some(log) = log_snapshot {
-            ui.ctx().copy_text(log);
+            ui.ctx().copy_text(log.clone());
             self.copied_log_until = now_secs + 1.6;
+            ui.ctx().request_repaint();
         }
     }
 }

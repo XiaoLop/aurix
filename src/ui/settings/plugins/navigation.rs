@@ -87,10 +87,11 @@ impl PluginSettings {
         let mut action = None;
         let mut discard = false;
         let mut cancel = false;
-        egui::Modal::new("plugin-draft".into()).show(ctx, |ui| {
+        style::modal("plugin-draft").show(ctx, |ui| {
             style::apply(ui);
             ui.set_width(320.);
-            ui.strong("当前配置尚未保存");
+            ui.label(RichText::new("当前配置尚未保存").size(16.).strong());
+            ui.label(RichText::new("放弃更改后，未保存的内容将丢失。").color(MUTED));
             if revision != e.revision {
                 ui.label("插件已变更，旧配置无法保存。");
             }
@@ -99,8 +100,14 @@ impl PluginSettings {
             }
             ui.horizontal(|ui| {
                 cancel = secondary_button(ui, "取消", true).clicked();
-                discard = secondary_button(ui, "放弃更改", true).clicked();
-                if primary_button(ui, "保存", e.valid && e.revision == revision).clicked() {
+                discard = style::danger_button(ui, "放弃更改", true).clicked();
+                let enabled = e.valid && e.revision == revision;
+                let save = if e.draft.clear.is_empty() {
+                    primary_button(ui, "保存", enabled)
+                } else {
+                    style::danger_button(ui, "清除并保存", enabled)
+                };
+                if save.clicked() {
                     action = Some(PluginSettingsAction::Save(
                         e.id.clone(),
                         e.revision,

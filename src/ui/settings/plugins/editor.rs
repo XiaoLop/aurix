@@ -23,7 +23,7 @@ impl Editor {
         legacy: &Legacy,
     ) -> Option<PluginSettingsAction> {
         let d = &mut self.draft;
-        ui.spacing_mut().text_edit_width = ui.available_width() - 20.;
+        ui.spacing_mut().text_edit_width = ui.available_width() - 2. * f32::from(aurix_plugin_sdk::theme::FIELD_PADDING);
         if let Some(error) = &prefs.error {
             status_banner(ui, Err(error));
         }
@@ -59,7 +59,7 @@ impl Editor {
                 continue;
             }
             ui.push_id(&f.key, |ui| {
-                ui.spacing_mut().item_spacing.y = 5.;
+                ui.spacing_mut().item_spacing.y = 6.;
                 let k = &f.key;
                 ui.label(format!("{}{}", f.label, if f.required { " *" } else { "" }));
                 match f.kind {
@@ -99,21 +99,24 @@ impl Editor {
                     }
                     Type::Boolean => {
                         let mut v = d.values.get(k).and_then(Value::as_bool).unwrap_or(false);
-                        self.dirty |= ui.checkbox(&mut v, "开启").changed();
+                        self.dirty |= style::checkbox(ui, &mut v, "开启").changed();
                         d.values.insert(k.clone(), v.into());
                     }
                     Type::Number => {
                         let s = self.numbers.entry(k.clone()).or_insert_with(|| {
                             d.values.get(k).map(Value::to_string).unwrap_or_default()
                         });
-                        self.dirty |= ui.add(field(s)).changed();
+                        let response = ui.add(field(s));
+                        self.dirty |= response.changed();
                         if s.trim().is_empty() {
                             d.values.remove(k);
                         } else if let Ok(n) = serde_json::from_str::<serde_json::Number>(s) {
                             d.values.insert(k.clone(), Value::Number(n));
                         } else {
                             valid = false;
-                            ui.colored_label(AMBER, "请输入有效数字");
+                            let error = super::super::CORAL;
+                            ui.painter().rect_stroke(response.rect, 8, Stroke::new(1.0_f32, error), egui::StrokeKind::Inside);
+                            ui.label(RichText::new("请输入有效数字").size(12.).color(error));
                         }
                     }
                     Type::String | Type::Textarea => {
@@ -129,7 +132,8 @@ impl Editor {
                             self.dirty |= ui
                                 .add(
                                     egui::TextEdit::multiline(&mut s)
-                                        .margin(Margin::symmetric(10, 6)),
+                                        .desired_rows(4)
+                                    .margin(Margin::symmetric(12, 8)),
                                 )
                                 .changed();
                         }
@@ -143,7 +147,7 @@ impl Editor {
                             .unwrap_or_default()
                             .to_owned();
                         let before = selected.clone();
-                        egui::ComboBox::from_id_salt(k)
+                        style::combo(k, ui.available_width())
                             .selected_text(
                                 f.options
                                     .iter()
@@ -174,7 +178,7 @@ impl Editor {
                             .unwrap_or_default();
                         for o in &f.options {
                             let mut checked = list.iter().any(|v| v == &o.value);
-                            if ui.checkbox(&mut checked, &o.label).changed() {
+                            if style::checkbox(ui, &mut checked, &o.label).changed() {
                                 self.dirty = true;
                                 if checked {
                                     list.push(o.value.clone().into())
@@ -188,8 +192,7 @@ impl Editor {
                 }
                 if let Some(name) = &f.env {
                     let mut mapped = d.mappings.get(k) == Some(name);
-                    if ui
-                        .checkbox(&mut mapped, format!("兼容旧代码，传入环境变量 {name}"))
+                    if style::checkbox(ui, &mut mapped, format!("兼容旧代码，传入环境变量 {name}"))
                         .changed()
                     {
                         self.dirty = true;
@@ -232,7 +235,7 @@ impl Editor {
                             "notification" => "通知",
                             _ => name,
                         };
-                        if ui.checkbox(&mut enabled, label).changed() {
+                        if style::checkbox(ui, &mut enabled, label).changed() {
                             self.dirty = true;
                             if enabled {
                                 d.grants.insert(name.into());
@@ -257,7 +260,12 @@ impl Editor {
                 if !self.secrets && secondary_button(ui, "恢复默认", true).clicked() {
                     self.confirm_reset = true;
                 }
-                primary_button(ui, label, self.valid && self.dirty).clicked()
+                let enabled = self.valid && self.dirty;
+                if d.clear.is_empty() {
+                    primary_button(ui, label, enabled).clicked()
+                } else {
+                    style::danger_button(ui, label, enabled).clicked()
+                }
             })
             .inner;
         if save {
@@ -269,7 +277,7 @@ impl Editor {
         }
         if self.confirm_reset {
             ui.label("确认恢复默认并清除此插件已保存的密钥和自定义授权？");
-            if ui.button("确认恢复").clicked() {
+            if style::danger_button(ui, "确认恢复", true).clicked() {
                 return Some(PluginSettingsAction::Save(
                     self.id.clone(),
                     self.revision,
@@ -279,7 +287,7 @@ impl Editor {
                     },
                 ));
             }
-            if ui.button("取消").clicked() {
+            if secondary_button(ui, "取消", true).clicked() {
                 self.confirm_reset = false;
             }
         }

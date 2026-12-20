@@ -92,7 +92,10 @@ impl PluginSettings {
             });
         }
         if !any {
-            ui.label("暂无需要配置的密钥");
+            crate::ui::widgets::empty_state(
+                ui, crate::ui::widgets::Icon::Settings, "暂无需要配置的密钥",
+                "需要密钥的插件会显示在这里。",
+            );
         }
         action
     }

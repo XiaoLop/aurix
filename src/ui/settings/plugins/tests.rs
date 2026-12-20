@@ -9,6 +9,23 @@ fn plugin_page() -> Page {
 }
 
 #[test]
+fn diagnostics_copy_sends_the_displayed_path_and_log() {
+    let mut page = plugin_page();
+    page.center.section = super::super::SettingsSection::Diagnostics;
+    page.plugins.log = Ok("示例日志\n第二行".into());
+    page.plugins.last_read = Some(Instant::now());
+    for (label, expected) in [
+        ("复制路径", r"C:\Users\Aurix\AppData\Roaming\AURIX"),
+        ("复制日志", "示例日志\n第二行"),
+    ] {
+        let frame = page.click_output(label);
+        assert!(frame.platform_output.commands.iter().any(|cmd| {
+            matches!(cmd, egui::OutputCommand::CopyText(text) if text == expected)
+        }));
+    }
+}
+
+#[test]
 fn responsive_plugin_page_preserves_selected_editor() {
     let mut page = plugin_page();
     page.click("翻译");
@@ -129,7 +146,10 @@ fn toolbar_and_plugin_controls_share_edges_across_scales() {
     let mut page = plugin_page();
     crate::ui::configure(&page.ctx);
     page.plugins.search.clear();
-    for (w, h) in [(580., 420.), (760., 560.), (920., 640.), (1200., 800.)] {
+    for (w, h) in [
+        (580., 420.), (640., 480.), (760., 560.), (856., 560.),
+        (864., 560.), (920., 640.), (1200., 800.),
+    ] {
         for scale in [1., 1.25, 1.5, 2.] {
             page.frame(w, h, scale, vec![]);
             let frame = page.frame(w, h, scale, vec![]);
@@ -143,6 +163,7 @@ fn toolbar_and_plugin_controls_share_edges_across_scales() {
                 aligned(rect.height(), CONTROL_HEIGHT);
                 assert!(rect.right() <= w && rect.top() >= 0.);
             }
+            assert!(filter.right() < scan.left(), "filter overlaps scan: {w} at {scale}");
             aligned(filter.left(), search.left());
             aligned(scan.right(), search.right());
             aligned(filter.center().y, scan.center().y);
@@ -167,4 +188,32 @@ fn aligned_editor_field(frame: &FullOutput) {
     let more = control_rect(frame, "更多");
     assert!((field.right() - more.right()).abs() <= 1.1);
     assert!((field.height() - CONTROL_HEIGHT).abs() <= 1.1);
+}
+
+#[test]
+fn success_expires_but_errors_stay_and_new_messages_restart_the_timer() {
+    let mut page = plugin_page();
+    page.plugins.saved(Ok(()));
+    page.draw(vec![]);
+    assert!(page.plugins.notice_started.is_some());
+    page.plugins.notice_started = Some(Instant::now() - Duration::from_secs(4));
+    page.draw(vec![]);
+    assert!(page.plugins.notice.is_none());
+    page.plugins.saved(Err("failed".into()));
+    page.plugins.notice_started = Some(Instant::now() - Duration::from_secs(4));
+    page.draw(vec![]);
+    assert!(matches!(page.plugins.notice, Some(Err(_))));
+    page.plugins.saved(Ok(()));
+    assert!(page.plugins.notice_started.is_none());
+}
+
+#[test]
+fn empty_plugin_search_restores_the_list() {
+    let mut page = plugin_page();
+    page.plugins.search = "no-such-plugin-9e777".into();
+    page.plugins.filter = 2;
+    page.click("清除筛选");
+    assert!(page.plugins.search.is_empty());
+    assert_eq!(page.plugins.filter, 0);
+    assert!(position(&page.draw(vec![]), "没有匹配的插件").is_none());
 }

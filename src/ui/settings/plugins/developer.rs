@@ -43,7 +43,7 @@ impl PluginSettings {
                     )
                     .color(AMBER),
                 );
-            ui.checkbox(&mut self.trust, "我信任此目录及后续代码变更");
+            style::checkbox(ui, &mut self.trust, "我信任此目录及后续代码变更");
             if primary_button(
                 ui,
                 "关联开发目录",

@@ -12,7 +12,7 @@ impl PluginSettings {
         let path = d.directory.to_string_lossy();
 
         let title = info.as_ref().map_or(id, |i| i.name);
-        trailing_row(ui, RichText::new(title).size(16.).strong(), |ui| {
+        trailing_row(ui, RichText::new(title).size(17.).strong(), |ui| {
             ui.menu_button("更多", |ui| {
                 if let Some(i) = &info {
                     if !i.disabled
@@ -67,20 +67,19 @@ impl PluginSettings {
         };
         if let Some(i) = &info {
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!(
-                            "v{}    ·    {}    ·    {}",
-                            i.version,
-                            source,
-                            i.commands.first().map_or(id, |c| c.0)
-                        ))
-                        .size(12.)
-                        .color(MUTED),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(id);
+                let (status, color) = if i.paused {
+                    ("已暂停", super::super::CORAL)
+                } else if i.disabled {
+                    ("已禁用", MUTED)
+                } else if i.pending.is_some() || self.needs_translation_key(id, i.prefs) {
+                    ("待配置", AMBER)
+                } else {
+                    ("已启用", MINT)
+                };
+                aurix_plugin_sdk::theme::badge(ui, status, color);
+                let meta = format!("v{}   ·   {}   ·   {}", i.version, source, i.commands.first().map_or(id, |c| c.0));
+                ui.add(egui::Label::new(RichText::new(&meta).size(12.).color(MUTED)).truncate())
+                    .on_hover_text(format!("{meta}\n{id}"));
             });
         }
         super::super::hairline(ui);

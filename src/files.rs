@@ -190,7 +190,7 @@ impl Index {
                 let old = self.config.clone();
                 let toggle = |ui: &mut egui::Ui, x: &mut bool, name: &str| {
                     let mut value = !*x;
-                    ui.checkbox(&mut value, name);
+                    style::checkbox(ui, &mut value, name);
                     *x = !value;
                 };
                 for (name, off) in [

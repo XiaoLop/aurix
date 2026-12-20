@@ -208,8 +208,7 @@ impl Packages {
             }
             Review::Remove(id, purge) => {
                 ui.label(format!("卸载 {id} 的当前和上一版本，默认保留配置及密钥。"));
-                if ui
-                    .checkbox(purge, "同时永久清除插件数据、日志和密钥")
+                if style::checkbox(ui, purge, "同时永久清除插件数据、日志和密钥")
                     .changed()
                 {
                     self.trusted = false;
@@ -229,15 +228,21 @@ impl Packages {
             ui.colored_label(AMBER, "存在同 ID 内置插件或开发目录，请先处理冲突。");
         }
         if matches!(review, Review::Remove(..)) {
-            ui.checkbox(&mut self.trusted, "我确认以上卸载范围");
+            style::checkbox(ui, &mut self.trusted, "我确认以上卸载范围");
         } else {
             ui.colored_label(
                 AMBER,
                 "未签名，发布者未经验证。Python 无沙箱，可直接访问系统。安装后可能自动预览。",
             );
-            ui.checkbox(&mut self.trusted, "信任此来源并允许执行及所列权限");
+            style::checkbox(ui, &mut self.trusted, "信任此来源并允许执行及所列权限");
         }
-        if primary_button(ui, title, self.trusted && !blocked).clicked() {
+        let enabled = self.trusted && !blocked;
+        let confirm = if matches!(review, Review::Remove(..)) {
+            style::danger_button(ui, title, enabled)
+        } else {
+            primary_button(ui, title, enabled)
+        };
+        if confirm.clicked() {
             self.confirmed = self.review.take();
         } else if secondary_button(ui, "取消", true).clicked() {
             self.review = None;

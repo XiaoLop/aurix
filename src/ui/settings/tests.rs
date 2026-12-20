@@ -90,23 +90,26 @@ impl Page {
         self.frame(920., 640., 1., events)
     }
     pub(super) fn click(&mut self, label: &str) {
+        self.click_output(label);
+    }
+    pub(super) fn click_output(&mut self, label: &str) -> FullOutput {
         self.draw(vec![]);
         let frame = self.draw(vec![]);
         let pos = position(&frame, label).unwrap_or_else(|| panic!("missing {label}"));
         self.draw(vec![Event::PointerMoved(pos)]);
-        for pressed in [true, false] {
-            self.draw(vec![Event::PointerButton {
-                pos,
-                pressed,
-                button: egui::PointerButton::Primary,
-                modifiers: Modifiers::NONE,
-            }]);
-        }
+        let button = |pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        self.draw(vec![button(true)]);
+        self.draw(vec![button(false)])
     }
 }
 pub(super) fn position(frame: &FullOutput, label: &str) -> Option<Pos2> {
     frame.shapes.iter().find_map(|shape| match &shape.shape {
-        egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+        egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect().center()),
         _ => None,
     })
 }
@@ -161,6 +164,12 @@ fn settings_controls_align_across_sizes_and_scales() {
                     );
                     rect
                 };
+                // File search is a full-width disclosure; grouped controls align to the card inset.
+                let bounds = if section == General {
+                    page.bounds
+                } else {
+                    page.bounds - aurix_plugin_sdk::theme::card().total_margin()
+                };
                 match section {
                     General | Shortcuts => {
                         let [field, first, last] = if section == General {
@@ -169,13 +178,20 @@ fn settings_controls_align_across_sizes_and_scales() {
                             [COMBO, "保存", "恢复默认"]
                         };
                         let (field, first, last) = (control(field), control(first), control(last));
-                        aligned(field.left(), page.bounds.left());
-                        aligned(last.right(), page.bounds.right());
+                        aligned(field.left(), bounds.left());
+                        aligned(last.right(), bounds.right());
                         aligned(field.center().y, first.center().y);
                         aligned(first.center().y, last.center().y);
                         assert!(field.right() < first.left() && first.right() < last.left());
                         if section == Shortcuts {
-                            assert!(position(&frame, "唤起面板").is_some());
+                            let title = position(&frame, "唤起面板").expect("shortcut title");
+                            let first_key = control_rect(&frame, "Ctrl");
+                            let last_key = control_rect(&frame, "Backspace");
+                            assert!(first_key.left() >= bounds.left() - 1.1);
+                            assert!(last_key.right() <= bounds.right() + 1.1);
+                            if bounds.width() < 380. {
+                                assert!(title.y < first_key.top());
+                            }
                             assert!(
                                 position(&frame, "Ctrl").unwrap().x
                                     < position(&frame, "Backspace").unwrap().x
@@ -184,16 +200,16 @@ fn settings_controls_align_across_sizes_and_scales() {
                     }
                     Tools => {
                         let search = control("搜索工具");
-                        aligned(search.left(), page.bounds.left());
-                        aligned(search.right(), page.bounds.right());
+                        aligned(search.left(), bounds.left());
+                        aligned(search.right(), bounds.right());
                         aligned(control("恢复默认").right(), search.right());
                         aligned(control("移除").right(), search.right());
                         aligned(control_rect(&frame, "截图").left(), search.left());
                         aligned(control_rect(&frame, "取色").right(), search.right());
                     }
                     Diagnostics => {
-                        aligned(control("打开目录").left(), page.bounds.left());
-                        aligned(control("复制日志").right(), page.bounds.right());
+                        aligned(control("打开目录").left(), bounds.left());
+                        aligned(control("复制日志").right(), bounds.right());
                         aligned(
                             control("复制路径").center().y,
                             control("打开目录").center().y,
@@ -249,8 +265,9 @@ fn appearance_switch_and_tool_drag_keep_their_hit_areas() {
         })
         .collect();
     assert_eq!(switches.len(), 3);
+    let card_body = page.bounds - aurix_plugin_sdk::theme::card().total_margin();
     for r in &switches {
-        assert!((r.right() - page.bounds.right()).abs() < 1.1);
+        assert!((r.right() - card_body.right()).abs() < 1.1);
     }
     let label = position(&frame, "显示功能面板").unwrap();
     let help = position(&frame, "在右侧显示快捷工具、常用文件夹和常用文件。").unwrap();
@@ -279,4 +296,27 @@ fn appearance_switch_and_tool_drag_keep_their_hit_areas() {
         serde_json::from_str(&page.db.get("quick.tools").unwrap().expect("saved slots")).unwrap();
     assert_eq!(slots[0].as_deref(), Some("ocr"));
     assert_eq!(slots[1].as_deref(), Some("capture"));
+}
+
+#[test]
+fn disabled_switch_has_a_distinct_thumb_and_no_click_target() {
+    let ctx = Context::default();
+    let mut value = true;
+    let frame = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let response = toggle_switch(ui, &mut value, false);
+            assert!(!response.enabled());
+            assert!(!response.changed());
+        });
+    });
+    let track = frame.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.rect.size() == style::SWITCH_SIZE => Some(r.fill),
+        _ => None,
+    }).expect("switch track");
+    let thumb = frame.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Circle(c) => Some(c.fill),
+        _ => None,
+    }).expect("switch thumb");
+    assert_ne!(thumb, track);
+    assert!(value);
 }
