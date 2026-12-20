@@ -206,11 +206,16 @@ impl RunningWindow {
 #[derive(Default)]
 pub(crate) struct WindowList {
     pending: Option<Receiver<Vec<RunningWindow>>>,
-    refresh_at: Option<Instant>,
+    last_scan: Option<Instant>,
 }
 
 impl WindowList {
-    pub(crate) fn update(&mut self, ctx: &Context, open: bool) -> Option<Vec<RunningWindow>> {
+    pub(crate) fn update(
+        &mut self,
+        ctx: &Context,
+        open: bool,
+        idle: bool,
+    ) -> Option<Vec<RunningWindow>> {
         let result = match self.pending.as_ref().map(Receiver::try_recv) {
             Some(Ok(windows)) => {
                 self.pending = None;
@@ -223,11 +228,14 @@ impl WindowList {
             _ => None,
         };
         if !open {
-            self.refresh_at = None;
+            self.last_scan = None;
             return result;
         }
         let now = Instant::now();
-        if self.pending.is_none() && self.refresh_at.is_none_or(|due| due <= now) {
+        // Derive the deadline from the last scan so interaction immediately restores
+        // the normal cadence, even if a longer idle timeout is already scheduled.
+        let interval = Duration::from_secs(if idle { 4 } else { 1 });
+        if self.pending.is_none() && self.last_scan.is_none_or(|last| now - last >= interval) {
             let (send, recv) = mpsc::channel();
             let ctx = ctx.clone();
             if thread::Builder::new()
@@ -239,12 +247,13 @@ impl WindowList {
             {
                 self.pending = Some(recv);
             }
-            self.refresh_at = Some(now + Duration::from_secs(1));
+            self.last_scan = Some(now);
         }
-        if let Some(due) = self.refresh_at
-            && due > now
-        {
-            ctx.request_repaint_after(due - now);
+        if let Some(last) = self.last_scan {
+            let remaining = interval.saturating_sub(now - last);
+            if !remaining.is_zero() {
+                crate::request_repaint_in(ctx, remaining);
+            }
         }
         result
     }

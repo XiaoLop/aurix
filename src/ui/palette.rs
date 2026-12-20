@@ -420,7 +420,6 @@ impl Palette {
         self.commands.set_window_context(window);
     }
 
-    #[cfg(test)]
     pub fn window_search_open(&self) -> bool {
         !self.commands.has_panel() && self.active_window_query().is_some()
     }
@@ -1150,6 +1149,10 @@ impl Palette {
                             }
 
                             // Keep the input mounted while open so Frame 1 focus and early typing work during unfold.
+                            // A blinking caret otherwise wakes all three viewports while idle.
+                            if time == 0.0 {
+                                body_ui.visuals_mut().text_cursor.blink = false;
+                            }
                             let input = body_ui.put(
                                 search
                                     .shrink2(vec2(0.0, 5.0))

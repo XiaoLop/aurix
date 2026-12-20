@@ -705,7 +705,8 @@ impl Launcher {
             self.focus_palette_frames = FOCUS_ATTEMPTS;
             ctx.request_repaint();
         }
-        if let Some(windows) = self.window_list.update(ctx, self.motion.open) {
+        let slow_refresh = self.motion.idle() && !dragging && !self.palette.window_search_open();
+        if let Some(windows) = self.window_list.update(ctx, self.motion.open, slow_refresh) {
             self.dock
                 .refresh(&self.catalog, &windows, self.invocation_target);
             self.palette.set_running_windows(windows);
@@ -1186,10 +1187,12 @@ impl Motion {
         }
     }
 
+    fn idle(&self) -> bool {
+        self.last_frame.saturating_duration_since(self.last_activity) >= ANIMATION_TIMEOUT
+    }
+
     fn micro_animations(&self) -> bool {
-        !self.reduce_motion
-            && !self.power_saving
-            && self.last_frame.saturating_duration_since(self.last_activity) < ANIMATION_TIMEOUT
+        !self.reduce_motion && !self.power_saving && !self.idle()
     }
 
     fn repaint_delay(&self, active: bool, dragging: bool) -> Option<Duration> {
@@ -1242,9 +1245,11 @@ fn repaint_slows_only_while_settled() {
     motion.progress = 1.0;
     assert_eq!(motion.repaint_delay(true, false), Some(IDLE_REPAINT));
     motion.advance(motion.last_activity + ANIMATION_TIMEOUT);
+    assert!(motion.idle());
     assert_eq!(motion.repaint_delay(true, false), None);
     assert_eq!(motion.repaint_delay(true, true), Some(INTERACTIVE_REPAINT));
     motion.last_activity = motion.last_frame;
+    assert!(!motion.idle());
     assert_eq!(motion.repaint_delay(true, false), Some(IDLE_REPAINT));
     assert_eq!(motion.repaint_delay(true, true), Some(INTERACTIVE_REPAINT));
     motion.power_saving = true;
