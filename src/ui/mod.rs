@@ -1,10 +1,14 @@
-use aurix_plugin_sdk::theme::{ISLAND_BG, ISLAND_SURFACE, RIM_SOFT, TEXT, MUTED, MINT, AMBER, CORAL};
+use aurix_plugin_sdk::theme::{
+    AMBER, CORAL, CYAN, DIM, ISLAND_ACTIVE, ISLAND_BG, ISLAND_FIELD, ISLAND_HOVER,
+    ISLAND_SURFACE, MINT, MUTED, RIM, RIM_SOFT, TEXT,
+};
 use eframe::egui::{self, Color32, Context, FontData, FontFamily, Key, Modifiers, Stroke};
 
 mod capture;
 mod capture_result;
 mod chrome;
 mod dock;
+mod pinned_editor;
 mod palette;
 mod preview;
 pub(crate) mod settings;

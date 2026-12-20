@@ -25,7 +25,7 @@ use path_status::PathStatus;
 
 const PANEL_TITLE: &str = "AURIX · 功能面板";
 const PANEL_RADIUS: u8 = 18;
-const FILE_ROW_HEIGHT: f32 = 40.0;
+const FILE_ROW_HEIGHT: f32 = 48.0;
 const FOLDER_CARD_WIDTH: f32 = 86.0;
 const FOLDER_CARD_HEIGHT: f32 = 68.0;
 
@@ -104,6 +104,17 @@ fn file_kind_info(file: &ShelfItem, missing: bool) -> (Icon, Color32, &'static s
             "txt" | "doc" | "docx" => (Icon::Document, AMBER, "DOC"),
             _ => (Icon::Document, CYAN, "FILE"),
         }
+    }
+}
+
+fn item_tip(response: egui::Response, item: &ShelfItem, enabled: bool) {
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui(|ui| {
+            ui.label(egui::RichText::new(&item.name).strong());
+            ui.add(egui::Label::new(egui::RichText::new(item.path.display().to_string())
+                .size(12.).color(MUTED)).wrap());
+            ui.label(egui::RichText::new("右键管理 · 拖动排序").size(11.).color(MINT));
+        });
     }
 }
 
@@ -371,7 +382,7 @@ impl Shelf {
                         ui.painter(),
                         pos2(hint_rect.center().x, hint_rect.top() + 46.0),
                         Align2::CENTER_CENTER,
-                        "拖入文件夹横排固定",
+                        "拖入文件夹即可固定",
                         11.0,
                         MUTED,
                     );
@@ -457,7 +468,7 @@ impl Shelf {
                         let reorder_x = ui.ctx().animate_value_with_time(
                             Id::new(("shelf-folder-reorder-x", folder.id)),
                             target_slots * (FOLDER_CARD_WIDTH + 8.0),
-                            0.14,
+                            ui.style().animation_time,
                         );
                         let visual_card = card_rect.translate(vec2(reorder_x, 0.0));
 
@@ -486,7 +497,7 @@ impl Shelf {
                                 .clamp(0.0, (bounds.height() - 260.0).max(0.0));
                             self.panel = Some(Panel::Manage(folder.id));
                         }
-                        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        item_tip(response, folder, enabled && self.dragging.is_none());
                     }
                 });
 
@@ -558,7 +569,7 @@ impl Shelf {
                         ui.painter(),
                         pos2(hint_rect.center().x, hint_rect.top() + 44.0),
                         Align2::CENTER_CENTER,
-                        "拖入文件竖排固定",
+                        "拖入文件即可固定",
                         11.0,
                         MUTED,
                     );
@@ -646,7 +657,7 @@ impl Shelf {
                     let reorder_y = ui.ctx().animate_value_with_time(
                         Id::new(("shelf-file-reorder-y", file.id)),
                         target_slots * FILE_ROW_HEIGHT,
-                        0.14,
+                        ui.style().animation_time,
                     );
                     let visual_row = row.translate(vec2(0.0, reorder_y));
 
@@ -675,7 +686,7 @@ impl Shelf {
                             .clamp(0.0, (bounds.height() - 260.0).max(0.0));
                         self.panel = Some(Panel::Manage(file.id));
                     }
-                    response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    item_tip(response, file, enabled && self.dragging.is_none());
                 }
 
                 if let Some(pos) = drag_pointer.or(released_at) {
@@ -814,32 +825,7 @@ impl Shelf {
                             StrokeKind::Inside,
                         );
 
-                        let missing = self.path_status.is_missing(&item.path);
-                        let (item_icon, item_color, badge_text) = file_kind_info(item, missing);
-                        let tile_rect = Rect::from_center_size(
-                            pos2(card.left() + 18.0, card.center().y),
-                            vec2(22.0, 22.0),
-                        );
-                        overlay.rect_filled(tile_rect, 6, item_color.gamma_multiply(0.20));
-                        icon(&overlay, item_icon, tile_rect.center(), 13.0, item_color);
-
-                        kind_badge(
-                            &overlay,
-                            pos2(card.right() - 8.0, card.center().y),
-                            badge_text,
-                            item_color,
-                        );
-
-                        let text_left = card.left() + 34.0;
-                        let text_width = (card.width() - 84.0).max(40.0);
-                        let name_pos = pos2(text_left, card.center().y - 6.0);
-                        let galley = overlay.layout_no_wrap(
-                            item.name.clone(),
-                            FontId::proportional(11.5),
-                            TEXT,
-                        );
-                        let clip_rect = Rect::from_min_size(pos2(text_left, card.top()), vec2(text_width, FILE_ROW_HEIGHT));
-                        overlay.with_clip_rect(clip_rect).galley(name_pos, galley, TEXT);
+                        self.paint_file_content(&overlay, item, card);
                     }
                 }
             }
@@ -952,75 +938,42 @@ impl Shelf {
         let painter = ui.painter();
         let exists = !self.path_status.is_missing(&file.path);
 
-        let (item_icon, item_color, badge_text) = file_kind_info(file, !exists);
-
-        // Row background
-        let bg = if hovered {
-            ISLAND_HOVER
+        let bg = if highlighted {
+            super::ISLAND_ACTIVE
         } else {
-            ISLAND_SURFACE
+            ISLAND_SURFACE.lerp_to_gamma(ISLAND_HOVER, hover_t)
         };
-        let stroke_color = if highlighted {
-            MINT
-        } else if !exists {
-            CORAL.gamma_multiply(0.4)
-        } else if hover_t > 0.01 {
-            item_color.gamma_multiply(0.35 * hover_t)
+        let edge = if highlighted { MINT } else if !exists { CORAL } else { RIM_SOFT };
+        painter.rect(rect, 10, bg, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
+        self.paint_file_content(painter, file, rect);
+    }
+
+    fn paint_file_content(&self, painter: &egui::Painter, file: &ShelfItem, rect: Rect) {
+        let missing = self.path_status.is_missing(&file.path);
+        let (glyph, tint, kind) = file_kind_info(file, missing);
+        let tile = Rect::from_center_size(rect.left_center() + vec2(23., 0.), vec2(30., 30.));
+        painter.rect_filled(tile, 8, tint.gamma_multiply(0.13));
+        icon(painter, glyph, tile.center(), 16., tint);
+        let badge = kind_badge(painter, rect.right_center() - vec2(8., 0.), kind, tint);
+        let left = tile.right() + 8.;
+        let width = badge.left() - left - 6.;
+        if width <= 0. { return; }
+        let subtitle = if missing {
+            "目标不存在或已移动".to_owned()
         } else {
-            RIM_SOFT
+            file.path.display().to_string()
         };
-        painter.rect(rect, 10, bg, Stroke::new(1.0_f32, stroke_color), StrokeKind::Inside);
-
-        // Icon tile on the left
-        let tile_rect = Rect::from_center_size(
-            pos2(rect.left() + 18.0, rect.center().y),
-            vec2(22.0, 22.0),
-        );
-        let tile_fill = if exists {
-            item_color.gamma_multiply(0.16)
-        } else {
-            CORAL.gamma_multiply(0.18)
-        };
-        painter.rect_filled(tile_rect, 6, tile_fill);
-        icon(painter, item_icon, tile_rect.center(), 13.0, if exists { item_color } else { CORAL });
-
-        // Badge on the right
-        kind_badge(
-            painter,
-            pos2(rect.right() - 8.0, rect.center().y),
-            badge_text,
-            if exists { item_color } else { CORAL },
-        );
-
-        // Text in the middle
-        let text_left = rect.left() + 34.0;
-        let text_width = (rect.width() - 84.0).max(40.0);
-        let title_color = if exists { TEXT } else { CORAL };
-        let path_text = if exists {
-            file.path.to_string_lossy()
-        } else {
-            std::borrow::Cow::Borrowed("目标不存在或已移动")
-        };
-
-        // Draw file name
-        let name_pos = pos2(text_left, rect.center().y - 7.0);
-        let galley = painter.layout_no_wrap(
-            file.name.clone(),
-            FontId::proportional(11.5),
-            title_color,
-        );
-        let clip_rect = Rect::from_min_size(pos2(text_left, rect.top()), vec2(text_width, FILE_ROW_HEIGHT));
-        painter.with_clip_rect(clip_rect).galley(name_pos, galley, title_color);
-
-        // Draw path / subtitle
-        let sub_pos = pos2(text_left, rect.center().y + 7.0);
-        let sub_color = if exists { MUTED } else { CORAL.gamma_multiply(0.8) };
-        let sub_galley = painter.layout_no_wrap(
-            path_text.into_owned(),
-            FontId::proportional(9.0),
-            sub_color,
-        );
-        painter.with_clip_rect(clip_rect).galley(sub_pos, sub_galley, sub_color);
+        for (text, size, dy, color) in [
+            (&file.name, 13., -8., TEXT),
+            (&subtitle, 11., 8., MUTED),
+        ] {
+            let color = if missing { CORAL } else { color };
+            let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), FontId::proportional(size), color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+            let galley = painter.layout_job(job);
+            let pos = pos2(left, rect.center().y + dy - galley.size().y * 0.5);
+            painter.galley(pos, galley, color);
+        }
     }
 
     pub fn draw_panel(
@@ -1040,7 +993,7 @@ impl Shelf {
         let mut action = None;
         let panel_size = match &panel {
             Panel::Manage(_) => vec2(280.0, 360.0),
-            Panel::Edit(_) => vec2(320.0, 240.0),
+            Panel::Edit(_) => vec2(348.0, 304.0),
             Panel::Notice { .. } => vec2(320.0, 220.0),
         };
 
@@ -1132,46 +1085,24 @@ impl Shelf {
                     }
 
                     Panel::Edit(edit) => {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("编辑资料").size(14.0).strong().color(TEXT));
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("✕").clicked() {
-                                    keep_open = false;
-                                }
-                            });
-                        });
-                        ui.add_space(6.0);
-
-                        ui.label(egui::RichText::new("显示名称").size(11.0).color(MUTED));
-                        ui.add(egui::TextEdit::singleline(&mut edit.name).desired_width(ui.available_width()));
-                        ui.add_space(4.0);
-
-                        ui.label(egui::RichText::new("目标完整路径").size(11.0).color(MUTED));
-                        ui.add(egui::TextEdit::singleline(&mut edit.path).desired_width(ui.available_width()));
-                        ui.add_space(4.0);
-
-                        if !edit.error.is_empty() {
-                            ui.label(egui::RichText::new(&edit.error).size(10.5).color(CORAL));
-                            ui.add_space(4.0);
-                        }
-
-                        ui.horizontal(|ui| {
-                            if ui.button(egui::RichText::new("保存").color(TEXT)).clicked() {
-                                let path = PathBuf::from(edit.path.trim());
+                        use super::pinned_editor::{self, Decision};
+                        match pinned_editor::draw(
+                            ui, "编辑资料", &mut edit.name, Some(&mut edit.path), &edit.error,
+                        ) {
+                            Decision::Cancel => keep_open = false,
+                            Decision::Save => {
+                                let path = pinned_editor::parse_path(&edit.path);
                                 match catalog.edit(edit.id, &edit.name, path) {
                                     Ok(()) => {
                                         self.locate = Some(edit.id);
                                         keep_open = false;
                                     }
-                                    Err(err) => edit.error = err.to_string(),
+                                    Err(error) => edit.error = error.to_string(),
                                 }
                             }
-                            if ui.button("取消").clicked() {
-                                keep_open = false;
-                            }
-                        });
+                            Decision::Pending => {}
+                        }
                     }
-
                     Panel::Notice { title, detail, failed_item } => {
                         let is_err = failed_item.is_some();
                         let title_color = if is_err { CORAL } else { TEXT };
@@ -1283,7 +1214,8 @@ fn panel_btn(
     } else {
         RIM_SOFT.lerp_to_gamma(accent.gamma_multiply(0.55), hover_t)
     };
-    ui.painter().rect(rect, 10, fill, Stroke::new(1.0_f32, stroke_color), StrokeKind::Inside);
+    let border = if response.has_focus() { accent } else { stroke_color };
+    ui.painter().rect(rect, 8, fill, Stroke::new(1.0_f32, border), StrokeKind::Inside);
 
     let icon_pos = pos2(rect.left() + 16.0, rect.center().y);
     icon(ui.painter(), accent_icon, icon_pos, 14.0, if destructive { CORAL } else { accent });

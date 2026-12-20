@@ -144,15 +144,13 @@ impl Tools {
         // Preview cells share the edges of the search field. Keep the shelf hit boxes unchanged.
         let grid_bounds = if preview { b.expand2(vec2(2., 0.)) } else { b };
         let width = grid_bounds.width() / 4.;
-        if self
-            .flash
-            .is_some_and(|(_, t)| t.elapsed().as_millis() > 600)
-        {
-            self.flash = None;
-        }
-        if self.flash.is_some() {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(610));
+        if let Some((_, started)) = &self.flash {
+            let remaining = std::time::Duration::from_millis(600).saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                self.flash = None;
+            } else {
+                ui.ctx().request_repaint_after(remaining);
+            }
         }
         for i in 0..8 {
             let rect = Rect::from_min_size(
@@ -223,14 +221,16 @@ impl Tools {
                 |c| c.1.as_str(),
             );
             icon(&p, symbol, rect.center() - vec2(0., 8.), 19., color);
-            label(
-                &p,
-                rect.center() + vec2(0., 12.),
-                Align2::CENTER_CENTER,
-                &title.chars().take(5).collect::<String>(),
-                if preview { 12. } else { 11. },
-                if info.is_some() { TEXT } else { MUTED },
+            let color = if info.is_some() { TEXT } else { MUTED };
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                title.to_owned(),
+                FontId::proportional(if preview { 12. } else { 11. }),
+                color,
             );
+            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 4.).max(1.));
+            let galley = p.layout_job(job);
+            let origin = rect.center() + vec2(0., 12.) - galley.size() * 0.5;
+            p.galley(origin, galley, color);
             if !enabled {
                 continue;
             }
@@ -361,7 +361,16 @@ impl Tools {
                 });
             }
             if !found {
-                ui.label("没有匹配的工具");
+                if filter.is_empty() {
+                    crate::ui::widgets::empty_state(ui, Icon::Grid, "暂无可用工具", "工具加载后会显示在这里。");
+                } else {
+                    crate::ui::widgets::empty_state(ui, Icon::Search, "没有匹配的工具", "试试工具名称或命令关键词。");
+                    ui.vertical_centered(|ui| {
+                        if secondary_button(ui, "清除搜索", true).clicked() {
+                            self.filter.clear();
+                        }
+                    });
+                }
             }
         });
         if self.slots != self.saved {
@@ -377,6 +386,29 @@ impl Tools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_tool_title_is_elided_inside_its_cell() {
+        let ctx = Context::default();
+        crate::ui::configure(&ctx);
+        let mut tools = Tools::default();
+        let name = "非常长的快捷工具名称".repeat(30);
+        tools.choices.push(("capture".into(), name.clone(), String::new()));
+        for preview in [false, true] {
+            let frame = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let grid = Rect::from_min_size(pos2(10., 10.), vec2(240., 106.));
+                    tools.grid(ui, grid, true, preview);
+                });
+            });
+            let label = frame.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => Some(t),
+                _ => None,
+            }).expect("tool title");
+            assert!(label.galley.elided);
+            assert!(label.galley.size().x <= 56.);
+        }
+    }
+
     #[test]
     fn persist_slots_reject_duplicates_and_rollback() {
         let mut settings = Settings::open(":memory:".into()).unwrap();

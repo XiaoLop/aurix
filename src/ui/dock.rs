@@ -5,8 +5,8 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Align, Align2, Color32, Context, CornerRadius, FontId, Id, Key, Modifiers, PointerButton,
-    Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, ViewportBuilder,
+    self, Align, Align2, Color32, Context, CornerRadius, Id, Key, Modifiers, PointerButton,
+    Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui, ViewportBuilder,
     ViewportCommand, ViewportId, pos2, vec2,
 };
 
@@ -16,6 +16,7 @@ use crate::{
     platform::{self, BuiltinApp},
 };
 
+use super::settings::style::{primary_button, secondary_button};
 use super::widgets::{Icon, edge_surface, icon, label, load_logo, pill_button};
 use super::{
     Action, CORAL, CYAN, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT, MUTED,
@@ -1221,7 +1222,7 @@ impl Dock {
                 vec2(296.0, if has_path { 306.0 } else { 230.0 })
             }
             Panel::Separator(_) => vec2(224.0, 68.0),
-            Panel::Edit(edit) => vec2(336.0, if edit.path.is_some() { 266.0 } else { 200.0 }),
+            Panel::Edit(edit) => vec2(348.0, if edit.path.is_some() { 304.0 } else { 228.0 }),
             Panel::Notice { .. } => vec2(336.0, 238.0),
         };
         let area = work_area.logical();
@@ -1473,51 +1474,13 @@ impl Dock {
                         }
                     }
                     Panel::Edit(edit) => {
-                        let close_clicked = ui
-                            .horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new("编辑应用")
-                                        .size(15.0)
-                                        .strong()
-                                        .color(TEXT),
-                                );
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    panel_close_button(ui)
-                                })
-                                .inner
-                            })
-                            .inner;
-                        if close_clicked {
-                            keep_open = false;
-                            return;
-                        }
-                        ui.add_space(8.0);
-                        let name_enter =
-                            panel_text_field(ui, "edit-name", "显示名称", &mut edit.name);
-                        let enter_pressed = if let Some(path) = &mut edit.path {
-                            ui.add_space(8.0);
-                            panel_text_field(ui, "edit-path", "应用路径", path) || name_enter
-                        } else {
-                            name_enter
-                        };
-                        if !edit.error.is_empty() {
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new(&edit.error).size(11.5).color(CORAL));
-                        }
-                        ui.add_space(12.0);
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            let save_clicked =
-                                panel_pill_button(ui, "edit-save", "保存", Some(MINT)).clicked();
-                            ui.add_space(8.0);
-                            let cancel_clicked =
-                                panel_pill_button(ui, "edit-cancel", "取消", None).clicked();
-                            if cancel_clicked {
-                                keep_open = false;
-                            } else if save_clicked || enter_pressed {
-                                let path = edit
-                                    .path
-                                    .as_deref()
-                                    .map(|path| PathBuf::from(path.trim().trim_matches('"')));
+                        use super::pinned_editor::{self, Decision};
+                        match pinned_editor::draw(
+                            ui, "编辑应用", &mut edit.name, edit.path.as_mut(), &edit.error,
+                        ) {
+                            Decision::Cancel => keep_open = false,
+                            Decision::Save => {
+                                let path = edit.path.as_deref().map(pinned_editor::parse_path);
                                 match catalog.edit(edit.id, &edit.name, path) {
                                     Ok(()) => {
                                         self.icons.remove(&edit.id);
@@ -1527,7 +1490,8 @@ impl Dock {
                                     Err(error) => edit.error = error.to_string(),
                                 }
                             }
-                        });
+                            Decision::Pending => {}
+                        }
                     }
                     Panel::Notice {
                         title,
@@ -1561,7 +1525,7 @@ impl Dock {
                         if let Some(id) = *failed_app {
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                if panel_pill_button(ui, "notice-retry", "重试", Some(MINT))
+                                if primary_button(ui, "重试", true)
                                     .clicked()
                                 {
                                     action = Some(Action::OpenApp(id));
@@ -1572,7 +1536,7 @@ impl Dock {
                                     .get(id)
                                     .is_some_and(|item| item.target.path().is_some());
                                 if can_edit_path
-                                    && panel_pill_button(ui, "notice-edit", "修改路径", Some(CYAN))
+                                    && secondary_button(ui, "修改路径", true)
                                         .clicked()
                                 {
                                     self.panel = Self::edit(catalog, id);
@@ -1918,79 +1882,6 @@ fn panel_action_row(
             accent.gamma_multiply(hover_t),
         );
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn panel_text_field(ui: &mut Ui, id_salt: &str, heading: &str, value: &mut String) -> bool {
-    ui.label(egui::RichText::new(heading).size(11.5).color(MUTED));
-    ui.add_space(4.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-    let id = ui.id().with(id_salt);
-    let focused = ui.memory(|memory| memory.has_focus(id));
-    let focus_t = ui.ctx().animate_bool_responsive(id.with("focus"), focused);
-    ui.painter().rect(
-        rect,
-        10,
-        ISLAND_FIELD,
-        Stroke::new(
-            1.0_f32 + 0.3 * focus_t,
-            RIM_SOFT.lerp_to_gamma(MINT.lerp_to_gamma(CYAN, 0.35), focus_t),
-        ),
-        StrokeKind::Inside,
-    );
-    let output = ui.put(
-        rect.shrink2(vec2(10.0, 4.0)),
-        egui::TextEdit::singleline(value)
-            .id(id)
-            .frame(false)
-            .margin(Vec2::ZERO)
-            .vertical_align(Align::Center)
-            .font(FontId::proportional(13.0))
-            .text_color(TEXT),
-    );
-    output.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter))
-}
-
-fn panel_pill_button(
-    ui: &mut Ui,
-    id_salt: &str,
-    text: &str,
-    accent: Option<Color32>,
-) -> egui::Response {
-    let width = (text.chars().count() as f32 * 14.0 + 34.0).max(74.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
-    let id = ui.id().with(id_salt);
-    let response = ui.interact(rect, id, Sense::click());
-    let hover_t = ui
-        .ctx()
-        .animate_bool_responsive(id.with("hover"), response.hovered());
-    let (fill, stroke, text_color) = match accent {
-        Some(color) => (
-            color.gamma_multiply(0.14 + 0.10 * hover_t),
-            color.gamma_multiply(0.45 + 0.40 * hover_t),
-            color,
-        ),
-        None => (
-            ISLAND_SURFACE.lerp_to_gamma(ISLAND_HOVER, hover_t),
-            RIM_SOFT.lerp_to_gamma(RIM, hover_t),
-            TEXT,
-        ),
-    };
-    ui.painter().rect(
-        rect,
-        10,
-        fill,
-        Stroke::new(1.0_f32, stroke),
-        StrokeKind::Inside,
-    );
-    label(
-        ui.painter(),
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        12.5,
-        text_color,
-    );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
