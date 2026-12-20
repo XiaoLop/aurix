@@ -19,12 +19,12 @@ use crate::{
 };
 
 use super::{
-    CORAL, CaptureMode, ISLAND_ACTIVE, ISLAND_BG, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT,
+    CORAL, CaptureMode, ISLAND_BG, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT,
     MUTED, RIM, RIM_SOFT, TEXT, preview::Preview,
 };
 
 const HEADER_HEIGHT: f32 = 46.0;
-const OPTIONS_HEIGHT: f32 = 36.0;
+const OPTIONS_HEIGHT: f32 = 46.0;
 const FOOTER_HEIGHT: f32 = 52.0;
 const INSET: f32 = 16.0;
 const EDITOR_ID: &str = "capture-ocr-text";
@@ -262,6 +262,7 @@ impl Content {
                 );
                 let footer = Rect::from_min_max(pos2(split, footer_top), result.right_bottom());
 
+                aurix_plugin_sdk::theme::apply_panel_style(ui);
                 let painter = ui.painter();
                 painter.rect_filled(bounds, CornerRadius::same(16), ISLAND_BG);
                 painter.rect_filled(
@@ -414,7 +415,8 @@ impl Content {
                 .max_rect(area)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().button_padding.x = 4.;
                 for (translation, title) in [(false, "识别文字"), (true, "译文")] {
                     let selected = self.showing_translation == translation;
                     let enabled =
@@ -422,7 +424,7 @@ impl Content {
                     let title =
                         RichText::new(title)
                             .size(14.0)
-                            .color(if selected { TEXT } else { MUTED });
+                            .color(if selected { MINT } else { MUTED });
                     let response = ui.add_enabled(
                         enabled,
                         egui::Button::selectable(selected, title)
@@ -466,9 +468,7 @@ impl Content {
                 ui.add_enabled_ui(
                     !self.languages.is_empty() && !matches!(self.source, Source::Reading(_)),
                     |ui| {
-                        egui::ComboBox::from_id_salt("screenshot-ocr-language")
-                            .width(88.0)
-                            .truncate()
+                        super::settings::style::combo("screenshot-ocr-language", 96.)
                             .selected_text(if self.language.is_empty() {
                                 "—"
                             } else {
@@ -496,8 +496,7 @@ impl Content {
                             .on_hover_text("切换语言会重新识别当前截图");
                     },
                 );
-                if ui
-                    .checkbox(&mut self.cleanup, "整理空白")
+                if super::settings::style::checkbox(ui, &mut self.cleanup, "整理空白")
                     .on_hover_text("合并多余空格和换行")
                     .changed()
                 {
@@ -617,22 +616,10 @@ impl Content {
                 } else {
                     "复制文字"
                 };
-                ui.add_enabled(
-                    can_copy,
-                    egui::Button::new(RichText::new(title).size(14.0).color(if can_copy {
-                        MINT
-                    } else {
-                        MUTED
-                    }))
-                    .min_size(vec2(96.0, 32.0))
-                    .corner_radius(6)
-                    .fill(if can_copy {
-                        ISLAND_ACTIVE
-                    } else {
-                        ISLAND_FIELD
-                    }),
-                )
-                .clicked()
+                ui.spacing_mut().button_padding.x = 18.;
+                aurix_plugin_sdk::theme::primary_button(ui, title, can_copy)
+                    .on_hover_text(if self.showing_translation { "复制当前译文" } else { "复制编辑后的识别文字" })
+                    .clicked()
             },
         )
         .inner

@@ -16,17 +16,26 @@ use windows_sys::Win32::{
 };
 use windows_sys::core::w;
 
-pub(super) const BG: [u8; 3] = [12, 13, 17];
-pub(super) const SURFACE: [u8; 3] = [20, 22, 29];
-pub(super) const HOVER: [u8; 3] = [29, 32, 42];
-pub(super) const BORDER: [u8; 3] = [56, 62, 78];
-pub(super) const TEXT: [u8; 3] = [245, 247, 252];
-pub(super) const MUTED: [u8; 3] = [150, 158, 176];
-pub(super) const DIM: [u8; 3] = [98, 106, 124];
-pub(super) const MINT: [u8; 3] = [110, 231, 183];
-pub(super) const CYAN: [u8; 3] = [96, 195, 255];
-pub(super) const AMBER: [u8; 3] = [251, 191, 108];
-pub(super) const CORAL: [u8; 3] = [251, 113, 133];
+use aurix_plugin_sdk::theme;
+
+// Windows surfaces consume opaque RGB rather than egui's premultiplied RGBA.
+const fn rgb(color: eframe::egui::Color32) -> [u8; 3] {
+    [color.r(), color.g(), color.b()]
+}
+
+pub(super) const BUTTON: [u8; 3] = rgb(theme::BUTTON_BG);
+pub(super) const ON_MINT: [u8; 3] = rgb(theme::ON_MINT);
+pub(super) const BG: [u8; 3] = rgb(theme::ISLAND_BG);
+pub(super) const SURFACE: [u8; 3] = rgb(theme::ISLAND_SURFACE);
+pub(super) const HOVER: [u8; 3] = rgb(theme::ISLAND_HOVER);
+pub(super) const BORDER: [u8; 3] = [61, 63, 70];
+pub(super) const TEXT: [u8; 3] = rgb(theme::TEXT);
+pub(super) const MUTED: [u8; 3] = rgb(theme::MUTED);
+pub(super) const DIM: [u8; 3] = rgb(theme::DIM);
+pub(super) const MINT: [u8; 3] = rgb(theme::MINT);
+pub(super) const CYAN: [u8; 3] = rgb(theme::CYAN);
+pub(super) const AMBER: [u8; 3] = rgb(theme::AMBER);
+pub(super) const CORAL: [u8; 3] = rgb(theme::CORAL);
 
 pub(super) fn scale_dpi(value: i32, dpi: i32) -> i32 {
     (value * dpi + 48) / 96

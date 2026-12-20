@@ -700,7 +700,7 @@ impl Session {
         let s = |v: i32| placement.scale(v);
 
         let bg = surface::SURFACE;
-        let surface_col = [28_u8, 32, 42];
+        let surface_col = surface::BUTTON;
         let border_col = surface::BORDER;
         let mint = surface::MINT;
         let cyan = surface::CYAN;
@@ -826,7 +826,7 @@ impl Session {
                         hit,
                         hovered == Some(hit.id),
                         pressed == Some(hit.id),
-                        s(6),
+                        s(8),
                         surface_col,
                         border_col,
                     );
@@ -958,7 +958,7 @@ impl Session {
                         hit,
                         hovered == Some(hit.id),
                         pressed == Some(hit.id),
-                        s(6),
+                        s(8),
                         surface_col,
                         border_col,
                     );
@@ -1011,7 +1011,7 @@ impl Session {
         }
 
         unsafe { GdiFlush() };
-        surface.apply_rounded_card_mask(s(10), 248, [255, 255, 255, 46]);
+        surface.apply_rounded_card_mask(s(12), 248, [255, 255, 255, 34]);
         drop(stitcher_ref);
         if let Ok(mut buttons) = self.buttons.try_borrow_mut() {
             *buttons = hit_rects;
@@ -1037,12 +1037,12 @@ fn draw_button_bg(
     let (fill, stroke) = match (hit.id, hit.enabled, pressed, hovered) {
         (ButtonId::Finish, _, true, _) => ([82, 198, 152], [110, 231, 183]),
         (ButtonId::Finish, _, false, true) => ([124, 238, 194], [160, 245, 212]),
-        (ButtonId::Finish, _, false, false) => ([110, 231, 183], [110, 231, 183]),
-        (_, false, _, _) => ([20, 22, 29], [36, 40, 52]),
+        (ButtonId::Finish, _, false, false) => (surface::MINT, surface::MINT),
+        (_, false, _, _) => (surface::SURFACE, surface::BUTTON),
         (ButtonId::Cancel, true, true, _) => ([48, 28, 34], [251, 113, 133]),
         (ButtonId::Cancel, true, false, true) => ([42, 26, 32], [200, 92, 110]),
-        (_, true, true, _) => ([40, 48, 64], [96, 195, 255]),
-        (_, true, false, true) => ([32, 36, 48], [82, 92, 116]),
+        (_, true, true, _) => (surface::BUTTON, surface::MINT),
+        (_, true, false, true) => (surface::HOVER, [82, 84, 92]),
         (_, true, false, false) => (surface_col, border_col),
     };
     surface.fill_rounded_rect(hit.rect, radius, fill, stroke);
@@ -1056,7 +1056,7 @@ fn draw_button_labels(
 ) {
     for hit in hits {
         let (label, color) = match (hit.id, hit.enabled) {
-            (ButtonId::Finish, _) => ("完成", [14, 22, 20]),
+            (ButtonId::Finish, _) => ("完成", surface::ON_MINT),
             (ButtonId::Pin, _) => ("贴图", surface::TEXT),
             (ButtonId::Undo, true) => ("撤回", surface::TEXT),
             (ButtonId::Undo, false) => ("撤回", surface::DIM),
