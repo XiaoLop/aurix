@@ -18,6 +18,31 @@ pub(crate) mod process;
 mod tests;
 
 const MAX: usize = 65536;
+
+// Serialize the native palette once per window. The bridge switches palettes locally.
+fn web_theme() -> Value {
+    use aurix_plugin_sdk::theme as t;
+    let hex = |c: eframe::egui::Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+    json!({
+        "dark": {
+            "bg": hex(t::ISLAND_BG), "surface": hex(t::ISLAND_SURFACE),
+            "field": hex(t::ISLAND_FIELD), "button": hex(t::BUTTON_BG),
+            "hover": hex(t::ISLAND_HOVER), "selected": hex(t::ISLAND_ACTIVE),
+            "text": hex(t::TEXT), "muted": hex(t::MUTED), "accent": hex(t::MINT),
+            "on-accent": hex(t::ON_MINT), "error": hex(t::CORAL), "warning": hex(t::AMBER),
+            "border": format!("rgba(255,255,255,{:.3})", f32::from(t::RIM.a()) / 255.),
+        },
+        "metrics": {
+            "control-height": format!("{}px", t::CONTROL_HEIGHT),
+            "radius": format!("{}px", t::CONTROL_RADIUS),
+            "padding": format!("{}px", t::FIELD_PADDING),
+            "body-size": format!("{}px", t::BODY_SIZE),
+            "caption-size": format!("{}px", t::CAPTION_SIZE),
+            "duration": format!("{}ms", t::INTERACTION_MS),
+        }
+    })
+}
+
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -224,7 +249,10 @@ impl Registry {
             resizable: resizable.unwrap_or(true),
             assets: plugin.web_assets.clone(),
             origin,
-            init: json!({"session":token,"command":id.command,"query":query,"dark":dark,"methods":methods}),
+            init: json!({
+                "session": token, "command": id.command, "query": query,
+                "dark": dark, "methods": methods, "theme": web_theme(),
+            }),
             incoming,
             outgoing,
             stop: stop.clone(),

@@ -4,13 +4,21 @@
     const bridge = window.chrome.webview;
     const methods = Object.freeze(init.methods);
     let sequence = 0, active = null;
+    const light = {
+        bg: '#f4f6fa', surface: '#ffffff', field: '#ffffff', button: '#edf0f4',
+        hover: '#e3e8ef', selected: '#d9f3e9', text: '#182130', muted: '#536478',
+        accent: '#006d59', 'on-accent': '#ffffff', border: '#dce2ea',
+        error: '#b3263c', warning: '#875200',
+    };
+    let darkMode = init.dark;
     function theme(dark) {
+        darkMode = dark;
         const root = document.documentElement;
+        if (!root) return;
         root.dataset.aurixTheme = dark ? 'dark' : 'light';
         root.style.colorScheme = root.dataset.aurixTheme;
-        for (const [key, value] of Object.entries(dark
-            ? {bg:'#101218',surface:'#191d26',text:'#edf2fc',muted:'#a1abc0',accent:'#6fe3c2',border:'#343949'}
-            : {bg:'#f4f6fa',surface:'#ffffff',text:'#182130',muted:'#536478',accent:'#006d59',border:'#dce2ea'})) {
+        const colors = dark ? init.theme.dark : light;
+        for (const [key, value] of Object.entries({...init.theme.metrics, ...colors})) {
             root.style.setProperty('--aurix-' + key, value);
         }
         window.dispatchEvent(new CustomEvent('aurix-theme', {detail:root.dataset.aurixTheme}));
@@ -48,7 +56,7 @@
         document.addEventListener(type, e => e.preventDefault(),true);
     }
     document.addEventListener('DOMContentLoaded', () => {
-        theme(init.dark);
+        theme(darkMode);
         bridge.postMessage('ready');
     }, {once:true});
 })();

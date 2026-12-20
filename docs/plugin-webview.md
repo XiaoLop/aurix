@@ -106,6 +106,15 @@ async function inspect(text) {
 
 DOMContentLoaded 时设置根元素 data-aurix-theme，值为 dark 或 light。CSS 可使用 var(--aurix-bg)、--aurix-surface、--aurix-text、--aurix-muted、--aurix-accent 和 --aurix-border。监听 window 的 aurix-theme 事件，通过 event.detail 取得新主题。
 
+深色主题直接使用原生 SDK 的颜色。以下扩展变量在深色和浅色模式下均可使用：
+
+- 输入框与按钮：`--aurix-field`、`--aurix-button`、`--aurix-hover`、`--aurix-selected`。
+- 强调色上的文字与状态色：`--aurix-on-accent`、`--aurix-error`、`--aurix-warning`。
+- 尺寸：`--aurix-control-height`、`--aurix-radius`、`--aurix-padding`、`--aurix-body-size`、`--aurix-caption-size`（含 px 单位）。
+- 过渡时长：`--aurix-duration`（含 ms 单位）。仅在 `prefers-reduced-motion: no-preference` 下启用非必要动画。
+
+兼容旧宿主时请提供回退值，例如 `border-radius: var(--aurix-radius, 8px)`。
+
 ## 生命周期与限制
 
 同一插件重开会撤销旧会话。最多同时保留四个窗口，包含正在退出的窗口。禁用、重新加载、更新、回退、卸载和退出时撤销相关会话。窗口使用临时浏览资料，持久数据应由后端按插件数据约定管理。更新前保存编辑内容，回退只切换代码版本。

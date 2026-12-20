@@ -1,5 +1,5 @@
 body { margin:0; display:grid; place-items:center; min-height:100vh; background:var(--aurix-bg); color:var(--aurix-text); font:15px "Microsoft YaHei UI",sans-serif }
-main { text-align:center }
+main { text-align:center; padding:24px; background:var(--aurix-surface); border:1px solid var(--aurix-border); border-radius:calc(var(--aurix-radius, 8px) + 4px) }
 span { color:var(--aurix-accent); letter-spacing:.1em }
-time { display:block; margin:12px 0; font:64px Consolas,monospace }
+time { display:block; margin:12px 0; font:clamp(24px, 15vw, 64px) Consolas,monospace }
 #date { color:var(--aurix-muted) }

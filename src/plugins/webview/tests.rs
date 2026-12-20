@@ -198,3 +198,14 @@ fn c2_installed_windows() {
     }
     assert_eq!(fs::read_dir(data.join("webview")).unwrap().count(), 0);
 }
+
+#[test]
+fn web_theme_keeps_legacy_colors_and_css_units() {
+    let theme = web_theme();
+    for key in ["bg", "surface", "text", "muted", "border", "accent"] {
+        assert!(theme["dark"][key].is_string(), "missing {key}");
+    }
+    assert_eq!(theme["dark"]["accent"], "#6ee7b7");
+    assert_eq!(theme["metrics"]["control-height"], "34px");
+    assert_eq!(theme["metrics"]["duration"], "120ms");
+}
