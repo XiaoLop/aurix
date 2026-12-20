@@ -104,6 +104,10 @@ async function inspect(text) {
 
 每次重试创建新的 AbortController。也可用 aurix.cancel() 取消当前任务。每个窗口仅允许一项在途调用，等 Promise 结束后再发下一项。参数与结果为 JSON，单条消息包含信封最多 64 KiB。消息队列满时可能关闭会话。将用户文本赋给 textContent，避免拼接 HTML。
 
+## 主题与样式
+
+布局、状态和验收遵循 [UI 开发规范](ui-design.md)。以下变量由宿主设置，插件无需自行复制深色主题。
+
 DOMContentLoaded 时设置根元素 data-aurix-theme，值为 dark 或 light。CSS 可使用 var(--aurix-bg)、--aurix-surface、--aurix-text、--aurix-muted、--aurix-accent 和 --aurix-border。监听 window 的 aurix-theme 事件，通过 event.detail 取得新主题。
 
 深色主题直接使用原生 SDK 的颜色。以下扩展变量在深色和浅色模式下均可使用：

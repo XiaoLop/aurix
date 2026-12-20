@@ -1,5 +1,7 @@
 # AURIX 三大面板交互升级
 
+> 历史实施方案，仅用于追溯交互和数据流。新界面请遵循 [UI 开发规范](../docs/ui-design.md)。
+
 本次面向 Windows 10 和 Windows 11 x64，沿用 Rust、egui、eframe 和三个独立窗口。左侧为 Dock 栏，中间为命令面板，右侧为功能面板。使用说明见 [README](../README.md#面板交互)。
 
 ## 产品约定

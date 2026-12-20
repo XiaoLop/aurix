@@ -98,6 +98,7 @@ make package
 
 ## 项目文档
 
+- [UI 开发规范 · Graphite Mint](docs/ui-design.md) — 修改原生窗口、设置、插件或 WebView 前先读。
 - [窗口与操作](docs/windows.md)
 - [目录结构与运行数据](docs/project-structure.md)
 - [内置工具与插件开发](docs/plugins.md)

@@ -1,5 +1,7 @@
 # 目录结构与运行数据
 
+界面开发从 [UI 开发规范](ui-design.md) 开始。共享主题在 [theme.rs](../crates/aurix-plugin-sdk/src/theme.rs)，宿主表单在 [style.rs](../src/ui/settings/style.rs)，窗口外壳在 [chrome.rs](../src/ui/chrome.rs)。
+
 ```text
 aurix/
 ├── Cargo.toml、Cargo.lock       Rust 依赖和版本锁定
