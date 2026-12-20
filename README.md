@@ -16,9 +16,11 @@ AURIX 是用 Rust 和 egui/eframe 编写的 Windows 桌面工具。中间的命�
 make dev
 ```
 
+`make dev` 复用已有构建产物，按需编译并启动。需要强制重新编译主程序时，运行 `make rebuild`。它只清理 `aurix` 包的开发构建产物，保留依赖缓存，然后重新编译并启动。
+
 Windows GNU 目标需要在 `PATH` 中提供 MinGW-w64 的 C 编译器和工具，例如 `gcc.exe`、`dlltool.exe` 和 `as.exe`。Windows MSVC 目标需要 Visual Studio C++ Build Tools 和 Windows SDK。SQLite 随程序编译。再次运行开发命令前，可用 `Ctrl+Q` 退出当前实例。
 
-Windows x64 GNU 构建也支持用 LLVM-MinGW 编译 SQLite。`make dev` 和 `make package` 会查找 `%LOCALAPPDATA%\AURIX\toolchains\llvm-mingw` 下的工具。解压到其他位置时，可用 `LLVM_MINGW` 指定包含 `bin` 的目录。
+Windows x64 GNU 构建也支持用 LLVM-MinGW 编译 SQLite。`make dev`、`make rebuild` 和 `make package` 会查找 `%LOCALAPPDATA%\AURIX\toolchains\llvm-mingw` 下的工具。解压到其他位置时，可用 `LLVM_MINGW` 指定包含 `bin` 的目录。
 
 - `Alt+X` 全局显示或收起三个窗口，`Esc` 收起，`Ctrl+Q` 退出。也可单击任务栏通知区域中的 AURIX 图标打开面板，或右键选择退出。图标可能位于 `^` 展开的隐藏图标区。
 - 用 `↑` / `↓` 高亮结果，再用 `Enter` 执行，也可以直接点击结果。

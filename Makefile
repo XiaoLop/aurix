@@ -1,4 +1,4 @@
-.PHONY: dev package sync-plugins
+.PHONY: dev rebuild package sync-plugins
 
 UV ?= uv
 
@@ -21,37 +21,37 @@ dev-temp := $(CURDIR)/target/temp
 ifneq ($(wildcard $(subst $(space),\$(space),$(aurix-dev-cargo))),)
 dev-cargo := "$(aurix-dev-cargo)"
 dev-temp := $(aurix-dev)/build-temp
-dev package: export CARGO_HOME := $(aurix-dev)/cargo
-dev package: export RUSTUP_HOME := $(aurix-dev)/rustup
-dev package: export CARGO_TARGET_DIR := $(aurix-dev)/dev-target
-dev package: export PATH := $(subst /,\,$(aurix-dev)/cargo/bin);$(subst /,\,$(aurix-dev)/mingw-tools/mingw64/bin);$(PATH)
+dev rebuild package: export CARGO_HOME := $(aurix-dev)/cargo
+dev rebuild package: export RUSTUP_HOME := $(aurix-dev)/rustup
+dev rebuild package: export CARGO_TARGET_DIR := $(aurix-dev)/dev-target
+dev rebuild package: export PATH := $(subst /,\,$(aurix-dev)/cargo/bin);$(subst /,\,$(aurix-dev)/mingw-tools/mingw64/bin);$(PATH)
 else ifneq ($(wildcard target/temp/msys-binutils/mingw64/bin/dlltool.exe),)
-dev package: export PATH := $(subst /,\,$(CURDIR)/target/temp/msys-binutils/mingw64/bin);$(PATH)
+dev rebuild package: export PATH := $(subst /,\,$(CURDIR)/target/temp/msys-binutils/mingw64/bin);$(PATH)
 endif
 
 # Use the optional LLVM-MinGW compiler for C dependencies without changing Rust's linker.
 ifneq ($(wildcard $(subst $(space),\$(space),$(llvm-mingw-bin)/x86_64-w64-mingw32-clang.exe)),)
 ifneq ($(wildcard $(subst $(space),\$(space),$(llvm-mingw-bin)/llvm-ar.exe)),)
-dev package: export CC_x86_64_pc_windows_gnu ?= $(subst /,\,$(llvm-mingw-bin)/x86_64-w64-mingw32-clang.exe)
-dev package: export AR_x86_64_pc_windows_gnu ?= $(subst /,\,$(llvm-mingw-bin)/llvm-ar.exe)
-dev package: export WINDRES ?= $(subst /,\,$(llvm-mingw-bin)/x86_64-w64-mingw32-windres.exe)
+dev rebuild package: export CC_x86_64_pc_windows_gnu ?= $(subst /,\,$(llvm-mingw-bin)/x86_64-w64-mingw32-clang.exe)
+dev rebuild package: export AR_x86_64_pc_windows_gnu ?= $(subst /,\,$(llvm-mingw-bin)/llvm-ar.exe)
+dev rebuild package: export WINDRES ?= $(subst /,\,$(llvm-mingw-bin)/x86_64-w64-mingw32-windres.exe)
 endif
 endif
 
 # Keep linker temporary files alongside the chosen build environment.
-dev package: export TMP := $(dev-temp)
-dev package: export TEMP := $(dev-temp)
-dev package: export TMPDIR := $(dev-temp)
+dev rebuild package: export TMP := $(dev-temp)
+dev rebuild package: export TEMP := $(dev-temp)
+dev rebuild package: export TMPDIR := $(dev-temp)
 dev-data := $(CURDIR)/.aurix
 ifeq ($(wildcard .aurix/aurix.db),)
 ifneq ($(wildcard .xl-tools/xl-tools.db),)
 dev-data := $(CURDIR)/.xl-tools
 endif
 endif
-dev: export AURIX_DATA_DIR ?= $(if $(XL_TOOLS_DATA_DIR),$(XL_TOOLS_DATA_DIR),$(dev-data))
-dev:
+dev rebuild: export AURIX_DATA_DIR ?= $(if $(XL_TOOLS_DATA_DIR),$(XL_TOOLS_DATA_DIR),$(dev-data))
+dev rebuild:
 	@cmd /d /c if not exist "$(subst /,\,$(dev-temp))\." mkdir "$(subst /,\,$(dev-temp))"
-	$(dev-cargo) clean --locked -p aurix --profile dev
+	$(if $(filter rebuild,$@),$(dev-cargo) clean --locked -p aurix --profile dev)
 	$(dev-cargo) run --locked --bin aurix
 
 sync-plugins:
