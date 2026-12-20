@@ -1178,6 +1178,7 @@ impl Palette {
                                         input_id,
                                         egui::EventFilter {
                                             tab: true,
+                                            vertical_arrows: true,
                                             ..Default::default()
                                         },
                                     );
@@ -2722,6 +2723,34 @@ mod tests {
             assert!(palette.run_command(&registry, qr_id.clone(), query.into(), &ctx));
             assert!(!palette.commands.has_panel(), "{query}");
             assert!(palette.query.is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    fn mixed_navigation_keeps_focus_without_requesting_it_every_frame() {
+        let registry = registry();
+        let ctx = Context::default();
+        let mut palette = Palette::default();
+        palette.query = "https://example.com".into();
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        for (events, expected) in [
+            (vec![], 0),
+            (vec![key(Key::ArrowDown)], 1),
+            (vec![key(Key::Tab)], 0),
+            (vec![key(Key::ArrowUp)], 1),
+            (vec![key(Key::ArrowDown)], 0),
+        ] {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 384.0))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                palette.accept_input(ctx, Vec::new());
+                palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, true, false, true);
+            });
+            assert_eq!(palette.selected, expected);
+            assert!(palette.is_focused(&ctx));
         }
     }
 

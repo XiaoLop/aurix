@@ -279,6 +279,7 @@ pub(super) fn borderless_viewport(title: &str, size: Vec2, min_size: Vec2) -> Vi
         .with_title(title)
         .with_inner_size(size)
         .with_min_inner_size(min_size)
+        .with_always_on_top()
         .with_decorations(false)
         .with_transparent(true)
         .with_drag_and_drop(false)

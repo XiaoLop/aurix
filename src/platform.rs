@@ -322,13 +322,17 @@ impl Hotkey {
         capture::save_image(self.window, image)
     }
 
-    pub(super) fn keep_windows_above_pins(
+    pub(super) fn maintain_window_order(
         &self,
+        has_extra_viewports: bool,
         dock: &SideWindow,
         shelf: &SideWindow,
         pins: &[PinnedCapture],
     ) {
         let windows = [self.window, dock.window, shelf.window];
+        if has_extra_viewports {
+            keep_tools_above_launcher(windows);
+        }
         for pin in pins {
             pin.keep_below(windows);
         }
@@ -587,6 +591,57 @@ impl SideWindow {
             unsafe { DeleteObject(rounded) };
         } else {
             self.region_size = Some(size);
+        }
+    }
+}
+
+// Only reorder our visible winit windows. Native pins and other processes
+// have their own stacking rules. Never activate a window while repairing order.
+fn keep_tools_above_launcher(launcher: [HWND; 3]) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GCW_ATOM, GW_HWNDNEXT, GWL_EXSTYLE, GetClassLongW, GetTopWindow, GetWindow,
+        GetWindowLongPtrW, IsIconic, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+        SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
+    };
+
+    unsafe {
+        let thread = GetWindowThreadProcessId(launcher[0], ptr::null_mut());
+        let class = GetClassLongW(launcher[0], GCW_ATOM);
+        if thread == 0 || class == 0 {
+            return;
+        }
+        let mut above = Vec::new();
+        let mut misplaced = 0;
+        let mut lowest_tool = ptr::null_mut();
+        let mut window = GetTopWindow(ptr::null_mut());
+        while !window.is_null() {
+            if GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST as isize == 0 {
+                break;
+            }
+            if GetWindowThreadProcessId(window, ptr::null_mut()) == thread
+                && GetClassLongW(window, GCW_ATOM) == class
+                && IsWindowVisible(window) != 0
+                && IsIconic(window) == 0
+            {
+                if launcher.contains(&window) {
+                    above.push(window);
+                } else {
+                    lowest_tool = window;
+                    misplaced = above.len();
+                }
+            }
+            window = GetWindow(window, GW_HWNDNEXT);
+        }
+        for &window in above[..misplaced].iter().rev() {
+            SetWindowPos(
+                window,
+                lowest_tool,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER,
+            );
         }
     }
 }

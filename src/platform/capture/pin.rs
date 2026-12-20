@@ -1068,8 +1068,24 @@ unsafe extern "system" fn window_proc(
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GW_HWNDPREV, GetLayeredWindowAttributes, HWND_TOPMOST, SWP_SHOWWINDOW,
+        GetLayeredWindowAttributes, HWND_TOPMOST, SWP_SHOWWINDOW,
     };
+
+    // Concurrent tests and desktop apps can interleave unrelated topmost windows.
+    fn assert_order(expected: &[HWND]) {
+        let mut window = expected[0];
+        let mut actual = Vec::new();
+        while !window.is_null() {
+            if expected.contains(&window) {
+                actual.push(window);
+                if actual.len() == expected.len() {
+                    break;
+                }
+            }
+            window = unsafe { GetWindow(window, GW_HWNDNEXT) };
+        }
+        assert_eq!(actual, expected);
+    }
 
     struct TestWindow(HWND);
 
@@ -1114,12 +1130,26 @@ mod tests {
     }
 
     #[test]
+    fn tools_stay_above_launcher_windows_without_reversing_either_group() {
+        let settings = TestWindow::open();
+        let dock = TestWindow::open();
+        let plugin = TestWindow::open();
+        let shelf = TestWindow::open();
+        let palette = TestWindow::open();
+        for _ in 0..2 {
+            crate::platform::keep_tools_above_launcher([palette.0, dock.0, shelf.0]);
+            let order = [plugin.0, settings.0, palette.0, shelf.0, dock.0];
+            assert_order(&order);
+        }
+    }
+
+    #[test]
     fn an_activated_pin_is_restacked_below_all_three_launcher_windows() {
         let main = [TestWindow::open(), TestWindow::open(), TestWindow::open()];
         let pin = TestWindow::open();
-        assert_eq!(unsafe { GetWindow(pin.0, GW_HWNDNEXT) }, main[2].0);
+        assert_order(&[pin.0, main[2].0, main[1].0, main[0].0]);
         keep_below_launcher(pin.0, [main[0].0, main[1].0, main[2].0]);
-        assert_eq!(unsafe { GetWindow(pin.0, GW_HWNDPREV) }, main[0].0);
+        assert_order(&[main[2].0, main[1].0, main[0].0, pin.0]);
         assert_ne!(
             unsafe { GetWindowLongPtrW(pin.0, GWL_EXSTYLE) } & WS_EX_TOPMOST as isize,
             0

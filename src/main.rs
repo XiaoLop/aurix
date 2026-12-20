@@ -968,7 +968,8 @@ impl Launcher {
             panel.refresh_plugins(ctx);
         }
         if active {
-            self.hotkey.keep_windows_above_pins(
+            self.hotkey.maintain_window_order(
+                ctx.input(|input| input.raw.viewports.len() > 3),
                 &self.dock_window,
                 &self.shelf_window,
                 &self.pinned_captures,
