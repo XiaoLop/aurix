@@ -4,7 +4,7 @@ mod plugin_panel;
 mod responsive;
 mod search_templates;
 
-use super::widgets::{Icon, icon, kind_badge, label, load_logo, pill_button};
+use super::widgets::{Icon, icon, label, load_logo, menu_style, pill_button};
 use super::{
     Action, CORAL, CYAN, CaptureMode, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, ImageAction,
     MINT, MUTED, RIM, RIM_SOFT, TEXT,
@@ -47,8 +47,8 @@ const PANEL_BOTTOM_PADDING: f32 = 16.0;
 const HELP_HEIGHT: f32 = 106.0;
 const FOOTER_HEIGHT: f32 = 40.0;
 const ROW_TOP_OFFSET: f32 = 106.0;
-const ROW_HEIGHT: f32 = 43.0;
-const ROW_STEP: f32 = 48.0;
+const ROW_HEIGHT: f32 = 52.0;
+const ROW_STEP: f32 = 56.0;
 const VISIBLE_RESULTS: usize = 4;
 const SEARCH_INPUT_ID: &str = "palette-search";
 const COMMAND_ICON: Icon = Icon::Terminal;
@@ -843,7 +843,11 @@ impl Palette {
                 let help_height = if self.help_open { HELP_HEIGHT } else { 0.0 };
                 let base_height = Self::target_height(results.len()) + help_height;
 
-                let anim_time = if reduce_motion { 0.0 } else { 0.16 };
+                let anim_time = if reduce_motion {
+                    0.
+                } else {
+                    aurix_plugin_sdk::theme::PANEL_MS as f32 / 1000.
+                };
                 let target_h = base_height + attachment_height + task_height + task_padding;
                 let panel_h =
                     ctx.animate_value_with_time(Id::new("palette-height"), target_h, anim_time);
@@ -858,7 +862,7 @@ impl Palette {
                     pos2(bounds.center().x, bounds.top() + 10.0 + height * 0.5),
                     vec2(width, height),
                 );
-                let radius = (22.0 + 6.0 * morph.clamp(0.0, 1.0)).round() as u8;
+                let radius = (22.0 - morph.clamp(0.0, 1.0)).round() as u8;
 
                 let painter = ui.painter();
                 painter.rect(
@@ -1335,7 +1339,7 @@ impl Palette {
                                                                 &name,
                                                                 enabled && !inputs_changed,
                                                                 selected,
-                                                                14,
+                                                                10,
                                                             )
                                                             .on_hover_text(description.as_ref())
                                                         })
@@ -1346,6 +1350,7 @@ impl Palette {
                                                     Self::command_menu(&mut self.usage, &mut self.commands, result, &response);
                                                     if let Candidate::File(f, Op::Result) = result {
                                                         response.context_menu(|ui| {
+                                                            menu_style(ui);
                                                             for op in Op::BASIC.into_iter().chain([Op::Send]) {
                                                                 if ui.button(op.title()).clicked() {
                                                                     action = Some(Action::File(f.path.clone(), op));
@@ -1363,18 +1368,12 @@ impl Palette {
                                                             action = result.action(&self.query);
                                                         }
                                                     }
-                                                    if selected {
-                                                        rp.rect_filled(
-                                                            Rect::from_center_size(
-                                                                row.left_center() + vec2(4.0, 0.0),
-                                                                vec2(3.0, 20.0),
-                                                            ),
-                                                            2,
-                                                            MINT,
-                                                        );
-                                                    }
-                                                    let icon_center =
-                                                        row.left_center() + vec2(26.0, 0.0);
+                                                    let icon_center = row.left_center() + vec2(28.0, 0.0);
+                                                    rp.rect_filled(
+                                                        Rect::from_center_size(icon_center, Vec2::splat(32.0)),
+                                                        9,
+                                                        tint.gamma_multiply(0.12),
+                                                    );
                                                     let texture = match result {
                                                         Candidate::App(app) => self.app_icons.get(&app.target),
                                                         Candidate::Window(window) => window
@@ -1402,7 +1401,7 @@ impl Palette {
                                                             tint,
                                                         );
                                                     }
-                                                    let mut name_left = row.left() + 50.0;
+                                                    let mut name_left = row.left() + 56.0;
                                                     if let Candidate::Responsive(command, Ok(text)) = result
                                                         && let Some(color) = responsive::preview_color(command.preview, text)
                                                     {
@@ -1418,27 +1417,10 @@ impl Palette {
                                                         );
                                                         name_left += 24.0;
                                                     }
-                                                    let name_painter =
-                                                        rp.with_clip_rect(Rect::from_min_max(
-                                                            pos2(name_left, row.top()),
-                                                            pos2(row.right() - 82.0, row.bottom()),
-                                                        ));
-                                                    label(
-                                                        &name_painter,
-                                                        pos2(name_left, row.center().y),
-                                                        Align2::LEFT_CENTER,
-                                                        &name,
-                                                        14.5,
-                                                        TEXT,
+                                                    draw_result_text(
+                                                        &rp, row, name_left, &name, &description, kind,
+                                                        matches!(result, Candidate::Responsive(..)),
                                                     );
-                                                    if !kind.is_empty() {
-                                                        kind_badge(
-                                                            &rp,
-                                                            pos2(row.right() - 12.0, row.center().y),
-                                                            kind,
-                                                            tint,
-                                                        );
-                                                    }
                                                 }
                                                 if let Some(fill) = prefill_query {
                                                     self.query = fill;
@@ -1474,43 +1456,28 @@ impl Palette {
                                             footer_y,
                                             Stroke::new(1.0_f32, RIM_SOFT),
                                         );
-                                        label(
-                                            &lp,
-                                            pos2(island.left() + 20.0, footer_y + 20.0),
-                                            Align2::LEFT_CENTER,
-                                            match &results[self.selected] {
-                                                _ if self.editing_preview => "正在更新预览…",
-                                                Candidate::Responsive(_, Ok(_)) => "↑ ↓ / Tab  切换    ·    Enter  复制结果",
-                                                Candidate::Responsive(_, Err(_)) => "↑ ↓ / Tab  切换",
-                                                Candidate::SlashGuide(guide) if guide.fill.is_some() => {
-                                                    "↑ ↓ / Tab  切换    ·    Enter  填入命令"
-                                                }
-                                                Candidate::SlashGuide(_) => "↑ ↓ / Tab  切换",
-                                                Candidate::Window(_) => "↑ ↓ / Tab  切换    ·    Enter  切换窗口",
-                                                Candidate::EmptyWindows => "运行窗口",
-                                                _ => "↑ ↓ / Tab  切换    ·    Enter  执行",
-                                            },
-                                            11.5,
-                                            MUTED,
-                                        );
-                                        if results.len() > VISIBLE_RESULTS {
-                                            label(
-                                                &lp,
-                                                pos2(island.center().x, footer_y + 20.0),
-                                                Align2::CENTER_CENTER,
-                                                &format!("{} / {}", self.selected + 1, results.len()),
-                                                11.5,
-                                                MUTED,
-                                            );
+                                        let action = match &results[self.selected] {
+                                            _ if self.editing_preview => None,
+                                            Candidate::Responsive(_, Ok(_)) => Some("复制结果"),
+                                            Candidate::SlashGuide(guide) if guide.fill.is_some() => Some("填入命令"),
+                                            Candidate::Responsive(_, Err(_)) | Candidate::SlashGuide(_)
+                                            | Candidate::EmptyWindows => None,
+                                            Candidate::Window(_) => Some("切换窗口"),
+                                            _ => Some("执行"),
+                                        };
+                                        let center = pos2(island.left() + 20.0, footer_y + 20.0);
+                                        let status = if self.editing_preview {
+                                            "正在更新预览…".to_owned()
+                                        } else {
+                                            format!("{} / {}", self.selected + 1, results.len())
+                                        };
+                                        label(&lp, center, Align2::LEFT_CENTER, &status, 12.0, MUTED);
+                                        let mut right = island.right() - 20.0;
+                                        for (key, hint) in [("Esc", Some("隐藏")), ("Enter", action), ("↑ ↓ / Tab", Some("切换"))] {
+                                            if let Some(hint) = hint {
+                                                right = footer_hint(&lp, pos2(right, center.y), key, hint);
+                                            }
                                         }
-                                        label(
-                                            &lp,
-                                            pos2(island.right() - 20.0, footer_y + 20.0),
-                                            Align2::RIGHT_CENTER,
-                                            "Esc  隐藏窗口",
-                                            11.5,
-                                            DIM,
-                                        );
                                     },
                                 );
                             }
@@ -1575,10 +1542,12 @@ impl Palette {
             _ => return,
         };
         response.context_menu(|ui| {
-            ui.label(&key);
+            menu_style(ui);
+            ui.label(egui::RichText::new(&key).size(12.).color(MUTED));
             if conflict {
-                ui.label("多个插件使用相同关键词");
+                ui.colored_label(super::AMBER, "多个插件使用相同关键词");
             }
+            ui.separator();
             let outcome = if ui
                 .button(if usage.pinned(&key) {
                     "取消置顶"
@@ -1588,7 +1557,7 @@ impl Palette {
                 .clicked()
             {
                 usage.toggle_pin(&key)
-            } else if ui.button("清空所有插件命令历史（保留置顶）").clicked() {
+            } else if ui.button(egui::RichText::new("清空所有插件命令历史（保留置顶）").color(CORAL)).clicked() {
                 usage.clear_commands()
             } else {
                 return;
@@ -1799,6 +1768,45 @@ impl Palette {
     }
 }
 
+fn draw_result_text(
+    painter: &Painter, row: Rect, left: f32, name: &str, description: &str, kind: &str,
+    preview: bool,
+) {
+    let y = row.center().y;
+    let detail = description.lines().next().unwrap_or_default().trim();
+    let two_lines = !preview && !detail.is_empty() && detail != name;
+    let line = |text: &str, size, color, width, top: Pos2, align: Align2| {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            text.to_owned(), FontId::proportional(size), color,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        let galley = painter.layout_job(job);
+        let rect = align.anchor_size(top, galley.size());
+        painter.galley(rect.min, galley, color);
+    };
+    let right = row.right() - 12.0;
+    let width = right - left - if kind.is_empty() { 0.0 } else { 96.0 };
+    line(name, 14.0, TEXT, width, pos2(left, if two_lines { y - 9.0 } else { y }), Align2::LEFT_CENTER);
+    if two_lines {
+        line(detail, 12.0, MUTED, width, pos2(left, y + 10.0), Align2::LEFT_CENTER);
+    }
+    if !kind.is_empty() {
+        line(kind, 12.0, MUTED, 84.0, pos2(right, y), Align2::RIGHT_CENTER);
+    }
+}
+
+fn footer_hint(painter: &Painter, right: Pos2, key: &str, hint: &str) -> f32 {
+    let font = FontId::proportional(12.0);
+    let text = painter.text(right, Align2::RIGHT_CENTER, hint, font.clone(), MUTED);
+    let galley = painter.layout_no_wrap(key.to_owned(), font, TEXT);
+    let rect = Align2::RIGHT_CENTER.anchor_size(
+        text.left_center() - vec2(6.0, 0.0), vec2(galley.size().x + 12.0, 20.0),
+    );
+    painter.rect(rect, 5, ISLAND_SURFACE, Stroke::new(1.0_f32, RIM), StrokeKind::Inside);
+    painter.galley(rect.center() - galley.size() * 0.5, galley, TEXT);
+    rect.left() - 16.0
+}
+
 fn window_query(query: &str) -> Option<&str> {
     query.trim_start().strip_prefix('@').map(str::trim)
 }
@@ -1888,11 +1896,10 @@ fn draw_inline_attachment_chip(
         vec2(total_w, 26.0),
     );
 
-    // Draw chip background (black card with white text)
     bp.rect(
         chip_rect,
         6,
-        Color32::from_rgb(8, 9, 13),
+        ISLAND_FIELD,
         Stroke::new(1.0_f32, RIM),
         StrokeKind::Inside,
     );
@@ -3318,7 +3325,7 @@ mod tests {
         };
         let (labels, _) = draw(&mut palette, &apps[..4], Vec::new());
         assert!(labels.iter().any(|label| label == "fixture 04"));
-        assert!(!labels.iter().any(|label| label == "1 / 4"));
+        assert!(labels.iter().any(|label| label == "1 / 4"));
 
         for index in 0..13 {
             let events = if index == 0 {

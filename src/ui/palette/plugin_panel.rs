@@ -7,7 +7,7 @@ use std::{
 
 use aurix_plugin_sdk::{
     DEFAULT_WINDOW_SIZE, HostContext, PanelMode, PluginUi, UiDirective,
-    theme::{card, code_block, draw_select},
+    theme::{card, code_block, draw_select, field_box, primary_button, secondary_button},
 };
 use eframe::egui::{self, Context, RichText, Ui, ViewportId, vec2};
 
@@ -17,7 +17,7 @@ use crate::{
         Attachment, CommandId, Task, TaskEvent,
         panel::{ChangeAction, Control, PanelAction, Size, Tone, View},
     },
-    ui::{AMBER, CORAL, ISLAND_BG, MINT, MUTED, TEXT},
+    ui::{AMBER, CORAL, MINT, MUTED, TEXT},
 };
 
 pub(super) const HEIGHT: f32 = 330.0;
@@ -235,20 +235,20 @@ impl DeclarativePanelUi {
         } else {
             egui::TopBottomPanel::bottom(egui::Id::new((&self.id, "plugin-panel-actions")))
                 .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-                    top: 7,
+                    top: 12,
                     ..egui::Margin::ZERO
                 }))
                 .show_inside(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let mut selected = None;
                         for action in &self.view.actions {
-                            if ui
-                                .add_enabled(
-                                    editing && !self.composing,
-                                    egui::Button::new(&action.label),
-                                )
-                                .clicked()
-                            {
+                            let enabled = editing && !self.composing;
+                            let button = if self.view.actions.len() == 1 {
+                                primary_button(ui, &action.label, enabled)
+                            } else {
+                                secondary_button(ui, &action.label, enabled)
+                            };
+                            if button.clicked() {
                                 selected = Some(action.id.clone());
                             }
                         }
@@ -271,7 +271,7 @@ impl DeclarativePanelUi {
                     composing: self.composing,
                     semantic_tone: false,
                 };
-                form.column(ui, &self.view.controls, 6.0);
+                form.column(ui, &self.view.controls, 8.0);
                 if let Status::Result(result) = &self.status {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("执行结果").strong());
@@ -482,14 +482,10 @@ impl FormRender<'_> {
             }
             Control::Code { label, code, .. } => {
                 ui.label(RichText::new(label).strong());
-                egui::Frame::NONE
-                    .fill(ISLAND_BG)
-                    .inner_margin(8)
-                    .corner_radius(6)
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        code_block(ui, code);
-                    });
+                field_box().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    code_block(ui, code);
+                });
             }
             Control::Input {
                 id,
@@ -500,9 +496,11 @@ impl FormRender<'_> {
                 ui.label(label);
                 let value = self.fields.get_mut(id).unwrap();
                 let editor = if *multiline {
-                    egui::TextEdit::multiline(value).desired_rows(3)
+                    egui::TextEdit::multiline(value)
+                        .desired_rows(3)
+                        .margin(egui::Margin::symmetric(12, 8))
                 } else {
-                    egui::TextEdit::singleline(value)
+                    crate::ui::settings::style::field(value)
                 };
                 let field = ui.add(
                     editor
