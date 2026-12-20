@@ -373,8 +373,38 @@ impl Palette {
         }
     }
 
+    pub fn search_settings(&mut self, ui: &mut egui::Ui, apps: &[crate::platform::IndexedApp]) {
+        ui.collapsing("应用搜索学习", |ui| {
+            ui.label("重置将清除应用选择次数与关键词偏好，保留插件记录。");
+            if ui.button("清空应用搜索学习").clicked()
+                && let Err(e) = self.usage.reset_apps(None)
+            {
+                self.commands.set_notice(e.to_string());
+            }
+            for a in apps {
+                let k = a.target.usage_key();
+                if self.usage.learned(&k) {
+                    ui.horizontal(|ui| {
+                        if ui.button("重置").clicked()
+                            && let Err(e) = self.usage.reset_apps(Some(&k))
+                        {
+                            self.commands.set_notice(e.to_string());
+                        }
+                        ui.label(&a.name);
+                    });
+                }
+            }
+        });
+    }
+
     pub fn record_app_launch(&mut self, target: &SearchTarget) {
-        self.record_usage(target.usage_key());
+        if !matches!(target, SearchTarget::Power(_))
+            && let Err(e) = self
+                .usage
+                .learn(target.usage_key(), &self.query, timestamp())
+        {
+            self.commands.set_notice(e.to_string());
+        }
     }
 
     fn record_command_use(&mut self, id: &CommandId, keyword: Option<&str>) {
@@ -383,12 +413,6 @@ impl Palette {
             .record_command(id.usage_key(), keyword, timestamp())
         {
             self.commands.set_notice(e.to_string());
-        }
-    }
-
-    fn record_usage(&mut self, key: String) {
-        if let Err(error) = self.usage.record(key, timestamp()) {
-            eprintln!("[搜索] {error}");
         }
     }
 
@@ -1595,8 +1619,12 @@ impl Palette {
             )
         });
         let apps = if attachments.is_empty() {
+            let preference = self
+                .usage
+                .preferences(&SearchUsage::query_key(&self.query), now);
             matching_apps(apps, &self.query, |target| {
-                self.usage.boost(&target.usage_key(), now)
+                let key = target.usage_key();
+                self.usage.boost(&key, now) + preference(&key)
             })
         } else {
             Vec::new()

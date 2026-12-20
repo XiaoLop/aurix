@@ -10,6 +10,7 @@ use rusqlite::{Connection, params};
 #[derive(Default)]
 pub struct SearchUsage {
     database: Option<(PathBuf, Connection)>,
+    queries: HashMap<String, HashMap<String, Entry>>,
     entries: HashMap<String, Entry>,
 }
 
@@ -32,6 +33,11 @@ impl SearchUsage {
                      target_key TEXT PRIMARY KEY,
                      launch_count INTEGER NOT NULL CHECK (launch_count > 0),
                      last_used INTEGER NOT NULL CHECK (last_used >= 0)
+                 ) STRICT;
+                 CREATE TABLE IF NOT EXISTS app_query_usage (
+                   query_key TEXT NOT NULL, target_key TEXT NOT NULL,
+                   launch_count INTEGER NOT NULL, last_used INTEGER NOT NULL,
+                   PRIMARY KEY(query_key,target_key)
                  ) STRICT;",
             )?;
             let mut statement = connection
@@ -48,14 +54,89 @@ impl SearchUsage {
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             drop(statement);
+            let queries = Self::load_queries(&connection)?;
             Ok(Self {
                 database: Some((path.to_owned(), connection)),
                 entries,
+                queries,
             })
         };
         open().map_err(|error| super::database_error("读取搜索使用记录", path, error))
     }
 
+    fn load_queries(db: &Connection) -> rusqlite::Result<HashMap<String, HashMap<String, Entry>>> {
+        let mut stmt =
+            db.prepare("SELECT query_key,target_key,launch_count,last_used FROM app_query_usage")?;
+        let mut rows = stmt.query([])?;
+        let mut result = HashMap::new();
+        while let Some(row) = rows.next()? {
+            result
+                .entry(row.get(0)?)
+                .or_insert_with(HashMap::new)
+                .insert(
+                    row.get(1)?,
+                    Entry {
+                        launch_count: row.get(2)?,
+                        last_used: row.get(3)?,
+                    },
+                );
+        }
+        Ok(result)
+    }
+    pub fn query_key(input: &str) -> String {
+        let q = input
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        if q.chars().count() <= 32 && q.chars().all(|c| c.is_alphanumeric() || c == ' ') {
+            q
+        } else {
+            String::new()
+        }
+    }
+    pub fn learn(&mut self, key: String, input: &str, now: u64) -> io::Result<()> {
+        let q = Self::query_key(input);
+        if q.is_empty() {
+            return self.record(key, now);
+        }
+        self.record_with_query(vec![key], now, Some(q))
+    }
+    #[cfg(test)]
+    pub fn preference(&self, q: &str, key: &str, now: u64) -> usize {
+        self.preferences(q, now)(key)
+    }
+    pub fn preferences(&self, q: &str, now: u64) -> impl Fn(&str) -> usize + '_ {
+        let map = self.queries.get(q);
+        move |key| {
+            let Some(e) = map.and_then(|m| m.get(key)) else {
+                return 0;
+            };
+            let age = now.saturating_sub(e.last_used) as f64 / 2592000.;
+            ((12. * (1. + e.launch_count as f64).log2()).min(36.) * 0.5f64.powf(age)).round()
+                as usize
+        }
+    }
+    pub fn learned(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+    pub fn reset_apps(&mut self, key: Option<&str>) -> io::Result<()> {
+        if let Some((path, db)) = &mut self.database {
+            let err = |e| super::database_error("重置应用学习", path, e);
+            let tx = db.transaction().map_err(err)?;
+            for table in ["search_usage", "app_query_usage"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE target_key GLOB 'app:*' AND (?1 IS NULL OR target_key=?1)"),[key]).map_err(err)?;
+            }
+            tx.commit().map_err(err)?;
+        }
+        let keep =
+            |k: &String, _: &mut Entry| !k.starts_with("app:") || key.is_some_and(|x| x != k);
+        self.entries.retain(keep);
+        for map in self.queries.values_mut() {
+            map.retain(keep)
+        }
+        Ok(())
+    }
     pub fn record(&mut self, key: String, now: u64) -> io::Result<()> {
         self.record_keys(vec![key], now)
     }
@@ -73,10 +154,25 @@ impl SearchUsage {
         self.record_keys(keys, now)
     }
     fn record_keys(&mut self, keys: Vec<String>, now: u64) -> io::Result<()> {
+        self.record_with_query(keys, now, None)
+    }
+    fn record_with_query(
+        &mut self,
+        keys: Vec<String>,
+        now: u64,
+        q: Option<String>,
+    ) -> io::Result<()> {
         let mut entries = Vec::new();
         if let Some((path, connection)) = &mut self.database {
             let err = |e| super::database_error("保存搜索使用记录", path, e);
             let tx = connection.transaction().map_err(err)?;
+            let updated = if let Some(q) = q {
+                tx.execute("INSERT INTO app_query_usage VALUES (?1,?2,1,?3) ON CONFLICT(query_key,target_key) DO UPDATE SET launch_count=launch_count+1,last_used=max(last_used,excluded.last_used)",params![q,keys[0],now]).map_err(err)?;
+                tx.execute("DELETE FROM app_query_usage WHERE rowid IN (SELECT rowid FROM app_query_usage ORDER BY last_used DESC,rowid DESC LIMIT -1 OFFSET 1000)",[]).map_err(err)?;
+                Some(Self::load_queries(&tx).map_err(err)?)
+            } else {
+                None
+            };
             for key in keys {
                 let entry=tx.query_row(
  "INSERT INTO search_usage (target_key, launch_count, last_used) VALUES (?1, 1, ?2)
@@ -89,7 +185,23 @@ impl SearchUsage {
                 entries.push((key, entry));
             }
             tx.commit().map_err(err)?;
+            if let Some(m) = updated {
+                self.queries = m
+            }
         } else {
+            if let Some(q) = q {
+                let e = self
+                    .queries
+                    .entry(q)
+                    .or_default()
+                    .entry(keys[0].clone())
+                    .or_insert(Entry {
+                        launch_count: 0,
+                        last_used: now,
+                    });
+                e.launch_count += 1;
+                e.last_used = now;
+            }
             for key in keys {
                 let old = self.entries.get(&key);
                 let entry = Entry {
@@ -189,19 +301,23 @@ mod tests {
         let app = "app:shortcut:fixture.lnk";
         let command = "command:fixture/command";
         let now = 90 * 24 * 60 * 60;
-        first.record(app.into(), now).unwrap();
+        first.learn(app.into(), " VS ", now).unwrap();
         second.record(app.into(), now - 1).unwrap();
         second
             .record(command.into(), now - 40 * 24 * 60 * 60)
             .unwrap();
         drop((first, second));
 
-        let reopened = SearchUsage::open(&path).unwrap();
+        let mut reopened = SearchUsage::open(&path).unwrap();
         assert_eq!(reopened.entries[app].last_used, now);
         assert_eq!(reopened.entries[app].launch_count, 2);
         assert_eq!(reopened.entries[command].launch_count, 1);
         assert!(reopened.boost(app, now) > reopened.boost(command, now));
         assert_eq!(reopened.boost("missing", now), 0);
+        assert_eq!(reopened.preference("vs", app, now), 12);
+        reopened.reset_apps(None).unwrap();
+        assert_eq!(reopened.preference("vs", app, now), 0);
+        assert_eq!(reopened.entries[command].launch_count, 1);
         let (_, connection) = reopened.database.unwrap();
         let existing: String = connection
             .query_row("SELECT data FROM fixture", [], |row| row.get(0))
@@ -215,4 +331,18 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::remove_dir(&directory).unwrap();
     }
+}
+
+#[test]
+fn preference_is_local_decays_and_resets() {
+    let mut u = SearchUsage::default();
+    for _ in 0..3 {
+        u.learn("app:a".into(), " V ", 1).unwrap();
+    }
+    assert_eq!(u.preference("v", "app:a", 1), 24);
+    assert_eq!(u.preference("v", "app:a", 2592001), 12);
+    assert_eq!(u.preference("vs", "app:a", 1), 0);
+    assert!(SearchUsage::query_key("https://example.com").is_empty());
+    u.reset_apps(Some("app:a")).unwrap();
+    assert_eq!(u.preference("v", "app:a", 1), 0);
 }

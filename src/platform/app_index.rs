@@ -365,32 +365,28 @@ pub fn matching_apps<'a>(
                         })
                         .min()
                 })?;
-            let score = position as i128 * 4 - boost(&app.target) as i128;
-            Some((rank, score, position, app))
+            let bonus = if matches!(app.target, SearchTarget::Power(_)) {
+                0
+            } else {
+                boost(&app.target)
+            };
+            let score = 4 * i32::from(rank) + position.min(12) as i32 - bonus.min(52) as i32;
+            Some(((app.search_name != query, score, rank), position, app))
         })
         .collect::<Vec<_>>();
-    matches.sort_unstable_by(|(rank_a, score_a, pos_a, a), (rank_b, score_b, pos_b, b)| {
-        (
-            rank_a,
-            score_a,
-            pos_a,
-            &a.search_name,
-            !a.is_system,
-            &a.target,
-        )
-            .cmp(&(
-                rank_b,
-                score_b,
-                pos_b,
-                &b.search_name,
-                !b.is_system,
-                &b.target,
-            ))
+    matches.sort_unstable_by(|(rank_a, pos_a, a), (rank_b, pos_b, b)| {
+        (rank_a, pos_a, &a.search_name, !a.is_system, &a.target).cmp(&(
+            rank_b,
+            pos_b,
+            &b.search_name,
+            !b.is_system,
+            &b.target,
+        ))
     });
     let mut names = HashSet::new();
     matches
         .into_iter()
-        .map(|(_, _, _, app)| app)
+        .map(|(_, _, app)| app)
         .filter(|app| {
             matches!(
                 app.target,
@@ -970,4 +966,20 @@ mod tests {
         wait_for_shell(&mut || fs::remove_dir(&root)).unwrap();
         assert_eq!(contents.trim(), "launched");
     }
+}
+
+#[test]
+fn keyword_can_cross_ranks_but_not_full_name() {
+    use crate::storage::search_usage::SearchUsage;
+    let apps = ["V", "VLC", "Code V"].map(|n| IndexedApp::new(n.into(), format!("{n}.lnk").into()));
+    let mut u = SearchUsage::default();
+    let key = apps[2].target.usage_key();
+    for _ in 0..3 {
+        u.learn(key.clone(), "v", 42).unwrap();
+    }
+    let names = matching_apps(&apps, "v", |t| u.preference("v", &t.usage_key(), 42))
+        .iter()
+        .map(|a| a.name.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["V", "Code V", "VLC"]);
 }

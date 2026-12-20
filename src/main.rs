@@ -1014,6 +1014,7 @@ impl Launcher {
                     plugin_action = plugins.draw_plugins(ui, &self.plugins.read().unwrap());
                 }
                 ui::SettingsSection::Diagnostics => {
+                    self.palette.search_settings(ui, self.app_index.apps());
                     let data_dir = match &self.settings {
                         Ok(settings) => Ok(settings.path().parent().unwrap_or(settings.path())),
                         Err(error) => Err(error.to_string()),
