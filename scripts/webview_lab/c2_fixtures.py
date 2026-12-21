@@ -11,6 +11,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     const report = text => chrome.webview.postMessage('c2-test:' + text);
     try {
         if (aurix.query !== '中文' || aurix.command !== 'open') throw Error('context');
+        report('layout:' + innerWidth + 'x' + innerHeight);
         if (!getComputedStyle(document.documentElement).getPropertyValue('--aurix-bg')) throw Error('theme');
         window.addEventListener('aurix-theme', () => report('theme'));
         if (localStorage.getItem('marker')) throw Error('storage shared');
@@ -47,7 +48,7 @@ def build(out):
     out.mkdir(parents=True,exist_ok=True)
     for name, version, tag in [('web-clock','1.0.0','clock'),('web-json','1.0.0','json'),('web-json','2.0.0','update')]:
         folder = out / (name + '-' + version)
-        shutil.copytree(ROOT / 'examples' / name,folder,ignore=shutil.ignore_patterns('dist','__pycache__'))
+        shutil.copytree(ROOT / 'scripts/webview_lab/legacy' / name,folder,ignore=shutil.ignore_patterns('dist','__pycache__'))
         path = folder / 'plugin.json'
         doc = json.loads(path.read_bytes())
         doc['version'] = version

@@ -1,0 +1,35 @@
+{
+  "id": "web-json",
+  "version": "1.0.0",
+  "name": "JSON 树形编辑器",
+  "frontend": {
+    "kind": "webview",
+    "entry": "ui/index.html",
+    "mode": "detached",
+    "methods": [
+      "inspect"
+    ]
+  },
+  "resources": [
+    "ui/style.css",
+    "ui/editor.js"
+  ],
+  "commands": [
+    {
+      "id": "open",
+      "title": "JSON 树形编辑器",
+      "keywords": [
+        "/tree"
+      ],
+      "match": {
+        "attachments": {
+          "max": 0
+        }
+      }
+    }
+  ],
+  "backend": {
+    "runtime": "python",
+    "entry": "editor.py"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "id": "web-tools",
+  "name": "文本工具箱",
+  "version": "1.0.0",
+  "frontend": {"kind": "webview", "entry": "ui/index.html", "mode": "detached"},
+  "resources": ["ui/app.js", "ui/style.css"],
+  "windows": [
+    {"id": "json", "title": "JSON 工具", "width": 720, "height": 510},
+    {"id": "base64", "title": "Base64 编码", "width": 540, "height": 390, "instance": "single"},
+    {"id": "editor", "title": "临时文本", "width": 600, "height": 450, "instance": "multiple"}
+  ],
+  "commands": [
+    {
+      "id": "json-format", "title": "JSON 格式化", "keywords": ["/format"],
+      "window": "json", "route": "/json/format", "match": {"attachments": {"max": 0}}
+    },
+    {
+      "id": "json-compress", "title": "JSON 压缩", "keywords": ["/compact"],
+      "window": "json", "route": "/json/compress", "match": {"attachments": {"max": 0}}
+    },
+    {
+      "id": "base64", "title": "Base64 编码", "keywords": ["/encode"],
+      "window": "base64", "route": "/base64", "match": {"attachments": {"max": 0}}
+    },
+    {
+      "id": "new-text", "title": "新建临时文本", "keywords": ["/note"],
+      "window": "editor", "route": "/editor", "match": {"attachments": {"max": 0}}
+    }
+  ]
+}
