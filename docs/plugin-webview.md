@@ -37,10 +37,11 @@ uv run scripts/aurix_plugin.py pack examples/web-json
 ~~~json
 {
   "id": "web-json",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "JSON 树形编辑器",
   "frontend": {
     "kind": "webview",
+    "style": "default",
     "entry": "ui/index.html",
     "mode": "detached",
     "methods": [
@@ -75,6 +76,7 @@ uv run scripts/aurix_plugin.py pack examples/web-json
 | 字段 | 约定 |
 | --- | --- |
 | frontend.kind、entry、mode | 固定为 webview、ui/index.html、detached。只开放独立窗口 |
+| frontend.style | 可选。新模板使用 `default`。也可用 `minimal`、`custom`。省略保留原有内容样式。详见[窗口与组件](plugin-window-ui.md) |
 | width、height、resizable | 在 frontend 设置默认值，windows 中可逐项覆盖。逻辑宽度 320–3840，默认 900。高度 240–2160，默认 600。默认允许调整大小 |
 | frontend.methods | 最多 32 个不同的方法名，字母开头，最长 64 字节。非空时必须提供 Python 后端，名称对应入口模块的 METHODS |
 | resources | 页面只可访问 ui/ 下声明的 js、css、png、jpg、jpeg、webp、ico。路径使用正斜线与 ASCII 字母、数字、点、下划线或连字符。不要使用隐藏路径、链接、其他 HTML 或目录通配。含入口合计最多 16 MiB |
@@ -93,9 +95,9 @@ uv run scripts/aurix_plugin.py pack examples/web-tools
 
 | 输入 | 窗口 | 内存路由 | 预期结果 |
 | --- | --- | --- | --- |
-| `/format {"a":1}` | json | `/json/format` | 新建窗口，点「格式化」展开文本 |
+| `/format {"a":1}` | json | `/json/format` | 新建窗口，选中「格式化」，点「执行」展开文本 |
 | `/encode 你好` | base64 | `/base64` | 新开窗口，原 JSON 保留 |
-| `/compact` | json | `/json/compress` | 激活原窗口，保留文本，点「压缩」处理 |
+| `/compact` | json | `/json/compress` | 激活原窗口，保留文本，选中「压缩」，点「执行」处理 |
 | `/note 甲`、`/note 乙` | editor | `/editor` | 新开两个编辑器，草稿独立 |
 | `/format {"b":2}` | json | `/json/format` | 四窗满额仍可复用。点「保留当前内容」可拒绝切换 |
 
@@ -163,6 +165,10 @@ async function inspect(text) {
 
 每次重试创建新的 AbortController。也可用 aurix.cancel() 取消当前任务。每个窗口仅允许一项在途调用，等 Promise 结束后再发下一项。参数与结果为 JSON，单条消息包含信封最多 64 KiB。消息队列满时可能关闭会话。将用户文本赋给 textContent，避免拼接 HTML。
 
+## 窗口与组件
+
+独立窗口由宿主绘制无边框标题栏。工具名、插件身份和系统按钮始终在页面之外。内容区只负责业务界面。标题栏、系统关闭及旧窗口替换均支持可选的 `aurix.onBeforeClose()`。详见[默认样式、交互组件与关闭事件](plugin-window-ui.md)。
+
 ## 主题与样式
 
 布局、状态和验收遵循 [UI 开发规范](ui-design.md)。以下变量由宿主设置，插件无需自行复制深色主题。
@@ -182,6 +188,6 @@ DOMContentLoaded 时设置根元素 data-aurix-theme，值为 dark 或 light。C
 
 所有插件合计最多同时保留四个 WebView 窗口，包含正在启动和退出的窗口。满额时可复用已打开的单实例，新增窗口需要等一个实例退出。禁用、重载发生变化的插件、更新、回退、卸载和退出时撤销相关会话。窗口使用临时浏览资料，持久数据应由后端按插件数据约定管理。更新前保存编辑内容，回退只切换代码版本。
 
-宿主只提供本包入口和已校验的内存资源，限制外部导航、内联脚本、弹窗、下载、网络请求、拖放和剪贴板。不要依赖浏览器缓存、远端 CDN 或本地文件 URL。前端没有读取凭据、配置或任意宿主方法的接口。后端只能返回允许页面看到的数据。已知密钥匹配无法识别编码或拆分后的泄露，Python 仍以当前用户权限运行。只安装可信插件。
+宿主只提供本包入口、已校验的内存资源及按模式开放的内置样式，限制外部导航、内联脚本、浏览器新窗口、下载、网络请求、拖放和剪贴板。不要依赖浏览器缓存、远端 CDN 或本地文件 URL。前端没有读取凭据、配置或任意宿主方法的接口。后端只能返回允许页面看到的数据。已知密钥匹配无法识别编码或拆分后的泄露，Python 仍以当前用户权限运行。只安装可信插件。
 
 如果无法打开页面，请检查插件日志、加载器和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。排障时可在启动前设置环境变量 AURIX_DISABLE_WEBVIEW=1 并完全重启应用。此时扫描会报告 WebView 不兼容。移除变量并重启即可恢复。

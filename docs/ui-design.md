@@ -12,10 +12,16 @@
 | 新增原生工具窗口 | [窗口外壳](../src/ui/chrome.rs) 的 `WindowLayout`、SDK 的 `apply_panel_style`、`card`、`field_box`、`primary_button`、`secondary_button` | 复制标题栏、关闭按钮和表单绘制代码 |
 | 新增列表、菜单或提示 | [共用控件](../src/ui/widgets.rs) 的 `icon`、`empty_state`、`menu_style`；[全局样式](../src/ui/mod.rs) 的滚动条与浮层 | 为每个页面单独配置阴影和滚动条 |
 | Python 声明式面板 | [插件交互说明](plugin-development.md#声明式布局与实时更新) 的 `tone`、`size`、`gap`、`padding`、`weight` | 从后端指定 RGB、固定屏幕坐标或自行模拟原生窗口 |
-| WebView 独立窗口 | [主题变量和事件](plugin-webview.md#主题与样式)、[JSON 示例](../examples/web-json/ui/style.css) | 固定深色文字或背景、只在加载时缓存颜色 |
+| WebView 独立窗口 | [宿主外壳、内置 CSS 与交互组件](plugin-window-ui.md)、[主题变量和事件](plugin-webview.md#主题与样式)、[JSON 示例](../examples/web-json/ui/style.css) | 固定深色文字或背景、只在加载时缓存颜色 |
 | Windows 自绘截图层 | [原生颜色转换](../src/platform/capture/surface.rs) 和现有 DPI 换算 | 在 GDI 代码里重复维护品牌色，或对 egui 尺寸再乘缩放率 |
 
 宿主专用组件有模块可见性限制。外部 Rust 插件使用 SDK 公共接口；多个界面确实需要同一新组件时，再提取到相应共享层。
+
+## 插件窗口外壳
+
+原生工具和 WebView 共用 SDK 的 `WINDOW_HEADER`、`WINDOW_BUTTON_WIDTH`、`WINDOW_BUTTON_HEIGHT`，对应 48、34、28 逻辑像素。WebView 由[独立窗口宿主](../src/plugins/webview/shell.rs)负责绘制身份、标题和按钮，固定尺寸窗口省略最大化按钮。窗口圆角和阴影由系统合成，外壳初始化失败时保留系统标题栏。网页不要模拟窗口操作或再扣除标题栏高度。
+
+[基础样式](../src/plugins/webview/base.css)、[控件样式](../src/plugins/webview/controls.css)和[浮层样式](../src/plugins/webview/overlay.css)跟随宿主主题。业务样式仅维护特殊布局。在 `default` 下先使用原生标签，再按需绑定 `aurix.ui`。控件保留名称、焦点与键盘交互。确认弹窗的取消操作应始终可见。
 
 ## 颜色和层次
 
