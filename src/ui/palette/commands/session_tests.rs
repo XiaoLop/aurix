@@ -184,7 +184,10 @@ fn only_a_current_empty_success_completes_the_command() {
         (TaskEvent::Result("value".into()), false, false),
         (TaskEvent::Cancelled, false, false),
         (TaskEvent::Error("failed".into()), false, false),
+        (TaskEvent::Error("stale".into()), true, false),
     ] {
+        let failed = matches!(&event, TaskEvent::Error(_)) && !edited;
+        let cancelled = matches!(&event, TaskEvent::Cancelled) && !edited;
         let (task, sender) = Task::channel("test".into(), ctx.clone());
         let target = CommandTarget {
             id: registry.command_id("probe", "run"),
@@ -194,6 +197,7 @@ fn only_a_current_empty_success_completes_the_command() {
         };
         let mut commands = Commands {
             task: Some(Running { task, target }),
+            status: Some(Status::Running("running".into())),
             ..Default::default()
         };
         sender.send(event);
@@ -202,6 +206,12 @@ fn only_a_current_empty_success_completes_the_command() {
         }
         assert_eq!(commands.poll(&registry, &ctx), complete);
         assert!(!commands.poll(&registry, &ctx));
+        assert_eq!(matches!(commands.feedback, Some(Feedback::CommandError(_))), failed);
+        assert_eq!(matches!(commands.feedback, Some(Feedback::Info(_))), cancelled);
+        if failed || cancelled {
+            assert!(!commands.has_panel());
+            assert_eq!(commands.task_height(), 0.0);
+        }
     }
 }
 

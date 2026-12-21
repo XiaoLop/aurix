@@ -181,6 +181,8 @@ pub(super) enum Icon {
     Search,
     Plus,
     Close,
+    Alert,
+    Info,
     Code,
     Terminal,
     Computer,
@@ -300,6 +302,16 @@ pub(super) fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color
         Icon::Plus => {
             line(&[(5.0, 12.0), (19.0, 12.0)]);
             line(&[(12.0, 5.0), (12.0, 19.0)]);
+        }
+        Icon::Alert | Icon::Info => {
+            painter.circle_stroke(center, 9.5 * unit, stroke);
+            let (start, end, dot) = if matches!(icon, Icon::Alert) {
+                (7., 13., 16.5)
+            } else {
+                (11., 17., 7.5)
+            };
+            line(&[(12., start), (12., end)]);
+            painter.circle_filled(point(12., dot), 1.25 * unit, color);
         }
         Icon::Close => {
             line(&[(5.0, 5.0), (19.0, 19.0)]);

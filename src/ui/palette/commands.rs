@@ -22,6 +22,7 @@ use crate::{
 };
 
 use super::super::preview::Preview as PendingPreview;
+use super::feedback::Feedback;
 use super::plugin_panel::{CommandTarget, DeclarativePanelUi};
 
 pub const TASK_HEIGHT: f32 = 146.0;
@@ -41,7 +42,7 @@ pub struct Commands {
     attachments: Vec<Preview>,
     attachment_revision: u64,
     window_context: Option<WindowContext>,
-    notice: Option<String>,
+    pub(super) feedback: Option<Feedback>,
     task: Option<Running>,
     status: Option<Status>,
     embedded: Option<Session>,
@@ -319,8 +320,6 @@ struct Preview {
 enum Status {
     Running(String),
     Result(String),
-    Notice(String),
-    Error(String),
 }
 
 impl Commands {
@@ -376,7 +375,6 @@ impl Commands {
             session.close(registry, ctx);
         }
         self.invalidate_result();
-        self.notice = None;
         self.attachments.clear();
         self.attachment_revision += 1;
     }
@@ -384,13 +382,14 @@ impl Commands {
     // Each invocation owns a separate receiver. Dropping it cancels the old task
     // and prevents late results from applying even if the same text is typed again.
     pub(super) fn invalidate_result(&mut self) {
+        self.feedback = None;
         self.result_owner = None;
         self.task = None;
         self.status = None;
     }
 
     pub(super) fn set_notice(&mut self, text: String) {
-        self.notice = Some(text);
+        self.feedback = Some(Feedback::Error(text));
     }
 
     pub fn attachments(&self) -> Vec<&Attachment> {
@@ -437,11 +436,10 @@ impl Commands {
     pub fn pop_attachment(&mut self) -> bool {
         let removed = self.attachments.pop().is_some();
         self.attachment_revision += u64::from(removed);
+        if removed {
+            self.feedback = None;
+        }
         removed
-    }
-
-    pub fn attachment_height(&self) -> f32 {
-        if self.notice.is_some() { 22.0 } else { 0.0 }
     }
 
     pub fn task_height(&self) -> f32 {
@@ -450,20 +448,18 @@ impl Commands {
         }
         match &self.status {
             None => 0.0,
-            Some(Status::Running(_) | Status::Notice(_)) => 64.0,
+            Some(Status::Running(_)) => 64.0,
             Some(Status::Result(text))
                 if !text.contains('\n') && text.chars().take(70).count() < 70 =>
             {
                 64.0
             }
-            Some(Status::Error(_)) => 100.0,
             Some(Status::Result(_)) => TASK_HEIGHT,
         }
     }
 
     pub fn has_panel(&self) -> bool {
-        self.embedded.is_some()
-            || matches!(self.status, Some(Status::Running(_) | Status::Result(_)))
+        self.embedded.is_some() || self.status.is_some()
     }
 
     pub(super) fn query_editor(&self) -> Option<QueryEditor> {
@@ -504,7 +500,7 @@ impl Commands {
         session.attachment_revision = self.attachment_revision;
         if registry.authorize(&session.target.id).is_err() ||
             (self.attachments.iter().any(|a|matches!(a.attachment, Attachment::File(_)|Attachment::Image(_))) && !registry.permits(&session.target.id,"files.read")) {
-            self.notice=Some("请在插件设置中确认权限。".into());
+            self.set_notice("请在插件设置中确认权限。".into());
             return;
         }
         let attachments: Vec<_> = self
@@ -528,12 +524,11 @@ impl Commands {
         let attachment = match attachment {
             Ok(attachment) => attachment,
             Err(error) => {
-                self.notice = Some(error);
+                self.set_notice(error);
                 ctx.request_repaint();
                 return false;
             }
         };
-        self.notice = None;
         self.attachments.clear();
         self.invalidate_result();
         self.attachments.push(Preview {
@@ -568,24 +563,6 @@ impl Commands {
                 item.pending = None;
             }
         }
-    }
-
-    pub fn draw_attachments(&mut self, ui: &mut Ui) -> bool {
-        if let Some(notice) = &self.notice {
-            let dismiss = ui
-                .horizontal(|ui| {
-                    let dismiss = ui.small_button("×").on_hover_text("关闭提示").clicked();
-                    ui.add(egui::Label::new(notice).truncate())
-                        .on_hover_text(notice);
-                    dismiss
-                })
-                .inner;
-            if dismiss {
-                self.notice = None;
-                return true;
-            }
-        }
-        false
     }
 
     pub fn open_tool(&mut self, registry: &Registry, key: &str, ctx: &Context) -> bool {
@@ -633,6 +610,7 @@ impl Commands {
         if self.task.is_some() || self.embedded.is_some() {
             return None;
         }
+        self.feedback = None;
         if let Err(error)=registry.authorize(&id){self.set_notice(error);return None;}
         if self.attachments().iter().any(|a|matches!(a,Attachment::File(_)|Attachment::Image(_))) && !registry.permits(&id,"files.read"){
             self.set_notice("请在插件设置中授权文件读取。".into());return None;
@@ -695,7 +673,7 @@ impl Commands {
                 self.task = Some(Running { task, target });
                 self.status = Some(Status::Running("正在启动命令…".into()));
             }
-            Err(error) => self.status = Some(Status::Error(error)),
+            Err(error) => self.feedback = Some(Feedback::CommandError(error)),
         }
         ctx.request_repaint();
         self.task.as_ref().map(|_| PanelMode::Embedded)
@@ -713,7 +691,7 @@ impl Commands {
             if !matches!(event, Err(std::sync::mpsc::TryRecvError::Empty)) {
                 ctx.request_repaint();
             }
-            let status = match event {
+            let outcome = match event {
                 Ok(TaskEvent::Progress(message)) => {
                     self.status = Some(Status::Running(message));
                     continue;
@@ -735,20 +713,21 @@ impl Commands {
                     self.embedded = Some(session);
                     return false;
                 }
-                Ok(TaskEvent::Result(text)) => Status::Result(text),
-                Ok(TaskEvent::Error(message)) => Status::Error(message),
-                Ok(TaskEvent::Cancelled) => Status::Notice("任务已取消。".into()),
+                Ok(TaskEvent::Result(text)) => Ok(text),
+                Ok(TaskEvent::Error(message)) => Err(Feedback::CommandError(message)),
+                Ok(TaskEvent::Cancelled) => Err(Feedback::Info("任务已取消。".into())),
                 Err(std::sync::mpsc::TryRecvError::Empty) => return false,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Status::Error("命令执行已意外停止。".into())
+                    Err(Feedback::CommandError("命令执行已意外停止。".into()))
                 }
             };
             self.task = None;
-            if matches!(&status, Status::Result(text) if text.is_empty()) {
-                self.status = None;
-                return true;
+            self.status = None;
+            match outcome {
+                Ok(text) if text.is_empty() => return true,
+                Ok(text) => self.status = Some(Status::Result(text)),
+                Err(feedback) => self.feedback = Some(feedback),
             }
-            self.status = Some(status);
             return false;
         }
     }
@@ -799,22 +778,13 @@ impl Commands {
                         directive = UiDirective::CopyAndClose(text.clone());
                     }
                 }
-                Status::Notice(_) => {
-                    ui.label("已取消");
-                }
-                Status::Error(_) => {
-                    ui.label("执行失败");
-                }
             }
             if self.task.is_none() && ui.small_button("关闭").clicked() {
                 dismiss = true;
             }
         });
         let text = match status {
-            Status::Running(text)
-            | Status::Result(text)
-            | Status::Notice(text)
-            | Status::Error(text) => text,
+            Status::Running(text) | Status::Result(text) => text,
         };
         egui::ScrollArea::vertical()
             .id_salt("palette-task")

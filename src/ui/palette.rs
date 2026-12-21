@@ -1,5 +1,6 @@
 mod app_icons;
 mod commands;
+mod feedback;
 mod plugin_panel;
 mod responsive;
 mod search_templates;
@@ -36,6 +37,7 @@ use app_icons::AppIcons;
 use aurix_plugin_sdk::UiDirective;
 use commands::Commands;
 use commands::FrameInput;
+use feedback::Feedback;
 use responsive::ResponsiveCommands;
 use search_templates::{SearchMatch, SearchTemplates};
 
@@ -230,7 +232,7 @@ impl Candidate<'_> {
                 (result, result, Icon::plugin(command.icon), command.title, CYAN)
             }
             Self::Responsive(command, Err(error)) => {
-                (error, error, Icon::plugin(command.icon), command.title, CORAL)
+                (command.title, error, Icon::Alert, "预览失败", CORAL)
             }
             Self::Capture(mode) => (
                 mode.title(),
@@ -333,7 +335,11 @@ impl Palette {
                 report.diagnostics.len()
             )
         };
-        self.commands.set_notice(message);
+        self.commands.feedback = Some(if report.applied {
+            Feedback::Info(message)
+        } else {
+            Feedback::Error(message)
+        });
     }
 
     pub fn cancel_context(&mut self) -> bool {
@@ -875,7 +881,10 @@ impl Palette {
                 if selected.is_none() {
                     self.selected_key = None;
                 }
-                let attachment_height = self.commands.attachment_height();
+                let width = (PILL_WIDTH + (FULL_WIDTH - PILL_WIDTH) * morph).max(PILL_WIDTH);
+                let banner = self.commands.feedback.as_ref()
+                    .map(|message| message.layout(ui.painter(), width - 32.0));
+                let feedback_height = banner.as_ref().map_or(0.0, |banner| banner.height() + 8.0);
                 let task_height = self.commands.task_height();
                 let task_padding = if task_height > 0.0 {
                     PANEL_BOTTOM_PADDING
@@ -883,14 +892,14 @@ impl Palette {
                     0.0
                 };
                 let help_height = if self.help_open { HELP_HEIGHT } else { 0.0 };
-                let base_height = Self::target_height(results.len()) + help_height;
+                let base_height = Self::target_height(results.len()) + help_height + feedback_height;
 
                 let anim_time = if reduce_motion {
                     0.
                 } else {
                     aurix_plugin_sdk::theme::PANEL_MS as f32 / 1000.
                 };
-                let target_h = base_height + attachment_height + task_height + task_padding;
+                let target_h = base_height + task_height + task_padding;
                 let panel_h =
                     ctx.animate_value_with_time(Id::new("palette-height"), target_h, anim_time);
                 // Keep transparent space outside the island from covering windows behind it.
@@ -898,7 +907,6 @@ impl Palette {
                 let list_alpha =
                     ctx.animate_bool_with_time(Id::new("palette-list-alpha"), show_list, anim_time);
 
-                let width = (PILL_WIDTH + (FULL_WIDTH - PILL_WIDTH) * morph).max(PILL_WIDTH);
                 let height = (PILL_HEIGHT + (panel_h - PILL_HEIGHT) * morph).max(PILL_HEIGHT);
                 let island = Rect::from_center_size(
                     pos2(bounds.center().x, bounds.top() + 10.0 + height * 0.5),
@@ -1068,7 +1076,7 @@ impl Palette {
                                 if help_height > 0.0 {
                                     draw_help(
                                         &bp,
-                                        search.left_bottom() + vec2(0.0, 7.0),
+                                        search.left_bottom() + vec2(0.0, 7.0 + feedback_height),
                                         search.width(),
                                     );
                                 }
@@ -1244,21 +1252,6 @@ impl Palette {
                                 ctx.request_repaint();
                             }
 
-                            if visible_body && attachment_height > 0.0 {
-                                let rect = Rect::from_min_size(
-                                    pos2(island.left() + 16.0, island.top() + 99.0 + help_height),
-                                    vec2((island.width() - 32.0).max(80.0), attachment_height),
-                                );
-                                let dismissed = body_ui
-                                    .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-                                        ui.set_clip_rect(rect.intersect(body_rect));
-                                        self.commands.draw_attachments(ui)
-                                    })
-                                    .inner;
-                                if dismissed {
-                                    ctx.request_repaint();
-                                }
-                            }
                             if visible_body && has_query {
                                 let bp = body_ui.painter().clone();
                                 let clear_rect = Rect::from_center_size(
@@ -1284,6 +1277,15 @@ impl Palette {
 
                             if inputs_changed {
                                 self.commands.invalidate_result();
+                            } else if visible_body && let Some(banner) = banner
+                                && banner.show(
+                                    body_ui, search.left_bottom() + vec2(0.0, 8.0),
+                                    search.width(), enabled && body_alpha > 0.6,
+                                )
+                            {
+                                self.commands.feedback = None;
+                                input.request_focus();
+                                ctx.request_repaint();
                             }
                             let committed = enabled && !ime_blocks_navigation;
                             if showing_panel && committed {
@@ -1295,7 +1297,7 @@ impl Palette {
 
                             if visible_body && show_list && list_alpha > 0.02 {
                                 let footer_y =
-                                    island.top() + base_height + attachment_height - FOOTER_HEIGHT;
+                                    island.top() + base_height - FOOTER_HEIGHT;
                                 let list_clip = Rect::from_min_max(
                                     body_rect.min,
                                     pos2(body_rect.right(), footer_y.min(body_rect.bottom())),
@@ -1323,7 +1325,7 @@ impl Palette {
                                                         island.top()
                                                             + ROW_TOP_OFFSET
                                                             + help_height
-                                                            + attachment_height,
+                                                            + feedback_height,
                                                     ),
                                                     vec2(
                                                         (island.width() - 32.0).max(80.0),
@@ -1368,7 +1370,8 @@ impl Palette {
                                                     }
                                                     let (name, description, row_icon, kind, tint) =
                                                         result.row();
-                                                    let (name, description) = if matches!(result, Candidate::Responsive(..)) {
+                                                    let preview_error = matches!(result, Candidate::Responsive(_, Err(_)));
+                                                    let (name, description) = if matches!(result, Candidate::Responsive(_, Ok(_))) {
                                                         (responsive::preview_text(name), responsive::excerpt(description, 400))
                                                     } else {
                                                         (Cow::Borrowed(name), Cow::Borrowed(description))
@@ -1385,12 +1388,15 @@ impl Palette {
                                                                 row,
                                                                 &name,
                                                                 enabled && !inputs_changed,
-                                                                selected,
+                                                                selected && !preview_error,
                                                                 10,
                                                             )
                                                             .on_hover_text(description.as_ref())
                                                         })
                                                         .inner;
+                                                    if preview_error {
+                                                        feedback::surface(&rp, row, CORAL, selected);
+                                                    }
                                                     if response.drag_started_by(egui::PointerButton::Primary) {
                                                         self.drag = result.payload(registry);
                                                     }
@@ -1409,6 +1415,9 @@ impl Palette {
                                                     if response.clicked() {
                                                         self.selected = index;
                                                         self.selected_key = Some(result.key());
+                                                        if preview_error || matches!(result, Candidate::Command(_)) {
+                                                            input.request_focus();
+                                                        }
                                                         if let Some(prefix) = result.prefill_prefix() {
                                                             prefill_prefix = Some(prefix);
                                                         } else {
@@ -1466,7 +1475,7 @@ impl Palette {
                                                     }
                                                     draw_result_text(
                                                         &rp, row, name_left, &name, &description, kind,
-                                                        matches!(result, Candidate::Responsive(..)),
+                                                        result,
                                                     );
                                                 }
                                                 if let Some(prefix) = prefill_prefix {
@@ -1532,7 +1541,7 @@ impl Palette {
                                 let rect = Rect::from_min_size(
                                     pos2(
                                         island.left() + 16.0,
-                                        island.top() + base_height + attachment_height,
+                                        island.top() + base_height,
                                     ),
                                     vec2((island.width() - 32.0).max(80.0), task_height),
                                 );
@@ -1810,11 +1819,13 @@ impl Palette {
 
 fn draw_result_text(
     painter: &Painter, row: Rect, left: f32, name: &str, description: &str, kind: &str,
-    preview: bool,
+    result: &Candidate<'_>,
 ) {
     let y = row.center().y;
-    let detail = description.lines().next().unwrap_or_default().trim();
-    let two_lines = !preview && !detail.is_empty() && detail != name;
+    let detail = description.trim_start().lines().next().unwrap_or_default().trim_end();
+    let preview_error = matches!(result, Candidate::Responsive(_, Err(_)));
+    let two_lines = !matches!(result, Candidate::Responsive(_, Ok(_)))
+        && !detail.is_empty() && detail != name;
     let line = |text: &str, size, color, width, top: Pos2, align: Align2| {
         let mut job = egui::text::LayoutJob::simple_singleline(
             text.to_owned(), FontId::proportional(size), color,
@@ -1828,10 +1839,13 @@ fn draw_result_text(
     let width = right - left - if kind.is_empty() { 0.0 } else { 96.0 };
     line(name, 14.0, TEXT, width, pos2(left, if two_lines { y - 9.0 } else { y }), Align2::LEFT_CENTER);
     if two_lines {
-        line(detail, 12.0, MUTED, width, pos2(left, y + 10.0), Align2::LEFT_CENTER);
+        let detail_width = if preview_error { right - left } else { width };
+        line(detail, 12.0, MUTED, detail_width, pos2(left, y + 10.0), Align2::LEFT_CENTER);
     }
     if !kind.is_empty() {
-        line(kind, 12.0, MUTED, 84.0, pos2(right, y), Align2::RIGHT_CENTER);
+        let color = if preview_error { CORAL } else { MUTED };
+        let top = if preview_error && two_lines { y - 9.0 } else { y };
+        line(kind, 12.0, color, 84.0, pos2(right, top), Align2::RIGHT_CENTER);
     }
 }
 
@@ -2627,6 +2641,54 @@ mod tests {
     }
 
     #[test]
+    fn inline_error_resizes_and_dismisses_without_losing_the_draft() {
+        let ctx = Context::default();
+        let registry = registry();
+        let mut palette = Palette { query: "json".into(), ..Default::default() };
+        let render = |palette: &mut Palette, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 540.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                assert!(palette.draw(ctx, &registry, &[], 1., 1., 0., true, false, true).is_none());
+            });
+        };
+        render(&mut palette, vec![]);
+        let base = palette.viewport_height();
+        palette.commands.feedback = Some(Feedback::CommandError("连接超时".into()));
+        render(&mut palette, vec![]);
+        let short = palette.viewport_height();
+        assert!(short > base && short < base + 80.0);
+        palette.commands.feedback = Some(Feedback::CommandError("连接超时\n".repeat(30)));
+        render(&mut palette, vec![]);
+        assert!(palette.viewport_height() > short);
+        assert!(palette.viewport_height() <= base + 104.0);
+        assert_eq!(palette.commands.task_height(), 0.0);
+
+        let pos = pos2(532.0, 131.0);
+        for pressed in [true, false] {
+            render(&mut palette, vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        assert!(palette.commands.feedback.is_none());
+        assert!(palette.is_focused(&ctx));
+        assert_eq!(palette.query, "json");
+        palette.notice("复制失败".into());
+        render(&mut palette, vec![egui::Event::Text("x".into())]);
+        assert!(palette.commands.feedback.is_none());
+        assert!(palette.query.contains('x'));
+    }
+
+    #[test]
     fn selecting_json_by_name_prefills_the_command_before_pasting() {
         let registry = registry();
         let ctx = Context::default();
@@ -3210,6 +3272,8 @@ mod tests {
                 Ok("#AABBCC  ·  rgb(170, 187, 204)  ·  hsl(210, 25.0%, 73.3%)"),
             ),
             ("/json {,}", Err("JSON 格式无效")),
+            (r#"/json {name:123}"#, Err("第 1 行第 2 列")),
+            ("/json {\n  \"a\" 1}", Err("第 2 行第 7 列")),
         ];
         for (query, expected) in cases {
             palette.query = query.into();
@@ -3253,6 +3317,12 @@ mod tests {
                 Err(message) => {
                     assert!(preview.unwrap_err().contains(message), "{query}");
                     assert!(action.is_none());
+                    let results = palette.results(&registry, &[]);
+                    let (title, detail, icon, label, tint) = results[0].row();
+                    assert_eq!((title, label, tint), ("JSON 格式化", "预览失败", CORAL));
+                    assert!(detail.contains(message));
+                    assert!(matches!(icon, Icon::Alert));
+                    assert!(palette.commands.feedback.is_none());
                 }
             }
             assert_eq!(palette.query, query);
@@ -3812,7 +3882,7 @@ mod tests {
             .map(|chip| chip.caption)
             .collect::<Vec<_>>();
         assert_eq!(captions, ["two.pdf"]);
-        assert_eq!(palette.commands.attachment_height(), 0.0);
+        assert!(palette.commands.feedback.is_none());
         assert_eq!(palette.commands.attachments().len(), 1);
     }
 

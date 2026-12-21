@@ -157,6 +157,16 @@ def format_json(payload):
 
     try:
         json.loads(payload, parse_int=str, parse_float=str, parse_constant=invalid_constant)
+    except json.JSONDecodeError as error:
+        hint = {
+            "Expecting property name enclosed in double quotes": "请检查属性名的双引号和逗号。",
+            "Expecting ':' delimiter": "属性名后需要冒号。",
+            "Expecting ',' delimiter": "请检查逗号或右括号是否缺失。",
+            "Expecting value": "请检查是否缺少值或多写了逗号。",
+            "Unterminated string starting at": "字符串缺少结束双引号。",
+            "Extra data": "请只输入一个 JSON 值。",
+        }.get(error.msg, "请检查括号、引号和逗号。")
+        raise PluginError(f"JSON 格式无效（第 {error.lineno} 行第 {error.colno} 列）。{hint}") from None
     except (ValueError, RecursionError):
         raise PluginError("JSON 格式无效，请检查括号、引号和逗号。") from None
 
