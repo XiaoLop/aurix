@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>文本工具箱</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>文本工具箱</h1>
+    <button id="apply" hidden></button>
+  </header>
+  <textarea aria-label="编辑文本" spellcheck="false"></textarea>
+  <footer>
+    <output aria-live="polite"></output>
+    <span id="choice" hidden>
+      <button id="keep">保留当前内容</button>
+      <button id="replace">替换内容</button>
+    </span>
+  </footer>
+</body>
+</html>

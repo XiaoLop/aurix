@@ -223,7 +223,28 @@ struct Manifest {
     frontend: Frontend,
     #[serde(default)]
     backend: Backend,
+    windows: Option<Vec<WebWindow>>,
     commands: Vec<Declaration>,
+}
+
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum InstancePolicy {
+    #[default]
+    Single,
+    Multiple,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct WebWindow {
+    id: String,
+    title: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    resizable: Option<bool>,
+    #[serde(default)]
+    instance: InstancePolicy,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -293,6 +314,8 @@ pub enum Trigger {
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Declaration {
+    window: Option<String>,
+    route: Option<String>,
     #[serde(rename = "shortTitle")]
     short_title: Option<String>,
     icon: Option<PathBuf>,

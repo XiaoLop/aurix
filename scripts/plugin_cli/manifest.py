@@ -128,8 +128,15 @@ def manifest(data):
                 raise ValueError(f"minAppVersion 高于当前宿主 {APP}")
     if "homepage" in doc and not urlsplit(doc["homepage"]).hostname:
         raise ValueError("homepage 缺少主机名")
+    windows = set()
+    for i, window in enumerate(doc.get("windows", [])):
+        if window["id"] in windows or not re.fullmatch(r"[A-Za-z0-9_-]+", window["id"]):
+            raise ValueError(f"windows[{i}].id 无效或重复")
+        windows.add(window["id"])
     ids = set()
     for i, cmd in enumerate(doc["commands"]):
+        if windows and cmd["window"] not in windows:
+            raise ValueError(f"commands[{i}].window 找不到窗口")
         if cmd["id"] in ids:
             raise ValueError(f"commands[{i}].id 重复")
         ids.add(cmd["id"])

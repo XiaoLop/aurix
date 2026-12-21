@@ -244,6 +244,12 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
         let _apartment = Apartment;
         let frame = frame(win)?;
         let hwnd = frame.0;
+        if win.init.get("windowId").is_some() {
+            let area = crate::platform::WorkArea::for_cursor(hwnd.0);
+            let bounds = area.logical();
+            let size = eframe::egui::vec2(win.width as f32, win.height as f32).min(bounds.size());
+            area.place(hwnd.0, bounds.center() - size * 0.5, Some(size));
+        }
         if SetTimer(Some(hwnd), 1, 50, None) == 0 {
             return Err("无法初始化窗口计时器".into());
         }
@@ -332,6 +338,17 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
                     let Ok(message) = win.outgoing.try_recv() else {
                         break;
                     };
+                    if message["kind"] == "activate" {
+                        if IsIconic(hwnd).as_bool() {
+                            let _ = ShowWindow(hwnd, SW_RESTORE);
+                        }
+                        if SetForegroundWindow(hwnd).as_bool() {
+                            let _ = ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                        } else {
+                            let _ = FlashWindow(hwnd, true);
+                        }
+                        continue;
+                    }
                     web.PostWebMessageAsJson(&HSTRING::from(message.to_string()))?;
                 }
             }

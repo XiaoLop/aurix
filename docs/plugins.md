@@ -179,6 +179,7 @@ settings = get_settings()  # 只读映射，多选返回元组
 | 字段 | 取值和行为 |
 | --- | --- |
 | `frontend.kind` | `webview` 使用 ui/index.html，只支持 detached。`declarative` 接收 Python `view`。 `native_rust` 需要已静态注册的 `uiId`。 `none` 用于直接返回文本的 Python 命令。 |
+| `windows`、`commands[].window`、`commands[].route` | WebView 可用单 HTML 入口声明[多个窗口和内存路由](plugin-webview.md#多窗口和内存路由)，支持单实例复用和多实例。 |
 | `frontend.mode` | 原生 UI 可使用 `embedded`、`detached` 或默认的 `embedded_or_detached`。 |
 | `frontend.width`、`height`、`resizable` | 原生独立窗口可指定正整数逻辑尺寸，受工作区限制。默认使用 UI 建议尺寸并允许缩放。 |
 | `backend.timeout`、`idleTimeout` | Python 请求超时 1–300 秒，默认 60 秒。空闲回收 0–1800 秒，默认 300 秒，0 表示每次完成后回收。 |

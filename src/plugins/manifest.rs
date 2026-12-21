@@ -113,6 +113,7 @@ pub(super) fn parse(bytes: &[u8], id: &mut Option<String>) -> Result<Manifest, S
             }
         }
     }
+    validate_windows(&m)?;
     capability::validate(&m)?;
     preferences::validate(&m.settings, &m.permissions)?;
     if !aurix_plugin_sdk::valid_plugin_id(&m.id) {
@@ -137,6 +138,52 @@ pub(super) fn parse(bytes: &[u8], id: &mut Option<String>) -> Result<Manifest, S
         return Err("homepage: 需要 HTTPS URL".into());
     }
     Ok(m)
+}
+
+fn validate_windows(m: &Manifest) -> Result<(), String> {
+    let mut ids = HashSet::new();
+    if let Some(windows) = &m.windows {
+        if windows.is_empty() || !matches!(m.frontend, Frontend::Webview { .. }) {
+            return Err("windows: 仅 WebView 支持，至少声明一个窗口".into());
+        }
+        for (i, w) in windows.iter().enumerate() {
+            if !valid_id(&w.id) || !ids.insert(w.id.as_str()) {
+                return Err(format!("windows[{i}].id: 无效或重复"));
+            }
+            if w.title
+                .as_ref()
+                .is_some_and(|t| t.trim().is_empty() || t.contains('\0'))
+            {
+                return Err(format!("windows[{i}].title: 无效标题"));
+            }
+            if w.width.is_some_and(|v| !(320..=3840).contains(&v))
+                || w.height.is_some_and(|v| !(240..=2160).contains(&v))
+            {
+                return Err(format!("windows[{i}]: 无效窗口尺寸"));
+            }
+        }
+    }
+    for (i, c) in m.commands.iter().enumerate() {
+        if m.windows.is_none() {
+            if c.window.is_some() || c.route.is_some() {
+                return Err(format!("commands[{i}]: window 和 route 需要声明 windows"));
+            }
+            continue;
+        }
+        if !c.window.as_deref().is_some_and(|id| ids.contains(id)) {
+            return Err(format!("commands[{i}].window: 缺少窗口或引用不存在"));
+        }
+        if !c.route.as_deref().is_some_and(|route| {
+            route == "/"
+                || (route.len() <= 256
+                    && route
+                        .strip_prefix('/')
+                        .is_some_and(|path| path.split('/').all(valid_id)))
+        }) {
+            return Err(format!("commands[{i}].route: 需要有效的内存路由"));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn web_path(name: &str) -> bool {

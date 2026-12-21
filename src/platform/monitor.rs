@@ -87,7 +87,7 @@ impl WorkArea {
         )
     }
 
-    pub(super) fn place(self, window: HWND, position: Pos2, size: Option<Vec2>) {
+    pub(crate) fn place(self, window: HWND, position: Pos2, size: Option<Vec2>) {
         let mut current = RECT::default();
         if unsafe { GetWindowRect(window, &mut current) } == 0 {
             return;

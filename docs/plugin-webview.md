@@ -75,10 +75,69 @@ uv run scripts/aurix_plugin.py pack examples/web-json
 | 字段 | 约定 |
 | --- | --- |
 | frontend.kind、entry、mode | 固定为 webview、ui/index.html、detached。只开放独立窗口 |
-| width、height、resizable | 均在 frontend 内。逻辑宽度 320–3840，默认 900。高度 240–2160，默认 600。默认允许调整大小 |
+| width、height、resizable | 在 frontend 设置默认值，windows 中可逐项覆盖。逻辑宽度 320–3840，默认 900。高度 240–2160，默认 600。默认允许调整大小 |
 | frontend.methods | 最多 32 个不同的方法名，字母开头，最长 64 字节。非空时必须提供 Python 后端，名称对应入口模块的 METHODS |
 | resources | 页面只可访问 ui/ 下声明的 js、css、png、jpg、jpeg、webp、ico。路径使用正斜线与 ASCII 字母、数字、点、下划线或连字符。不要使用隐藏路径、链接、其他 HTML 或目录通配。含入口合计最多 16 MiB |
 | commands | 页面收到命令 ID 和最多 8 KiB 的查询文本。请设置 match.attachments.max 为 0，当前不传附件或活动窗口信息 |
+
+## 多窗口和内存路由
+
+[文本工具箱](../examples/web-tools/plugin.json) 用一个 `ui/index.html` 提供四条命令。每个窗口独立加载这份入口，各有自己的 JS 环境、内存路由和临时浏览资料。切换工具时不修改地址、不重新加载页面。插件可以用原生 JS 映射、Vue 的 `createMemoryHistory()` 或 React 的内存路由。
+
+~~~powershell
+uv run scripts/aurix_plugin.py validate examples/web-tools
+uv run scripts/aurix_plugin.py pack examples/web-tools
+~~~
+
+关联开发目录或导入生成的包，启用后按下表顺序执行。示例使用临时文本，不会写入文件。JSON 功能使用浏览器的 JSON 解析器，重复键和大整数可能丢失信息。
+
+| 输入 | 窗口 | 内存路由 | 预期结果 |
+| --- | --- | --- | --- |
+| `/format {"a":1}` | json | `/json/format` | 新建窗口，点「格式化」展开文本 |
+| `/encode 你好` | base64 | `/base64` | 新开窗口，原 JSON 保留 |
+| `/compact` | json | `/json/compress` | 激活原窗口，保留文本，点「压缩」处理 |
+| `/note 甲`、`/note 乙` | editor | `/editor` | 新开两个编辑器，草稿独立 |
+| `/format {"b":2}` | json | `/json/format` | 四窗满额仍可复用。点「保留当前内容」可拒绝切换 |
+
+### 声明窗口
+
+在清单顶层增加非空的 `windows` 数组。每个定义必须有插件内唯一的 `id`，使用 ASCII 字母、数字、下划线或连字符。可选的 `title` 默认为插件名，标题栏仍显示插件 ID。窗口不能单独覆盖入口或开放后端方法。
+
+- `instance: "single"` 是默认值。同一插件中指向相同窗口 ID 的命令共用实例，即使路由不同。再次执行会尝试还原窗口并激活它。Windows 限制前台切换时，宿主闪烁窗口提示。
+- `instance: "multiple"` 每次创建新实例。两个实例即使路由相同，也有不同的 `instanceId`。
+- 每条命令同时声明 `window` 和 `route`。前者引用本插件的窗口 ID。后者为最长 256 字符的路径，可用 `/` 或 `/json/format` 这样的静态路径。每段使用与窗口 ID 相同的字符集。不允许空段、点段、查询串、片段和外部网址。输入用 `query` 传递。
+- 省略 `windows` 的旧插件不声明 `window` 或 `route`，重开时仍替换旧窗口。旧宿主会拒绝新字段，分发时请注明需要支持多窗口的宿主版本。降级前先恢复使用旧协议的插件包。
+
+### 首次加载与后续命令
+
+宿主将初始命令注入 `window.aurix`。先渲染初始内容，再注册唯一的 `onCommand` 处理器。注册即通知宿主应用已就绪。初始命令只处理一次，应用启动期间收到的后续命令按序到达。可参考[完整脚本](../examples/web-tools/ui/app.js)。
+
+~~~js
+async function start() {
+    await render(aurix);
+    const unsubscribe = aurix.onCommand(async next => {
+        // 由插件决定保留、替换、询问用户或拒绝。
+        if (!routes.has(next.route)) return false;
+        return await render(next);
+    });
+    return unsubscribe;
+}
+~~~
+
+上例的 `render` 和 `routes` 由应用提供。在入口调用 `start()`。未知路由应显示可恢复的提示。只将路由用作已注册组件的键，不要直接拼接资源路径或后端方法名。
+
+| 接口 | 语义 |
+| --- | --- |
+| `aurix.windowId`、`aurix.instanceId` | 只读的窗口定义 ID 和本次实例 ID。实例 ID 不用于授权 |
+| `aurix.command`、`aurix.query`、`aurix.route` | 最近接受的宿主命令、输入和目标路由。页面内部跳转不会改写这些值 |
+| `aurix.onCommand(handler)` | 返回取消订阅函数。参数是冻结的快照，含上述五个字段和实例内递增的 `deliveryId`。同一路由有新输入时仍会调用 |
+| `true` 或异步返回 `true` | 插件已完成切换，SDK 更新快照并确认。随后触发 `window` 的 `aurix-command` 事件，`event.detail` 为新快照 |
+| `false` | 插件拒绝本次命令，原快照保留，继续接收下一条命令。插件应在修改页面和草稿前作出判断 |
+| 抛出异常、未返回布尔值或没有处理器 | 报告处理失败，原快照保留。宿主不会自动撤销插件自己的 DOM 修改 |
+
+处理器运行期间，`aurix.call()` 仍归属原命令，可用于保存草稿。新命令的后端工作放在 `aurix-command` 事件中。宿主按窗口等待在途调用结束，同插件 Python 请求共用串行 Worker 队列。关窗只取消本实例的任务。
+
+每个单实例窗口可额外排队 8 条命令。初次订阅或单次交付超过 60 秒没有确认时，宿主保留窗口，清空尚未发出的命令，暂停新投递。收到对应的迟到确认后可以再次调用。宿主不会重放结果未知的操作。手动重试前请先检查窗口内容。
 
 ## 页面接口
 
@@ -121,7 +180,7 @@ DOMContentLoaded 时设置根元素 data-aurix-theme，值为 dark 或 light。C
 
 ## 生命周期与限制
 
-同一插件重开会撤销旧会话。最多同时保留四个窗口，包含正在退出的窗口。禁用、重新加载、更新、回退、卸载和退出时撤销相关会话。窗口使用临时浏览资料，持久数据应由后端按插件数据约定管理。更新前保存编辑内容，回退只切换代码版本。
+所有插件合计最多同时保留四个 WebView 窗口，包含正在启动和退出的窗口。满额时可复用已打开的单实例，新增窗口需要等一个实例退出。禁用、重载发生变化的插件、更新、回退、卸载和退出时撤销相关会话。窗口使用临时浏览资料，持久数据应由后端按插件数据约定管理。更新前保存编辑内容，回退只切换代码版本。
 
 宿主只提供本包入口和已校验的内存资源，限制外部导航、内联脚本、弹窗、下载、网络请求、拖放和剪贴板。不要依赖浏览器缓存、远端 CDN 或本地文件 URL。前端没有读取凭据、配置或任意宿主方法的接口。后端只能返回允许页面看到的数据。已知密钥匹配无法识别编码或拆分后的泄露，Python 仍以当前用户权限运行。只安装可信插件。
 

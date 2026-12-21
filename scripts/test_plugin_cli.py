@@ -169,13 +169,29 @@ class DeveloperTools(unittest.TestCase):
                 manifest(json.dumps(data).encode())
 
     def test_published_examples(self):
-        for name in ("uppercase", "local-translate", "panel-demo", "live-form"):
+        for name in ("uppercase", "local-translate", "panel-demo", "live-form", "web-tools"):
             source = ROOT / "examples" / name
             root = self.base / name
-            shutil.copytree(source, root)
+            shutil.copytree(source, root, ignore=shutil.ignore_patterns("dist", "__pycache__"))
             doc, files = payload.directory(root)
             target, _ = archive.pack(root, doc, files)
             self.assertEqual(archive.verify(target), (doc, files))
+
+    def test_window_bindings(self):
+        data = (ROOT / "examples/web-tools/plugin.json").read_bytes()
+        for key, value in (("window", "unknown"), ("route", "//host"), ("route", "/../file"),
+                           ("route", "/json?x"), ("route", "/json#x"), ("route", "/path/")):
+            doc = json.loads(data)
+            doc["commands"][0][key] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                manifest(json.dumps(doc).encode())
+        doc = json.loads(data)
+        doc["windows"][1]["id"] = "json"
+        with self.assertRaisesRegex(ValueError, "重复"):
+            manifest(json.dumps(doc).encode())
+        doc.pop("windows")
+        with self.assertRaises(ValueError):
+            manifest(json.dumps(doc).encode())
 
     def test_webview_templates_roundtrip(self):
         for template in ("webview", "webview-python"):

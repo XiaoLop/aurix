@@ -536,7 +536,10 @@ impl Launcher {
             }
         }
         self.plugins.write().unwrap().collect_crashes();
-        self.plugins.read().unwrap().poll_webviews(ctx);
+        let notices = self.plugins.read().unwrap().poll_webviews(ctx);
+        if !notices.is_empty() {
+            self.palette.notice(notices.join("\n"));
+        }
         self.palette.sync_plugins(&self.plugins.read().unwrap(), ctx);
         let mut pin_request = None;
         for pin in &self.pinned_captures {

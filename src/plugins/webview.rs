@@ -13,11 +13,18 @@ use std::{
     time::Duration,
 };
 mod browser;
+mod delivery;
+use delivery::Delivery;
 pub(crate) mod process;
 #[cfg(test)]
 mod tests;
 
 const MAX: usize = 65536;
+
+fn guid() -> Result<String, String> {
+    let id = unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(|e| e.to_string())?;
+    Ok(format!("{:032x}", id.to_u128()))
+}
 
 // Serialize the native palette once per window. The bridge switches palettes locally.
 fn web_theme() -> Value {
@@ -66,6 +73,7 @@ struct Window {
 }
 struct Panel {
     command: CommandId,
+    delivery: Option<Delivery>,
     token: String,
     last: u32,
     task: Option<(u32, RpcTask)>,
@@ -94,7 +102,7 @@ impl Panel {
             self.close();
         }
     }
-    fn poll(&mut self, registry: &Registry, ctx: &Context) {
+    fn poll(&mut self, registry: &Registry, ctx: &Context, notices: &mut Vec<String>) {
         let Ok((plugin, _)) = registry.command(&self.command) else {
             return self.close();
         };
@@ -114,6 +122,18 @@ impl Panel {
                 break;
             };
             if req.session != self.token || req.id == 0 {
+                continue;
+            }
+            if matches!(
+                req.method.as_str(),
+                "$ready" | "$accept" | "$reject" | "$failed"
+            ) {
+                if let Some(delivery) = &mut self.delivery
+                    && let Some(reason) =
+                        delivery.acknowledge(req.id, &req.method, &mut self.command)
+                {
+                    notices.push(format!("{} · {reason}", plugin.manifest.name));
+                }
                 continue;
             }
             if req.method == "$cancel" {
@@ -160,6 +180,16 @@ impl Panel {
             }
             self.send(id, kind, data);
         }
+        if self.task.is_none()
+            && let Some(data) = self.delivery.as_mut().and_then(Delivery::next)
+        {
+            self.send(0, "command", data);
+        }
+        if let Some(delivery) = &mut self.delivery
+            && let Some(reason) = delivery.check_timeout(ctx)
+        {
+            notices.push(format!("{} · {reason}", plugin.manifest.name));
+        }
         if self.task.is_some() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
@@ -187,15 +217,17 @@ impl Panels {
     }
 }
 impl Registry {
-    pub fn poll_webviews(&self, ctx: &Context) {
+    pub fn poll_webviews(&self, ctx: &Context) -> Vec<String> {
+        let mut notices = Vec::new();
         let mut panels = self.webviews.0.lock().unwrap();
         panels.retain_mut(|p| {
             if p.thread.is_finished() {
                 return false;
             }
-            p.poll(self, ctx);
+            p.poll(self, ctx, &mut notices);
             true
         });
+        notices
     }
     pub fn open_webview(
         &self,
@@ -204,7 +236,7 @@ impl Registry {
         has_attachments: bool,
         ctx: &Context,
     ) -> Result<bool, String> {
-        let (plugin, _) = self.command(id)?;
+        let (plugin, command) = self.command(id)?;
         let m = &plugin.manifest;
         let Frontend::Webview {
             width,
@@ -223,17 +255,34 @@ impl Registry {
         if query.len() > 8192 {
             return Err("WebView 输入最多为 8 KiB".into());
         }
+        let target = m.windows.as_ref().and_then(|windows| {
+            windows
+                .iter()
+                .find(|w| Some(&w.id) == command.window.as_ref())
+        });
+        let route = command.route.as_deref().unwrap_or("/");
         let mut panels = self.webviews.0.lock().unwrap();
         panels.retain(|p| !p.thread.is_finished());
-        for old in panels.iter_mut().filter(|p| p.command.plugin == id.plugin) {
-            old.close();
+        for panel in panels.iter_mut().filter(|p| p.command.plugin == id.plugin) {
+            let Some(w) = target else {
+                panel.close();
+                continue;
+            };
+            if w.instance == InstancePolicy::Single
+                && !panel.stop.load(Ordering::Acquire)
+                && let Some(delivery) = &mut panel.delivery
+                && delivery.window == w.id
+            {
+                delivery.enqueue(id, route, query)?;
+                panel.send(0, "activate", Value::Null);
+                ctx.request_repaint();
+                return Ok(true);
+            }
         }
         if panels.len() >= 4 {
             return Err("请先关闭其他 WebView 窗口或稍后重试".into());
         }
-        let token =
-            unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(|e| e.to_string())?;
-        let token = format!("{:032x}", token.to_u128());
+        let token = guid()?;
         let origin = format!(
             "https://p-{}.aurix.invalid/",
             &install::package::digest(m.id.as_bytes())[..32]
@@ -242,17 +291,25 @@ impl Registry {
         let (incoming, rx) = mpsc::sync_channel(16);
         let (tx, outgoing) = mpsc::sync_channel(64);
         let stop = Arc::new(AtomicBool::new(false));
+        let mut init = json!({
+            "session": token, "command": id.command, "query": query,
+            "dark": dark, "methods": methods, "theme": web_theme(),
+        });
+        let delivery = target
+            .map(|w| Delivery::new(w, id, &mut init, route))
+            .transpose()?;
+        let title = target.and_then(|w| w.title.as_ref()).unwrap_or(&m.name);
         let window = Window {
-            title: format!("AURIX · {} ({})", m.name, m.id),
-            width: width.unwrap_or(900),
-            height: height.unwrap_or(600),
-            resizable: resizable.unwrap_or(true),
+            title: format!("AURIX · {title} ({})", m.id),
+            width: target.and_then(|w| w.width).or(*width).unwrap_or(900),
+            height: target.and_then(|w| w.height).or(*height).unwrap_or(600),
+            resizable: target
+                .and_then(|w| w.resizable)
+                .or(*resizable)
+                .unwrap_or(true),
             assets: plugin.web_assets.clone(),
             origin,
-            init: json!({
-                "session": token, "command": id.command, "query": query,
-                "dark": dark, "methods": methods, "theme": web_theme(),
-            }),
+            init,
             incoming,
             outgoing,
             stop: stop.clone(),
@@ -282,6 +339,7 @@ impl Registry {
             .map_err(|e| e.to_string())?;
         panels.push(Panel {
             command: id.clone(),
+            delivery,
             token,
             last: 0,
             task: None,
