@@ -35,6 +35,7 @@ pub struct AttachmentChip {
 
 #[derive(Default)]
 pub struct Commands {
+    pub(super) pending_web: Option<std::sync::mpsc::Receiver<()>>,
     synced: u64,
     result_owner: Option<crate::plugins::CommandId>,
     attachments: Vec<Preview>,
@@ -648,9 +649,14 @@ impl Commands {
             attachments,
             window,
         };
-        match registry.open_webview(&target.id, &target.query, !target.attachments.is_empty(), ctx) {
-            Ok(true) => return Some(PanelMode::Detached),
-            Ok(false) => (),
+        use crate::plugins::webview::Open;
+        match registry.launch_webview(&target.id, &target.query, !target.attachments.is_empty(), ctx) {
+            Ok(Open::Started) => return Some(PanelMode::Detached),
+            Ok(Open::Pending(rx)) => {
+                self.pending_web = Some(rx);
+                return None;
+            }
+            Ok(Open::Other) => (),
             Err(error) => { self.set_notice(error); return None; }
         }
         if let Some((factory, display)) = registry.frontend(&target.id) {

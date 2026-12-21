@@ -341,7 +341,18 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
                 })?;
             }
             if shell::take_close() {
-                break;
+                if !ready.0.get() {
+                    break;
+                }
+                let req = Request {
+                    session: win.init["session"].as_str().unwrap().to_owned(),
+                    id: 1,
+                    method: "$close".into(),
+                    params: None,
+                };
+                if win.incoming.try_send(req).is_err() {
+                    shell::request_close();
+                }
             }
             let rect = shell::bounds(hwnd.0);
             if rect != bounds && !IsIconic(hwnd).as_bool() {
@@ -367,7 +378,28 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
                         }
                         continue;
                     }
+                    if message["kind"] == "beforeClose" {
+                        let _ = ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                    }
                     web.PostWebMessageAsJson(&HSTRING::from(message.to_string()))?;
+                    if message["kind"] == "abortClose" {
+                        if MessageBoxW(
+                            Some(hwnd),
+                            w!("插件未能及时确认。强制关闭可能丢失未保存的内容。是否强制关闭？"),
+                            w!("AURIX · 关闭超时"),
+                            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+                        ) == IDYES
+                        {
+                            PostQuitMessage(0);
+                        } else {
+                            win.incoming.try_send(Request {
+                                session: win.init["session"].as_str().unwrap().to_owned(),
+                                id: message["id"].as_u64().unwrap() as u32,
+                                method: "$resumeClose".into(),
+                                params: None,
+                            })?;
+                        }
+                    }
                 }
             }
         }

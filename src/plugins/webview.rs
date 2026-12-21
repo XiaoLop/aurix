@@ -13,6 +13,9 @@ use std::{
     time::Duration,
 };
 mod browser;
+mod closing;
+pub(crate) use closing::Open;
+use closing::{Closing, Replacement};
 mod delivery;
 mod shell;
 use delivery::Delivery;
@@ -87,6 +90,7 @@ struct Window {
     ctx: Context,
 }
 struct Panel {
+    closing: Closing,
     command: CommandId,
     delivery: Option<Delivery>,
     token: String,
@@ -100,6 +104,7 @@ struct Panel {
 }
 impl Panel {
     fn close(&mut self) {
+        self.closing = Closing::default();
         self.stop.store(true, Ordering::Release);
         if let Some((_, task)) = self.task.take() {
             task.cancel();
@@ -131,12 +136,15 @@ impl Panel {
         }
         for _ in 0..8 {
             if self.stop.load(Ordering::Acquire) {
-                return self.close();
+                return;
             }
             let Ok(req) = self.incoming.try_recv() else {
                 break;
             };
             if req.session != self.token || req.id == 0 {
+                continue;
+            }
+            if self.close_event(&req, ctx, notices) {
                 continue;
             }
             if matches!(
@@ -195,7 +203,12 @@ impl Panel {
             }
             self.send(id, kind, data);
         }
-        if self.task.is_none()
+        self.poll_close(ctx);
+        if self.stop.load(Ordering::Acquire) {
+            return;
+        }
+        if !self.closing.busy()
+            && self.task.is_none()
             && let Some(data) = self.delivery.as_mut().and_then(Delivery::next)
         {
             self.send(0, "command", data);
@@ -227,7 +240,7 @@ impl Panels {
         {
             p.close();
         }
-        panels.retain(|p| !p.thread.is_finished());
+        panels.retain(|p| !p.thread.is_finished() || p.closing.approved.is_some());
         panels.is_empty()
     }
 }
@@ -235,15 +248,40 @@ impl Registry {
     pub fn poll_webviews(&self, ctx: &Context) -> Vec<String> {
         let mut notices = Vec::new();
         let mut panels = self.webviews.0.lock().unwrap();
+        let mut replacements = Vec::new();
         panels.retain_mut(|p| {
             if p.thread.is_finished() {
+                if let Some(next) = p.closing.approved.take() {
+                    replacements.push(next);
+                }
                 return false;
             }
-            p.poll(self, ctx, &mut notices);
+            if !p.stop.load(Ordering::Acquire) {
+                p.poll(self, ctx, &mut notices);
+            }
+            if p.stop.load(Ordering::Acquire) {
+                ctx.request_repaint_after(Duration::from_millis(30));
+            }
             true
         });
+        // Hold the slot through retirement and authorization, without re-locking Panels.
+        for next in replacements {
+            if self.worker_revision(&next.id) == next.revision
+                && let Err(error) = self.launch_locked(
+                    &mut panels,
+                    &next.id,
+                    &next.query,
+                    false,
+                    ctx,
+                    Some(next.started),
+                )
+            {
+                notices.push(error);
+            }
+        }
         notices
     }
+    #[cfg(test)]
     pub fn open_webview(
         &self,
         id: &CommandId,
@@ -251,6 +289,32 @@ impl Registry {
         has_attachments: bool,
         ctx: &Context,
     ) -> Result<bool, String> {
+        Ok(!matches!(
+            self.launch_webview(id, query, has_attachments, ctx)?,
+            Open::Other
+        ))
+    }
+
+    pub(crate) fn launch_webview(
+        &self,
+        id: &CommandId,
+        query: &str,
+        has_attachments: bool,
+        ctx: &Context,
+    ) -> Result<Open, String> {
+        let mut panels = self.webviews.0.lock().unwrap();
+        panels.retain(|p| !p.thread.is_finished() || p.closing.approved.is_some());
+        self.launch_locked(&mut panels, id, query, has_attachments, ctx, None)
+    }
+    fn launch_locked(
+        &self,
+        panels: &mut Vec<Panel>,
+        id: &CommandId,
+        query: &str,
+        has_attachments: bool,
+        ctx: &Context,
+        started: Option<mpsc::Sender<()>>,
+    ) -> Result<Open, String> {
         let (plugin, command) = self.command(id)?;
         let m = &plugin.manifest;
         let Frontend::Webview {
@@ -262,7 +326,7 @@ impl Registry {
             ..
         } = &m.frontend
         else {
-            return Ok(false);
+            return Ok(Open::Other);
         };
         if has_attachments {
             return Err("WebView 暂不支持附件，请移除附件后重试".into());
@@ -277,22 +341,36 @@ impl Registry {
                 .find(|w| Some(&w.id) == command.window.as_ref())
         });
         let route = command.route.as_deref().unwrap_or("/");
-        let mut panels = self.webviews.0.lock().unwrap();
-        panels.retain(|p| !p.thread.is_finished());
         for panel in panels.iter_mut().filter(|p| p.command.plugin == id.plugin) {
             let Some(w) = target else {
-                panel.close();
-                continue;
+                if panel.closing.busy() || panel.stop.load(Ordering::Acquire) || started.is_some() {
+                    return Err("窗口正在关闭，请稍后重试".into());
+                }
+                let (tx, rx) = mpsc::channel();
+                panel.send(0, "activate", Value::Null);
+                panel.request_close(
+                    Some(Replacement {
+                        id: id.clone(),
+                        query: query.into(),
+                        revision: self.worker_revision(id),
+                        started: tx,
+                    }),
+                    ctx,
+                );
+                return Ok(Open::Pending(rx));
             };
             if w.instance == InstancePolicy::Single
                 && !panel.stop.load(Ordering::Acquire)
                 && let Some(delivery) = &mut panel.delivery
                 && delivery.window == w.id
             {
+                if panel.closing.busy() {
+                    return Err("窗口正在确认关闭，请稍后重试".into());
+                }
                 delivery.enqueue(id, route, query)?;
                 panel.send(0, "activate", Value::Null);
                 ctx.request_repaint();
-                return Ok(true);
+                return Ok(Open::Started);
             }
         }
         if panels.len() >= 4 {
@@ -361,6 +439,7 @@ impl Registry {
             })
             .map_err(|e| e.to_string())?;
         panels.push(Panel {
+            closing: Closing::new(started),
             command: id.clone(),
             delivery,
             token,
@@ -372,6 +451,6 @@ impl Registry {
             thread,
             dark,
         });
-        Ok(true)
+        Ok(Open::Started)
     }
 }

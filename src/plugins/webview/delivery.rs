@@ -92,6 +92,9 @@ impl Delivery {
         None
     }
 
+    pub fn in_flight(&self) -> bool {
+        self.waiting.as_ref().is_some_and(|(id, _)| *id != 1)
+    }
     pub fn next(&mut self) -> Option<Value> {
         if self.waiting.is_some() {
             return None;

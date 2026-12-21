@@ -496,6 +496,201 @@ fn styles_and_legacy_manifests() {
 }
 
 #[test]
+#[ignore = "requires real WebView2, Python and a fresh AURIX_DATA_DIR"]
+fn ui_close_and_save() {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
+    use windows::core::HSTRING;
+    let (_, folder) = tools_fixture();
+    let title = guid().unwrap();
+    let mut doc: Value = serde_json::from_str(TOOLS).unwrap();
+    doc["windows"][0]["title"] = json!(title);
+    doc["backend"] = json!({"runtime":"python","entry":"worker.py"});
+    doc["frontend"]["methods"] = json!(["save"]);
+    fs::write(folder.join("plugin.json"), doc.to_string()).unwrap();
+    fs::write(
+        folder.join("worker.py"),
+        r#"
+import time
+def save(params,reporter):
+    time.sleep(0.2)
+    if params == 2:
+        raise ValueError("save failed")
+    return params
+METHODS = {'save':save}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("ui/app.js"),
+        r#"
+        const report = text => chrome.webview.postMessage('c2-test:' + text);
+        aurix.onCommand(() => true);
+        let n=0;
+        aurix.onBeforeClose(async ({reason,signal})=>{
+            report(reason + ':' + ++n);
+            if (n===1) {
+                await new Promise(r=>setTimeout(r,350));
+                return false;
+            }
+            const result=await aurix.call('save',n,{signal});
+            report('saved:'+result);
+            return true;
+        });
+        report('running:'+aurix.command);
+    "#,
+    )
+    .unwrap();
+    let (r, errors) = Registry::load(folder.parent().unwrap());
+    assert!(errors.is_empty(), "{errors:?}");
+    let ctx = Context::default();
+    let open = |name| r.open_webview(&r.command_id("web-tools", name), "", false, &ctx);
+    open("json-format").unwrap();
+    open("new-text").unwrap();
+    until(&r, &ctx, || {
+        has("c2-test:running:json-format") && has("c2-test:running:new-text")
+    });
+    let hwnd =
+        unsafe { FindWindowW(None, &HSTRING::from(format!("AURIX · {title} (web-tools)"))) }
+            .unwrap();
+    // Exercise the native caption buttons and edge hit testing on this test HWND.
+    unsafe {
+        use windows_sys::Win32::{
+            Foundation::RECT,
+            UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
+        };
+        let h = hwnd.0;
+        let mut rect = RECT::default();
+        assert_ne!(GetWindowRect(h, &mut rect), 0);
+        eprintln!(
+            "frame dpi={} width={} height={}",
+            GetDpiForWindow(h),
+            rect.right - rect.left,
+            rect.bottom - rect.top
+        );
+        let point = |x: i32, y: i32| (((y as u16 as u32) << 16) | (x as u16 as u32)) as isize;
+        assert_eq!(
+            SendMessageW(h, WM_NCHITTEST, 0, point(rect.left + 1, rect.top + 1)),
+            HTTOPLEFT as isize
+        );
+        assert_eq!(
+            SendMessageW(h, WM_NCHITTEST, 0, point(rect.left + 90, rect.top + 24)),
+            HTCAPTION as isize
+        );
+        let max = GetDlgItem(h, 102);
+        assert!(!max.is_null());
+        SendMessageW(max, BM_CLICK, 0, 0);
+        until(&r, &ctx, || IsZoomed(h) != 0);
+        SendMessageW(max, BM_CLICK, 0, 0);
+        until(&r, &ctx, || IsZoomed(h) == 0);
+        assert_ne!(
+            SetWindowPos(
+                h,
+                std::ptr::null_mut(),
+                0,
+                0,
+                400,
+                300,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+            ),
+            0
+        );
+        SendMessageW(GetDlgItem(h, 103), BM_CLICK, 0, 0);
+    }
+    let close = || unsafe {
+        PostMessageW(Some(hwnd), WM_CLOSE, Default::default(), Default::default()).unwrap()
+    };
+    until(&r, &ctx, || has("c2-test:close:1"));
+    close();
+    close();
+    assert!(open("json-compress").is_err());
+    let idle = || !r.webviews.0.lock().unwrap()[0].closing.busy();
+    until(&r, &ctx, idle);
+    assert!(!has("c2-test:close:2"));
+    close();
+    until(&r, &ctx, || has("c2-test:close:2") && idle());
+    assert_eq!(r.webviews.0.lock().unwrap().len(), 2);
+    close();
+    until(&r, &ctx, || r.webviews.0.lock().unwrap().len() == 1);
+    assert!(has("c2-test:saved:3"));
+    assert_eq!(r.webviews.0.lock().unwrap()[0].command.command, "new-text");
+    r.webviews.retire(None);
+    until(&r, &ctx, || r.webviews.0.lock().unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "requires real WebView2 and a fresh AURIX_DATA_DIR"]
+fn ui_replace_at_capacity() {
+    let (_, folder) = tools_fixture();
+    let root = folder.parent().unwrap();
+    let legacy = root.join("original");
+    fs::create_dir_all(legacy.join("ui")).unwrap();
+    let mut doc: Value = serde_json::from_str(TOOLS).unwrap();
+    doc["id"] = json!("original");
+    doc.as_object_mut().unwrap().remove("windows");
+    doc["frontend"].as_object_mut().unwrap().remove("style");
+    doc["commands"] = json!([{"id":"open","title":"旧窗口","keywords":["/old"],"match":{"attachments":{"max":0}}}]);
+    fs::write(legacy.join("plugin.json"), doc.to_string()).unwrap();
+    fs::copy(folder.join("ui/index.html"), legacy.join("ui/index.html")).unwrap();
+    fs::write(legacy.join("ui/style.css"), "body{margin:7px}").unwrap();
+    fs::write(
+        legacy.join("ui/app.js"),
+        r#"
+        const report = s => chrome.webview.postMessage('c2-test:'+s);
+        let n=0;
+        aurix.onBeforeClose(async ({reason})=>{
+            report(reason+':'+ ++n);
+            if (aurix.query === 'C') {
+                report('replace:pending');
+                await new Promise(resolve=>setTimeout(resolve,500));
+                return true;
+            }
+            return n===2;
+        });
+        report('old:'+aurix.query+':'+getComputedStyle(document.body).marginTop);
+    "#,
+    )
+    .unwrap();
+    let (mut r, errors) = Registry::load(root);
+    assert!(errors.is_empty(), "{errors:?}");
+    let ctx = Context::default();
+    let open = |query| r.launch_webview(&r.command_id("original", "open"), query, false, &ctx);
+    assert!(matches!(open("A").unwrap(), Open::Started));
+    for _ in 0..3 {
+        r.open_webview(&r.command_id("web-tools", "new-text"), "", false, &ctx)
+            .unwrap();
+    }
+    until(&r, &ctx, || has("c2-test:old:A:7px"));
+    let Open::Pending(cancelled) = open("B").unwrap() else {
+        panic!()
+    };
+    assert!(open("duplicate").is_err());
+    until(&r, &ctx, || {
+        matches!(cancelled.try_recv(), Err(mpsc::TryRecvError::Disconnected))
+    });
+    assert!(has("c2-test:replace:1"));
+    assert!(!has("c2-test:old:B:7px"));
+    let Open::Pending(ready) = open("C").unwrap() else {
+        panic!()
+    };
+    until(&r, &ctx, || ready.try_recv().is_ok());
+    assert!(has("c2-test:old:C:7px"));
+    assert_eq!(r.webviews.0.lock().unwrap().len(), 4);
+    let Open::Pending(revoked) = open("D").unwrap() else {
+        panic!()
+    };
+    until(&r, &ctx, || has("c2-test:replace:pending"));
+    r.refresh_workers(Some(&["original"]));
+    until(&r, &ctx, || r.webviews.0.lock().unwrap().len() == 3);
+    assert!(matches!(
+        revoked.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
+    assert!(!has("c2-test:old:D:7px"));
+    r.webviews.retire(None);
+    until(&r, &ctx, || r.webviews.0.lock().unwrap().is_empty());
+}
+
+#[test]
 #[ignore = "requires WebView2 and a fresh AURIX_DATA_DIR; optional AURIX_TEST_NODE_MODULES"]
 fn ui_modes_and_components() {
     let data = PathBuf::from(std::env::var_os("AURIX_DATA_DIR").unwrap());
@@ -618,6 +813,63 @@ fn ui_style_fallback() {
         SendMessageW(h, WM_SYSCOMMAND, SC_MAXIMIZE as _, 0);
         assert_eq!(IsZoomed(h), 0);
         SendMessageW(h, WM_CLOSE, 0, 0);
+    }
+    until(&r, &ctx, || r.webviews.0.lock().unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "requires real WebView2 and a fresh AURIX_DATA_DIR"]
+fn ui_timeout_prompt() {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows::core::HSTRING;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let (_, folder) = tools_fixture();
+    let title = guid().unwrap();
+    fs::write(
+        folder.join("plugin.json"),
+        TOOLS.replace("JSON 工具", &title),
+    )
+    .unwrap();
+    fs::write(folder.join("ui/app.js"), r#"
+        let attempt = 0;
+        const report = s => chrome.webview.postMessage('c2-test:' + s);
+        aurix.onCommand(() => true);
+        aurix.onBeforeClose(({signal}) => new Promise(resolve => {
+            report('waiting:' + ++attempt);
+            signal.addEventListener('abort', () => { report('aborted:' + attempt); resolve(true); });
+        }));
+        window.addEventListener('load', () => report('loaded'));
+    "#).unwrap();
+    let (r, errors) = Registry::load(folder.parent().unwrap());
+    assert!(errors.is_empty(), "{errors:?}");
+    let ctx = Context::default();
+    r.open_webview(&r.command_id("web-tools", "json-format"), "", false, &ctx)
+        .unwrap();
+    until(&r, &ctx, || has("c2-test:loaded"));
+    let caption = HSTRING::from(format!("AURIX · {title} (web-tools)"));
+    let h = unsafe { FindWindowW(None, &caption).unwrap().0 };
+    for (attempt, choice) in [(1, IDNO), (2, IDYES)] {
+        unsafe {
+            PostMessageW(h, WM_CLOSE, 0, 0);
+        }
+        until(&r, &ctx, || has(&format!("c2-test:waiting:{attempt}")));
+        r.webviews.0.lock().unwrap()[0]
+            .closing
+            .expire_sent_request();
+        // Interact only with a modal owned by this instance's unique test window.
+        until(&r, &ctx, || unsafe {
+            let dialog = GetWindow(h, GW_ENABLEDPOPUP);
+            if dialog.is_null() || GetWindow(dialog, GW_OWNER) != h {
+                return false;
+            }
+            let button = GetDlgItem(dialog, choice);
+            !button.is_null() && PostMessageW(button, BM_CLICK, 0, 0) != 0
+        });
+        if choice == IDNO {
+            until(&r, &ctx, || {
+                has("c2-test:aborted:1") && !r.webviews.0.lock().unwrap()[0].closing.busy()
+            });
+        }
     }
     until(&r, &ctx, || r.webviews.0.lock().unwrap().is_empty());
 }

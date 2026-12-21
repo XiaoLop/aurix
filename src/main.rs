@@ -537,6 +537,10 @@ impl Launcher {
         }
         self.plugins.write().unwrap().collect_crashes();
         let notices = self.plugins.read().unwrap().poll_webviews(ctx);
+        let launched = self.palette.poll_web_launch(&self.plugins.read().unwrap(), ctx);
+        if launched {
+            self.change_visibility(false, now);
+        }
         if !notices.is_empty() {
             self.palette.notice(notices.join("\n"));
         }

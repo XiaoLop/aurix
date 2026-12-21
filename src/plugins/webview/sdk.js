@@ -46,6 +46,37 @@
     function acknowledge(id, method) {
         bridge.postMessage({session:init.session, id, method});
     }
+    let beforeClose = null, closing = null;
+    function onBeforeClose(callback) {
+        if (typeof callback !== 'function' || beforeClose) throw Error('需要唯一的关闭处理器');
+        beforeClose = callback;
+        acknowledge(1, '$watchClose');
+        return () => {
+            if (beforeClose !== callback) return;
+            beforeClose = null;
+            acknowledge(1, '$unwatchClose');
+        };
+    }
+    async function requestClose(id, reason) {
+        if (closing) return;
+        const controller = new AbortController();
+        const signal = controller.signal;
+        closing = {id,controller};
+        try {
+            while (active && !signal.aborted) await active.finished;
+            if (signal.aborted) return;
+            const permit = beforeClose ? await beforeClose({reason, signal}) : true;
+            while (active && !signal.aborted) await active.finished;
+            if (!signal.aborted) acknowledge(id, permit === true ? '$allowClose' : '$keepOpen');
+        } catch {
+            if (!signal.aborted) {
+                acknowledge(id,'$closeError');
+                ui.toast('关闭失败，已保留当前内容', {type:'error'});
+            }
+        } finally {
+            if (closing?.id === id) closing = null;
+        }
+    }
     function onCommand(callback) {
         if (typeof callback !== 'function' || handler) throw Error('需要唯一的命令处理器');
         handler = callback;
@@ -61,7 +92,7 @@
         lastDelivery = next.deliveryId;
         // An RPC may have crossed this delivery in transit. Keep its original context
         // until its terminal response, including any save requested by the handler.
-        while (active) await new Promise(resolve => { active.finished = resolve; });
+        while (active) await active.finished;
         let result;
         try {
             result = await handler(Object.freeze(next));
@@ -73,7 +104,7 @@
             acknowledge(next.deliveryId, result === false ? '$reject' : '$failed');
             return;
         }
-        while (active) await new Promise(resolve => { active.finished = resolve; });
+        while (active) await active.finished;
         current = next;
         acknowledge(next.deliveryId, '$accept');
         window.dispatchEvent(new CustomEvent('aurix-command', {detail:next}));
@@ -102,13 +133,20 @@
             const request = JSON.stringify({session:init.session,id,method,params});
             if (new TextEncoder().encode(request).length > 65536) throw new Error('请求超过 64 KiB');
             signal?.addEventListener('abort',cancel,{once:true});
-            active = {id,resolve,reject,onProgress,onStream,signal};
+            let finish;
+            const finished = new Promise(done => { finish = done; });
+            active = {id,resolve,reject,onProgress,onStream,signal,finished,finish};
             try { bridge.postMessage(JSON.parse(request)); }
             catch (e) { active=null; signal?.removeEventListener('abort',cancel); reject(e); }
         });
     }
     bridge.addEventListener('message', ({data}) => {
         if (data.session !== init.session) return;
+        if (data.kind === 'beforeClose') return void requestClose(data.id,data.data.reason);
+        if (data.kind === 'abortClose') {
+            if (closing?.id === data.id) { closing.controller.abort(); closing = null; }
+            return;
+        }
         if (data.kind === 'theme') return theme(data.data);
         if (data.kind === 'command') return void deliver(data.data);
         if (!active || data.id !== active.id) return;
@@ -119,7 +157,7 @@
         pending.signal?.removeEventListener('abort',cancel);
         if (data.kind === 'result') pending.resolve(data.data);
         else pending.reject(data.kind === 'cancelled' ? new DOMException('已取消','AbortError') : new Error(data.data));
-        pending.finished?.();
+        pending.finish();
     });
     const api = init.windowId ? {
         call, cancel, methods, onCommand, windowId:init.windowId, instanceId:init.instanceId,
@@ -127,7 +165,7 @@
         get command() { return current.command; },
         get query() { return current.query; },
     } : {call,cancel,methods,command:init.command,query:init.query};
-    Object.assign(api, {ui});
+    Object.assign(api, {onBeforeClose, ui});
     Object.defineProperty(window,'aurix',{value:Object.freeze(api)});
     for (const type of ['copy','cut','paste','drop','dragover']) {
         document.addEventListener(type, e => e.preventDefault(),true);
@@ -142,5 +180,6 @@
         if (!styles) boot();
         if (styles && !(await styles).every(Boolean)) styleError();
         bridge.postMessage('styled');
+        acknowledge(1, '$mounted');
     }, {once:true});
 })();

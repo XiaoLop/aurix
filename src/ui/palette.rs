@@ -280,8 +280,17 @@ impl Candidate<'_> {
     }
 }
 
+struct PendingWeb {
+    id: CommandId,
+    keyword: Option<String>,
+    input: Option<String>,
+    attachments: u64,
+    ready: std::sync::mpsc::Receiver<()>,
+}
+
 #[derive(Default)]
 pub struct Palette {
+    pending_web: Vec<PendingWeb>,
     pub files: crate::files::Index,
     pub drag: Option<crate::drag::Payload>,
     pub drop_hover: bool,
@@ -568,6 +577,30 @@ impl Palette {
         self.commands.pop_attachment();
     }
 
+    pub fn poll_web_launch(&mut self, registry: &Registry, ctx: &Context) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let mut finish = false;
+        for mut pending in std::mem::take(&mut self.pending_web) {
+            if pending.input.as_ref() != Some(&self.query)
+                || pending.attachments != self.commands.attachment_revision()
+            {
+                pending.input = None;
+            }
+            match pending.ready.try_recv() {
+                Ok(()) => {
+                    self.record_command_use(&pending.id, pending.keyword.as_deref());
+                    finish |= pending.input.is_some();
+                }
+                Err(TryRecvError::Empty) => self.pending_web.push(pending),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
+        if finish {
+            self.finish_command(registry, ctx);
+        }
+        finish
+    }
+
     pub fn run_command(
         &mut self,
         registry: &Registry,
@@ -579,6 +612,15 @@ impl Palette {
         let consumes_text_attachment = self.commands.has_text_attachment()
             && registry.tool_key(&id).is_some();
         let Some(mode) = self.commands.start(registry, id.clone(), query, ctx) else {
+            if let Some(ready) = self.commands.pending_web.take() {
+                self.pending_web.push(PendingWeb {
+                    id,
+                    keyword: keyword.map(str::to_owned),
+                    input: Some(self.query.clone()),
+                    attachments: self.commands.attachment_revision(),
+                    ready,
+                });
+            }
             return false;
         };
         if consumes_text_attachment {
@@ -2154,6 +2196,45 @@ mod tests {
         std::fs::write(file, "{}").unwrap();
         assert!(r.reload().applied);
         assert!(names(&p, &r).is_empty());
+    }
+
+    #[test]
+    fn web_replacement_only_consumes_the_original_input_after_mount() {
+        let root = crate::plugins::python::TaskFiles::for_test();
+        let registry = Registry::default();
+        let ctx = Context::default();
+        let id = registry.command_id("fixture", "open");
+        let mut palette = Palette::default();
+        palette.load_usage(&root.path().join("usage.db"));
+        let queue = |p: &mut Palette| {
+            let (tx, ready) = std::sync::mpsc::channel();
+            p.query = "/old draft".into();
+            p.pending_web.push(PendingWeb {
+                id: id.clone(),
+                keyword: Some("/old".into()),
+                input: Some(p.query.clone()),
+                attachments: p.commands.attachment_revision(),
+                ready,
+            });
+            tx
+        };
+        let count = |p: &Palette| p.usage.command_score(&id.usage_key(), Some("/old")).0;
+        let cancelled = queue(&mut palette);
+        assert!(!palette.poll_web_launch(&registry, &ctx));
+        drop(cancelled);
+        assert!(!palette.poll_web_launch(&registry, &ctx));
+        assert_eq!(palette.query, "/old draft");
+        assert_eq!(count(&palette), 0);
+        let edited = queue(&mut palette);
+        palette.query = "new input".into();
+        edited.send(()).unwrap();
+        assert!(!palette.poll_web_launch(&registry, &ctx));
+        assert_eq!(palette.query, "new input");
+        assert_eq!(count(&palette), 1);
+        queue(&mut palette).send(()).unwrap();
+        assert!(palette.poll_web_launch(&registry, &ctx));
+        assert!(palette.query.is_empty());
+        assert_eq!(count(&palette), 2);
     }
 
     #[test]
