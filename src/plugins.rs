@@ -116,6 +116,7 @@ pub struct Command<'a> {
     pub trigger: Trigger,
     pub tier: MatchTier,
     pub keyword: Option<&'a str>,
+    pub prefill_prefix: Option<&'a str>,
     pub auto_preview: bool,
     pub conflict: bool,
     pub preview: Option<PreviewKind>,
@@ -125,6 +126,7 @@ pub struct SlashCommand<'a> {
     pub id: CommandId,
     pub title: &'a str,
     pub description: &'a str,
+    pub primary: &'a str,
     pub keywords: &'a [String],
     pub conflict: bool,
 }
@@ -819,12 +821,10 @@ impl Registry {
         self.enabled_plugins()
             .flat_map(|plugin| {
                 plugin.manifest.commands.iter().filter_map(move |command| {
-                    let values = &command.keywords;
-                    if !command.rules.accepts(&[], None)
-                        || !values.iter().any(|value| value.trim().starts_with('/'))
-                    {
+                    if !command.rules.accepts(&[], None) {
                         return None;
                     }
+                    let primary = command.slash_keyword()?;
                     Some(SlashCommand {
                         id: CommandId {
                             plugin: plugin.manifest.id.clone(),
@@ -832,7 +832,8 @@ impl Registry {
                         },
                         title: &command.title,
                         description: &command.description,
-                        keywords: values,
+                        primary,
+                        keywords: &command.keywords,
                         conflict: command.conflict,
                     })
                 })
@@ -862,6 +863,7 @@ impl Registry {
                 ) else {
                     continue;
                 };
+                let accepts_query = c.rules.query.is_none() || regex;
                 matches.push(Command {
                     icon: c.icon.as_ref().or(m.icon.as_ref()).and_then(|v| v.to_str()),
                     short_title: c.short_title.as_deref(),
@@ -872,9 +874,17 @@ impl Registry {
                     preview: c.preview,
                     tier,
                     keyword: c.keyword(query),
+                    prefill_prefix: if attachments.is_empty()
+                        && c.trigger == Trigger::Responsive
+                        && !accepts_query
+                    {
+                        c.slash_keyword()
+                    } else {
+                        None
+                    },
                     auto_preview: plugin.prefs.ready(m).is_ok()
                         && c.trigger == Trigger::Responsive
-                        && (c.rules.query.is_none() || regex),
+                        && accepts_query,
                     conflict: c.conflict,
                 });
             }
@@ -1266,6 +1276,13 @@ impl Rules {
 }
 
 impl Declaration {
+    fn slash_keyword(&self) -> Option<&str> {
+        self.keywords
+            .iter()
+            .map(String::as_str)
+            .find(|k| k.starts_with('/'))
+    }
+
     fn keyword(&self, query: &str) -> Option<&str> {
         let q = query.trim().to_lowercase();
         self.keywords

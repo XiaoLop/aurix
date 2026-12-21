@@ -71,7 +71,7 @@ struct SlashGuide {
     key: String,
     title: String,
     description: String,
-    fill: Option<String>,
+    prefix: String,
     icon: Icon,
     kind: &'static str,
 }
@@ -154,9 +154,10 @@ impl Candidate<'_> {
         }
     }
 
-    fn prefill(&self) -> Option<&str> {
+    fn prefill_prefix(&self) -> Option<&str> {
         match self {
-            Self::SlashGuide(guide) => guide.fill.as_deref(),
+            Self::SlashGuide(guide) => Some(&guide.prefix),
+            Self::Command(command) => command.prefill_prefix,
             _ => None,
         }
     }
@@ -1333,15 +1334,15 @@ impl Palette {
                                                     rows_ui, rows, count, enabled && !inputs_changed,
                                                     &mut self.selected, &mut self.first_visible, &mut self.wheel_remainder,
                                                 );
-                                                let mut prefill_query: Option<String> = None;
+                                                let mut prefill_prefix = None;
                                                 if !inputs_changed {
                                                     if self.selected != previous_selection || keys.0 != 0 || keys.1 != 0 {
                                                         self.selected_key = Some(results[self.selected].key());
                                                         self.editing_preview = false;
                                                     }
                                                     if keys.2 && !self.editing_preview {
-                                                        if let Some(fill) = results[self.selected].prefill() {
-                                                            prefill_query = Some(fill.to_owned());
+                                                        if let Some(prefix) = results[self.selected].prefill_prefix() {
+                                                            prefill_prefix = Some(prefix);
                                                         } else {
                                                             action = results[self.selected].action(&self.query);
                                                         }
@@ -1408,8 +1409,8 @@ impl Palette {
                                                     if response.clicked() {
                                                         self.selected = index;
                                                         self.selected_key = Some(result.key());
-                                                        if let Some(fill) = result.prefill() {
-                                                            prefill_query = Some(fill.to_owned());
+                                                        if let Some(prefix) = result.prefill_prefix() {
+                                                            prefill_prefix = Some(prefix);
                                                         } else {
                                                             action = result.action(&self.query);
                                                         }
@@ -1468,8 +1469,8 @@ impl Palette {
                                                         matches!(result, Candidate::Responsive(..)),
                                                     );
                                                 }
-                                                if let Some(fill) = prefill_query {
-                                                    self.query = fill;
+                                                if let Some(prefix) = prefill_prefix {
+                                                    self.query = format!("{prefix} ");
                                                     self.commands.invalidate_result();
                                                     self.selected = 0;
                                                     self.selected_key = None;
@@ -1505,8 +1506,8 @@ impl Palette {
                                         let action = match &results[self.selected] {
                                             _ if self.editing_preview => None,
                                             Candidate::Responsive(_, Ok(_)) => Some("复制结果"),
-                                            Candidate::SlashGuide(guide) if guide.fill.is_some() => Some("填入命令"),
-                                            Candidate::Responsive(_, Err(_)) | Candidate::SlashGuide(_)
+                                            item if item.prefill_prefix().is_some() => Some("填入命令"),
+                                            Candidate::Responsive(_, Err(_))
                                             | Candidate::EmptyWindows => None,
                                             Candidate::Window(_) => Some("切换窗口"),
                                             _ => Some("执行"),
@@ -1755,7 +1756,7 @@ impl Palette {
                 description: format!(
                     "用法：{slash_prefix} <关键词>  →  {url}\n回车或点击填入 {slash_prefix} "
                 ),
-                fill: Some(format!("{slash_prefix} ")),
+                prefix: slash_prefix,
                 icon: Icon::Search,
                 kind: "网页",
             }));
@@ -1774,14 +1775,7 @@ impl Palette {
             )
         });
         for command in commands {
-            let Some(primary) = command
-                .keywords
-                .iter()
-                .map(|keyword| keyword.trim())
-                .find(|keyword| keyword.starts_with('/'))
-            else {
-                continue;
-            };
+            let primary = command.primary;
             if !matches_slash_filter(&filter, command.keywords, command.title) {
                 continue;
             }
@@ -1804,7 +1798,7 @@ impl Palette {
                 key: format!("cmd:{}", command.id.usage_key()),
                 title,
                 description,
-                fill: Some(format!("{primary} ")),
+                prefix: primary.to_owned(),
                 icon: COMMAND_ICON,
                 kind: "工具",
             }));
@@ -2133,7 +2127,7 @@ mod tests {
         let registry = Registry::scan_fixture(root.path());
         let guides = Palette::default().slash_guides(&registry, "/upper");
         assert_eq!(guides.len(), 1);
-        assert_eq!(guides[0].prefill(), Some("/upper "));
+        assert_eq!(guides[0].prefill_prefix(), Some("/upper"));
     }
 
     #[test]
@@ -2630,6 +2624,46 @@ mod tests {
             assert!(!palette.commands.has_panel());
             assert!(palette.query.is_empty());
         }
+    }
+
+    #[test]
+    fn selecting_json_by_name_prefills_the_command_before_pasting() {
+        let registry = registry();
+        let ctx = Context::default();
+        let mut palette = Palette {
+            query: "json".into(),
+            ..Default::default()
+        };
+        frame(&ctx, &mut palette, &registry, Default::default());
+        let results = palette.results(&registry, &[]);
+        let json = results
+            .iter()
+            .find(|item| item.row().0 == "JSON 格式化")
+            .unwrap();
+        palette.selected_key = Some(json.key());
+        let action = frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![key(Key::Enter)],
+                ..Default::default()
+            },
+        );
+        assert!(action.is_none());
+        assert_eq!(palette.query, "/json ");
+        assert!(palette.is_focused(&ctx));
+
+        frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![egui::Event::Paste(r#"{"a":1}"#.into())],
+                ..Default::default()
+            },
+        );
+        assert_eq!(palette.query, r#"/json {"a":1}"#);
     }
 
     #[test]
