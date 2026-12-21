@@ -40,12 +40,6 @@
         acknowledge(next.deliveryId, '$accept');
         window.dispatchEvent(new CustomEvent('aurix-command', {detail:next}));
     }
-    const light = {
-        bg: '#f4f6fa', surface: '#ffffff', field: '#ffffff', button: '#edf0f4',
-        hover: '#e3e8ef', selected: '#d9f3e9', text: '#182130', muted: '#536478',
-        accent: '#006d59', 'on-accent': '#ffffff', border: '#dce2ea',
-        error: '#b3263c', warning: '#875200',
-    };
     let darkMode = init.dark;
     function theme(dark) {
         darkMode = dark;
@@ -53,7 +47,7 @@
         if (!root) return;
         root.dataset.aurixTheme = dark ? 'dark' : 'light';
         root.style.colorScheme = root.dataset.aurixTheme;
-        const colors = dark ? init.theme.dark : light;
+        const colors = dark ? init.theme.dark : init.theme.light;
         for (const [key, value] of Object.entries({...init.theme.metrics, ...colors})) {
             root.style.setProperty('--aurix-' + key, value);
         }

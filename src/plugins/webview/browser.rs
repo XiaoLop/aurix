@@ -4,7 +4,7 @@ use std::{cell::Cell, rc::Rc, sync::OnceLock, time::Instant};
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         System::Com::*,
         UI::{Shell::SHCreateMemStream, WindowsAndMessaging::*},
     },
@@ -104,26 +104,7 @@ impl Drop for Profile {
     }
 }
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    unsafe {
-        if msg == WM_CLOSE {
-            PostQuitMessage(0);
-            return LRESULT(0);
-        }
-        if msg == WM_DPICHANGED && l.0 != 0 {
-            let r = &*(l.0 as *const RECT);
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            return LRESULT(0);
-        }
-        DefWindowProcW(hwnd, msg, w, l)
-    }
+    LRESULT(unsafe { shell::procedure(hwnd.0, msg, w.0, l.0) })
 }
 fn frame(win: &Window) -> Fallible<Frame> {
     let class = w!("AurixWebPanel");
@@ -131,6 +112,7 @@ fn frame(win: &Window) -> Fallible<Frame> {
         static REGISTER: OnceLock<u16> = OnceLock::new();
         if *REGISTER.get_or_init(|| {
             RegisterClassW(&WNDCLASSW {
+                style: CS_DBLCLKS,
                 lpfnWndProc: Some(procedure),
                 lpszClassName: class,
                 ..Default::default()
@@ -149,7 +131,7 @@ fn frame(win: &Window) -> Fallible<Frame> {
             Default::default(),
             class,
             &HSTRING::from(&win.title),
-            style,
+            style | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             (win.width * dpi / 96) as i32,
@@ -161,7 +143,7 @@ fn frame(win: &Window) -> Fallible<Frame> {
         )?))
     }
 }
-fn pump(win: &Window, deadline: Instant) -> Fallible<bool> {
+fn pump(win: &Window, deadline: Instant, frame: Option<HWND>) -> Fallible<bool> {
     unsafe {
         let mut msg = MSG::default();
         if win.stop.load(Ordering::Acquire) {
@@ -174,6 +156,11 @@ fn pump(win: &Window, deadline: Instant) -> Fallible<bool> {
             -1 => return Err(windows::core::Error::from_thread().into()),
             0 => return Ok(false),
             _ => {
+                if msg.message == WM_KEYDOWN
+                    && frame.is_some_and(|h| shell::key(h.0, msg.hwnd.0, msg.wParam.0))
+                {
+                    return Ok(true);
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -188,7 +175,7 @@ fn wait<T>(win: &Window, rx: mpsc::Receiver<windows::core::Result<T>>) -> Fallib
             Ok(result) => return Ok(result?),
             Err(mpsc::TryRecvError::Disconnected) => return Err("WebView 初始化失败".into()),
             Err(mpsc::TryRecvError::Empty) => {
-                if !pump(win, until)? {
+                if !pump(win, until, None)? {
                     return Err("已关闭".into());
                 }
             }
@@ -240,16 +227,13 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
         .join(win.init["session"].as_str().unwrap());
     // Safety: the STA, HWND and controller outlive all callbacks; drop in reverse order.
     unsafe {
+        use windows_sys::Win32::UI::HiDpi::*;
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let _apartment = Apartment;
         let frame = frame(win)?;
         let hwnd = frame.0;
-        if win.init.get("windowId").is_some() {
-            let area = crate::platform::WorkArea::for_cursor(hwnd.0);
-            let bounds = area.logical();
-            let size = eframe::egui::vec2(win.width as f32, win.height as f32).min(bounds.size());
-            area.place(hwnd.0, bounds.center() - size * 0.5, Some(size));
-        }
+        shell::install(hwnd.0, win);
         if SetTimer(Some(hwnd), 1, 50, None) == 0 {
             return Err("无法初始化窗口计时器".into());
         }
@@ -291,6 +275,23 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
         let ctl = &controller.0;
         ctl.cast::<ICoreWebView2Controller4>()?
             .SetAllowExternalDrop(false)?;
+        let mut focus_token = 0;
+        ctl.add_MoveFocusRequested(
+            &MoveFocusRequestedEventHandler::create(Box::new(move |_, args| {
+                if let Some(a) = args {
+                    let mut reason = COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT;
+                    a.Reason(&mut reason)?;
+                    if shell::focus_button(
+                        hwnd.0,
+                        reason == COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS,
+                    ) {
+                        a.SetHandled(true)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut focus_token,
+        )?;
         let web = ctl.CoreWebView2()?;
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use windows_sys::Win32::System::Threading::{
@@ -312,8 +313,7 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
             &mut exit_token,
         )?;
         let ready = configure(win, &web, env)?;
-        let mut bounds = RECT::default();
-        GetClientRect(hwnd, &mut bounds)?;
+        let mut bounds = shell::bounds(hwnd.0);
         ctl.SetBounds(bounds)?;
         ctl.SetIsVisible(true)?;
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -326,10 +326,20 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
             } else {
                 deadline
             },
+            Some(hwnd),
         )? {
-            let mut rect = RECT::default();
-            GetClientRect(hwnd, &mut rect)?;
-            if rect != bounds {
+            if let Some(back) = shell::take_focus() {
+                ctl.MoveFocus(if back {
+                    COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS
+                } else {
+                    COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT
+                })?;
+            }
+            if shell::take_close() {
+                break;
+            }
+            let rect = shell::bounds(hwnd.0);
+            if rect != bounds && !IsIconic(hwnd).as_bool() {
                 ctl.SetBounds(rect)?;
                 bounds = rect;
             }
@@ -338,6 +348,9 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
                     let Ok(message) = win.outgoing.try_recv() else {
                         break;
                     };
+                    if message["kind"] == "theme" {
+                        shell::theme(hwnd.0, message["data"] == true);
+                    }
                     if message["kind"] == "activate" {
                         if IsIconic(hwnd).as_bool() {
                             let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -356,6 +369,7 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
         super::process::emit("closing");
         let _ = web.remove_WebResourceRequested(ready.1);
         drop(web);
+        let _ = ctl.remove_MoveFocusRequested(focus_token);
         drop(controller);
         drop(frame);
         {
@@ -473,7 +487,7 @@ fn configure(
             )?;
         web.add_WindowCloseRequested(
             &WindowCloseRequestedEventHandler::create(Box::new(|_, _| {
-                PostQuitMessage(0);
+                shell::request_close();
                 Ok(())
             })),
             &mut token,

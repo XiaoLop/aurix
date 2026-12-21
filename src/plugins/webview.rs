@@ -14,6 +14,7 @@ use std::{
 };
 mod browser;
 mod delivery;
+mod shell;
 use delivery::Delivery;
 pub(crate) mod process;
 #[cfg(test)]
@@ -25,6 +26,14 @@ fn guid() -> Result<String, String> {
     let id = unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(|e| e.to_string())?;
     Ok(format!("{:032x}", id.to_u128()))
 }
+
+use eframe::egui::Color32;
+const LIGHT_BG: Color32 = Color32::from_rgb(244, 246, 250);
+const LIGHT_BUTTON: Color32 = Color32::from_rgb(237, 240, 244);
+const LIGHT_HOVER: Color32 = Color32::from_rgb(227, 232, 239);
+const LIGHT_TEXT: Color32 = Color32::from_rgb(24, 33, 48);
+const LIGHT_MUTED: Color32 = Color32::from_rgb(83, 100, 120);
+const LIGHT_ACCENT: Color32 = Color32::from_rgb(0, 109, 89);
 
 // Serialize the native palette once per window. The bridge switches palettes locally.
 fn web_theme() -> Value {
@@ -38,6 +47,12 @@ fn web_theme() -> Value {
             "text": hex(t::TEXT), "muted": hex(t::MUTED), "accent": hex(t::MINT),
             "on-accent": hex(t::ON_MINT), "error": hex(t::CORAL), "warning": hex(t::AMBER),
             "border": format!("rgba(255,255,255,{:.3})", f32::from(t::RIM.a()) / 255.),
+        },
+        "light": {
+            "bg": hex(LIGHT_BG), "surface": "#ffffff", "field": "#ffffff", "button": hex(LIGHT_BUTTON),
+            "hover": hex(LIGHT_HOVER), "selected": "#d9f3e9", "text": hex(LIGHT_TEXT), "muted": hex(LIGHT_MUTED),
+            "accent": hex(LIGHT_ACCENT), "on-accent": "#ffffff", "border": "#dce2ea",
+            "error": "#b3263c", "warning": "#875200"
         },
         "metrics": {
             "control-height": format!("{}px", t::CONTROL_HEIGHT),
@@ -239,6 +254,7 @@ impl Registry {
         let (plugin, command) = self.command(id)?;
         let m = &plugin.manifest;
         let Frontend::Webview {
+            style,
             width,
             height,
             resizable,
@@ -293,12 +309,19 @@ impl Registry {
         let stop = Arc::new(AtomicBool::new(false));
         let mut init = json!({
             "session": token, "command": id.command, "query": query,
-            "dark": dark, "methods": methods, "theme": web_theme(),
+            "style":style, "dark": dark, "methods": methods, "theme": web_theme(),
         });
         let delivery = target
             .map(|w| Delivery::new(w, id, &mut init, route))
             .transpose()?;
-        let title = target.and_then(|w| w.title.as_ref()).unwrap_or(&m.name);
+        // Keep the identity suffix intact in Win32's NUL-terminated window text.
+        let title: String = target
+            .and_then(|w| w.title.as_ref())
+            .unwrap_or(&m.name)
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(1024)
+            .collect();
         let window = Window {
             title: format!("AURIX · {title} ({})", m.id),
             width: target.and_then(|w| w.width).or(*width).unwrap_or(900),

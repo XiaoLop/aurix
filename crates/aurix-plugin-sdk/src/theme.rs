@@ -22,6 +22,9 @@ pub const CORAL: Color32 = Color32::from_rgb(244, 125, 131);
 
 pub const INTERACTION_MS: u32 = 120;
 pub const PANEL_MS: u32 = 160;
+pub const WINDOW_HEADER: i32 = 48;
+pub const WINDOW_BUTTON_WIDTH: i32 = 34;
+pub const WINDOW_BUTTON_HEIGHT: i32 = 28;
 pub const BODY_SIZE: f32 = 13.;
 pub const CAPTION_SIZE: f32 = 12.;
 pub const CONTROL_HEIGHT: f32 = 34.0;

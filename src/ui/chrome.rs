@@ -12,7 +12,9 @@ use super::{
     widgets::{Icon, icon},
 };
 
-pub(super) const CAPSULE_SIZE: Vec2 = vec2(102.0, 28.0);
+use aurix_plugin_sdk::theme::{WINDOW_BUTTON_HEIGHT, WINDOW_BUTTON_WIDTH, WINDOW_HEADER};
+
+pub(super) const CAPSULE_SIZE: Vec2 = vec2((3 * WINDOW_BUTTON_WIDTH) as f32, WINDOW_BUTTON_HEIGHT as f32);
 
 #[derive(Clone, Copy)]
 pub(super) struct WindowFrameState {
@@ -42,7 +44,7 @@ impl WindowLayout {
     pub(super) fn new(drag_id: impl Hash) -> Self {
         Self {
             drag_id: egui::Id::new(drag_id),
-            header_height: 48.0,
+            header_height: WINDOW_HEADER as f32,
             header_padding_x: 16.0,
             title_top_margin: 0.0,
             title_bottom_margin: 0.0,
