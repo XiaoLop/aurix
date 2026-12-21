@@ -61,6 +61,13 @@ class DeveloperTools(unittest.TestCase):
         self.save(frontend=web, resources=["ui/app.js"])
         _, files = archive.verify(self.pack())
         self.assertEqual(set(files), {"plugin.json", "ui/index.html", "ui/app.js"})
+        for style in ("default", "minimal", "custom"):
+            self.save(frontend=web | {"style": style})
+            self.assertEqual(payload.directory(self.root)[0]["frontend"]["style"], style)
+        for style in (None, "legacy", "night", 0, False):
+            self.save(frontend=web | {"style": style})
+            with self.subTest(style=style), self.assertRaises(ValueError):
+                payload.directory(self.root)
         for change in ({"methods": ["run"]}, {"mode": "embedded"}, {"entry": "../index.html"}):
             self.save(frontend=web | change)
             with self.assertRaises(ValueError):

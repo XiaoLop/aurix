@@ -383,6 +383,7 @@
           "required": ["kind", "entry", "mode"],
           "properties": {
             "kind": {"const": "webview"},
+            "style": {"enum": ["default", "minimal", "custom"]},
             "entry": {"const": "ui/index.html"},
             "mode": {"const": "detached"},
             "width": {"type": "integer", "minimum": 320, "maximum": 3840},

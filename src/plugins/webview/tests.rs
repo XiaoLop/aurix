@@ -93,6 +93,10 @@ fn window_manifest_checks_references_and_paths() {
     let parse = |v: &Value| manifest::parse(&serde_json::to_vec(v).unwrap(), &mut None);
     assert!(parse(&sample).is_ok());
     for (path, invalid) in [
+        ("/frontend/style", json!("legacy")),
+        ("/frontend/style", json!("dark")),
+        ("/frontend/style", json!(false)),
+        ("/frontend/style", Value::Null),
         ("/windows", json!([])),
         ("/windows/1/id", json!("json")),
         ("/windows/0/width", json!(42)),
@@ -462,4 +466,31 @@ fn web_theme_keeps_legacy_colors_and_css_units() {
     assert_eq!(theme["dark"]["accent"], "#6ee7b7");
     assert_eq!(theme["metrics"]["control-height"], "34px");
     assert_eq!(theme["metrics"]["duration"], "120ms");
+}
+
+#[test]
+fn styles_and_legacy_manifests() {
+    for mode in ["default", "minimal", "custom"] {
+        let mut v: Value = serde_json::from_str(TOOLS).unwrap();
+        v["frontend"]["style"] = json!(mode);
+        let m = manifest::parse(&serde_json::to_vec(&v).unwrap(), &mut None).unwrap();
+        let Frontend::Webview { style, .. } = m.frontend else {
+            panic!()
+        };
+        assert_eq!(json!(style), mode);
+    }
+    for name in ["web-clock", "web-json", "web-tools"] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scripts/webview_lab/legacy")
+            .join(name);
+        let m = manifest::read_manifest(&root, &mut None).unwrap();
+        assert!(matches!(
+            m.frontend,
+            Frontend::Webview {
+                style: WebStyle::Legacy,
+                ..
+            }
+        ));
+        assert!(manifest::web_path("ui/index.html"));
+    }
 }

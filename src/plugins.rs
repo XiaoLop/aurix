@@ -256,6 +256,17 @@ pub enum FrontendMode {
     EmbeddedOrDetached,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum WebStyle {
+    #[default]
+    #[serde(skip_deserializing)]
+    Legacy,
+    Default,
+    Minimal,
+    Custom,
+}
+
 #[derive(Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
 enum Frontend {
@@ -269,6 +280,8 @@ enum Frontend {
         resizable: Option<bool>,
     },
     Webview {
+        #[serde(default)]
+        style: WebStyle,
         entry: String,
         mode: FrontendMode,
         width: Option<u32>,

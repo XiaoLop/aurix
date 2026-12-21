@@ -110,6 +110,8 @@ def manifest(data):
         raise ValueError("plugin.json 必须是对象")  # noqa: TRY004
     backend, frontend = doc.get("backend"), doc.get("frontend")
     web = isinstance(frontend, dict) and frontend.get("kind") == "webview"
+    if web and "style" in frontend and frontend["style"] not in ("default", "minimal", "custom"):
+        raise ValueError("frontend.style 仅支持 default、minimal 或 custom")
     error = next(VALIDATOR.iter_errors(doc), None)
     if error:
         raise ValueError(f"plugin.json {error.json_path} 不符合清单规则 {error.validator}")

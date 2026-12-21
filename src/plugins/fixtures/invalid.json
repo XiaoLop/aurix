@@ -75,5 +75,8 @@
   {"path": "resources", "value": ["D:/outside"]},
   {"path": "resources", "value": ["a\\b"]},
   {"path": "backend.requirements", "value": "../requirements.txt"},
-  {"path": "frontend", "value": {"kind": "webview", "entry": "index.html"}}
+  {"path": "frontend", "value": {"kind": "webview", "entry": "index.html"}},
+  {"path": "frontend", "value": {"kind": "declarative", "style": "default"}},
+  {"path": "frontend", "value": {"kind": "webview", "entry": "ui/index.html", "mode": "detached", "style": "legacy"}},
+  {"path": "frontend", "value": {"kind": "webview", "entry": "ui/index.html", "mode": "detached", "style": false}}
 ]
