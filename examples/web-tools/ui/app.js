@@ -3,7 +3,15 @@ const title = document.querySelector('h1');
 const input = document.querySelector('textarea');
 const statusLine = document.querySelector('output');
 const apply = document.querySelector('#apply');
-const choice = document.querySelector('#choice');
+const clear = document.querySelector('#clear');
+const tabs = document.querySelector('nav');
+const editor = document.querySelector('main');
+aurix.ui.field(input, {clear});
+aurix.ui.tooltip(clear, {text:'清空当前文本'});
+aurix.onBeforeClose(({signal}) => !input.value || aurix.ui.confirm({
+    title:'关闭窗口？', message:'本窗口的文本尚未保存，关闭后会丢失。',
+    confirmLabel:'放弃并关闭', cancelLabel:'继续编辑', danger:true, signal
+}));
 const routes = new Map([
     ['/json/format', ['JSON 格式化', '格式化', text => JSON.stringify(JSON.parse(text), null, 2)]],
     ['/json/compress', ['JSON 压缩', '压缩', text => JSON.stringify(JSON.parse(text))]],
@@ -16,19 +24,30 @@ const routes = new Map([
 ]);
 
 function confirmReplacement() {
-    statusLine.textContent = '新命令带有文本，要替换当前内容吗？';
-    choice.hidden = false;
-    return new Promise(resolve => {
-        choice.onclick = event => {
-            if (event.target.tagName !== 'BUTTON') return;
-            choice.hidden = true;
-            choice.onclick = null;
-            statusLine.textContent = '已保留当前内容';
-            resolve(event.target.id === 'replace');
-        };
+    return aurix.ui.confirm({
+        title:'替换当前内容？', message:'新命令包含文本，替换后原内容会丢失。',
+        confirmLabel:'替换内容', cancelLabel:'保留当前内容', danger:true
     });
 }
 
+function selectTool(route) {
+    const [name, action, transform] = routes.get(route);
+    title.textContent = name;
+    apply.hidden = !transform;
+    apply.textContent = title.hidden ? '执行' : action || '';
+    apply.onclick = !transform ? null : () => {
+        try {
+            input.value = transform(input.value);
+            statusLine.textContent = '已完成' + action;
+            aurix.ui.toast(statusLine.textContent);
+        } catch {
+            statusLine.textContent = '无法转换，请检查输入格式。';
+        }
+    };
+    statusLine.textContent = '内容仅保留在本窗口，关闭后清除。';
+}
+
+let detachTabs;
 async function render({route, query}) {
     query = query.replace(/^\/(?:format|compact|encode|note)(?:\s+|$)/i, '');
     const page = routes.get(route);
@@ -39,19 +58,22 @@ async function render({route, query}) {
     // An empty query changes the tool without replacing the text.
     if (query && input.value && query !== input.value && !await confirmReplacement()) return false;
     if (query) input.value = query;
-    const [name, action, transform] = page;
-    title.textContent = name;
-    apply.hidden = !transform;
-    apply.textContent = action || '';
-    apply.onclick = () => {
-        try {
-            input.value = transform(input.value);
-            statusLine.textContent = '已完成' + action;
-        } catch {
-            statusLine.textContent = '无法转换，请检查输入格式。';
+    if (aurix.windowId === 'json') {
+        title.hidden = true;
+        tabs.hidden = false;
+        detachTabs?.();
+        editor.setAttribute('role', 'tabpanel');
+        for (const tab of tabs.children) {
+            const selected = tab.dataset.route === route;
+            tab.setAttribute('aria-selected', String(selected));
+            if (selected) editor.setAttribute('aria-labelledby', tab.id);
         }
-    };
-    statusLine.textContent = '内容仅保留在本窗口，关闭后清除。';
+        detachTabs = aurix.ui.tabs(tabs, {onSelect(tab) {
+            editor.setAttribute('aria-labelledby', tab.id);
+            selectTool(tab.dataset.route);
+        }});
+    }
+    selectTool(route);
     input.focus();
     return true;
 }

@@ -1,9 +1,9 @@
 {
   "id": "web-json",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "JSON 树形编辑器",
   "frontend": {
-    "kind": "webview",
+    "kind": "webview", "style": "default",
     "entry": "ui/index.html",
     "mode": "detached",
     "methods": [

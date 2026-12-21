@@ -175,31 +175,54 @@ fn tools_fixture() -> (PathBuf, PathBuf) {
 #[ignore = "requires uv and a fresh AURIX_DATA_DIR"]
 fn multi_window_import() {
     let (data, folder) = tools_fixture();
-    let packed = std::process::Command::new("uv")
-        .arg("run")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/aurix_plugin.py"))
-        .arg("pack")
-        .arg(&folder)
-        .output()
-        .unwrap();
-    assert!(
-        packed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&packed.stderr)
-    );
     let store = install::Store::new(data.clone());
-    let preview = store
-        .preview(&folder.join("dist/web-tools-1.0.0.aurix"))
+    let old = data.join("old/web-tools");
+    fs::create_dir_all(old.join("ui")).unwrap();
+    for name in ["plugin.json", "ui/index.html", "ui/app.js", "ui/style.css"] {
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("scripts/webview_lab/legacy/web-tools")
+                .join(name),
+            old.join(name),
+        )
         .unwrap();
-    store.install(preview).unwrap();
+    }
     let empty = data.join("empty");
     fs::create_dir_all(&empty).unwrap();
     let settings = crate::storage::Settings::open(data.join("test.db")).unwrap();
-    let (registry, errors) = Registry::restore(&empty, Some(&settings));
-    assert!(errors.is_empty(), "{errors:?}");
-    let installed = &registry.plugins[0];
-    assert_eq!(installed.web_assets.len(), 3);
-    assert!(installed.manifest == manifest::parse(TOOLS.as_bytes(), &mut None).unwrap());
+    let install = |dir: &Path| {
+        let packed = std::process::Command::new("uv")
+            .arg("run")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/aurix_plugin.py"))
+            .arg("pack")
+            .arg(dir)
+            .output()
+            .unwrap();
+        assert!(
+            packed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&packed.stderr)
+        );
+        let manifest = manifest::read_manifest(dir, &mut None).unwrap();
+        let package = dir.join(format!("dist/web-tools-{}.aurix", manifest.version));
+        store.install(store.preview(&package).unwrap()).unwrap();
+    };
+    let verify = |dir: &Path| {
+        let (registry, errors) = Registry::restore(&empty, Some(&settings));
+        assert!(errors.is_empty(), "{errors:?}");
+        let installed = &registry.plugins[0];
+        let expected = manifest::read_manifest(dir, &mut None).unwrap();
+        assert_eq!(installed.web_assets.len(), expected.resources.len() + 1);
+        assert!(installed.manifest == expected);
+    };
+    install(&old);
+    verify(&old);
+    install(&folder);
+    verify(&folder);
+    store
+        .rollback("web-tools", &store.previous("web-tools").unwrap().3)
+        .unwrap();
+    verify(&old);
 }
 
 #[test]
@@ -287,14 +310,29 @@ fn multi_window_router() {
         const report = s => chrome.webview.postMessage('c2-test:' + s);
         const href = location.href;
         report('init:' + aurix.command + ':' + input.value);
-        new MutationObserver(() => {
-            if (!choice.hidden) {
-                document.querySelector('#keep').click();
+        const answer = setInterval(() => {
+            const root = document.querySelector('[data-aurix-overlay]')?.shadowRoot;
+            const keep = root?.querySelector('dialog[open] button');
+            if (keep?.textContent === '保留当前内容') {
+                clearInterval(answer);
+                keep.click();
                 report('kept:' + aurix.command + ':' + input.value);
+                if (tabs.querySelector('[aria-selected=true]')?.id === 'format') report('tab-kept');
             }
-        }).observe(choice, {attributes:true, attributeFilter:['hidden']});
+        }, 20);
         window.addEventListener('aurix-command', () => {
             if (location.href === href) report('accepted:' + aurix.route + ':' + input.value);
+            const tab = tabs.querySelector('[aria-selected=true]');
+            if (tab?.dataset.route === aurix.route && !editor.hidden) report('tab:' + tab.id);
+            if (tab?.id === 'format') {
+                tabs.lastElementChild.click();
+                queueMicrotask(() => {
+                    if (aurix.route !== '/json/format' || input.value !== 'draft') return;
+                    input.value = '{ "n": 1 }';
+                    apply.click();
+                    if (input.value === '{"n":1}') report('tab-local');
+                });
+            }
         });
         "#,
     );
@@ -307,7 +345,9 @@ fn multi_window_router() {
     open("json-compress", "replacement").unwrap();
     open("json-compress", "").unwrap();
     assert_eq!(r.webviews.0.lock().unwrap().len(), 1);
-    until(&r, &ctx, || has("c2-test:accepted:/json/compress:draft"));
+    until(&r, &ctx, || has("c2-test:tab:compact"));
+    assert!(has("c2-test:accepted:/json/compress:draft"));
+    assert!(has("c2-test:tab-kept"));
     assert!(has("c2-test:kept:json-format:draft"));
     open("base64", "value").unwrap();
     open("new-text", "one").unwrap();
@@ -325,7 +365,8 @@ fn multi_window_router() {
     }
     assert!(unsafe { IsIconic(hwnd) }.as_bool());
     open("json-format", "/format").unwrap();
-    until(&r, &ctx, || has("c2-test:accepted:/json/format:draft"));
+    until(&r, &ctx, || has("c2-test:tab-local"));
+    assert!(has("c2-test:accepted:/json/format:draft"));
     assert!(!unsafe { IsIconic(hwnd) }.as_bool());
     assert_eq!(r.webviews.0.lock().unwrap().len(), 4);
     r.webviews.0.lock().unwrap()[2].close();

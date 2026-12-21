@@ -17,7 +17,8 @@ function node(key, value) {
 async function inspect() {
     if (busy || composing) return;
     const text = source.value;
-    busy = el('format').disabled = true;
+    busy = true;
+    const done = aurix.ui.busy(el('format'));
     el('cancel').disabled = false;
     try {
         const result = await aurix.call('inspect', {text,slow:false}, {
@@ -31,7 +32,8 @@ async function inspect() {
     } catch (error) {
         el('status').textContent = error.message;
     } finally {
-        busy = el('format').disabled = false;
+        done();
+        busy = false;
         el('cancel').disabled = true;
     }
 }

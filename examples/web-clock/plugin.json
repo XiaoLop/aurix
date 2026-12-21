@@ -1,9 +1,9 @@
 {
   "id": "web-clock",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "本地时钟",
   "frontend": {
-    "kind": "webview",
+    "kind": "webview", "style": "default",
     "entry": "ui/index.html",
     "mode": "detached",
     "width": 480,

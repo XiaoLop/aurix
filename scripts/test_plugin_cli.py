@@ -209,6 +209,7 @@ class DeveloperTools(unittest.TestCase):
             self.assertEqual(doc["id"], name)
             self.assertEqual(doc["commands"][0]["keywords"], ["/" + name])
             self.assertEqual("backend" in doc, template == "webview-python")
+            self.assertEqual(doc["frontend"]["style"], "default")
             self.assertIn("ui/index.html", files)
             self.assertIn("WebView", self.cli("dev", name))
             self.cli("pack", name)
