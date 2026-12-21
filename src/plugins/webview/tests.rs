@@ -494,3 +494,130 @@ fn styles_and_legacy_manifests() {
         assert!(manifest::web_path("ui/index.html"));
     }
 }
+
+#[test]
+#[ignore = "requires WebView2 and a fresh AURIX_DATA_DIR; optional AURIX_TEST_NODE_MODULES"]
+fn ui_modes_and_components() {
+    let data = PathBuf::from(std::env::var_os("AURIX_DATA_DIR").unwrap());
+    assert!(data.is_absolute() && !data.exists());
+    let root = data.join("plugins");
+    let modules = std::env::var_os("AURIX_TEST_NODE_MODULES").map(PathBuf::from);
+    let modes = ["default", "minimal", "custom", "legacy"];
+    for mode in modes {
+        let id = format!("probe-{mode}");
+        let dir = root.join(&id);
+        fs::create_dir_all(dir.join("ui")).unwrap();
+        let mut doc = json!({
+            "id":id,"version":"1.0.0","name":id,
+            "frontend":{"kind":"webview","mode":"detached","entry":"ui/index.html","width":450,"height":340},
+            "commands":[{"id":"open","title":"probe","keywords":[format!("/{id}")],"match":{"attachments":{"max":0}}}],
+            "resources":["ui/probe.js"]
+        });
+        if mode != "legacy" {
+            doc["frontend"]["style"] = json!(mode);
+        }
+        let mut html = String::from("<!doctype html><html><head><meta charset=utf-8>");
+        if let Some(ref deps) = modules {
+            for (file, path) in [
+                ("vue.js", "vue/dist/vue.runtime.global.prod.js"),
+                ("react.js", "react/umd/react.production.min.js"),
+                ("react-dom.js", "react-dom/umd/react-dom.production.min.js"),
+            ] {
+                fs::copy(deps.join(path), dir.join("ui").join(file)).unwrap();
+                doc["resources"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(format!("ui/{file}")));
+                html.push_str(&format!("<script defer src='{file}'></script>"));
+            }
+        }
+        html.push_str(
+            r#"<script defer src="probe.js"></script></head><body>
+            <input value="xyz"><button id="action">Clear</button><output></output>
+            <nav><button role="tab">One</button><button role="tab">Two</button></nav>
+            <main></main></body></html>"#,
+        );
+        fs::write(dir.join("plugin.json"), doc.to_string()).unwrap();
+        fs::write(dir.join("ui/index.html"), html).unwrap();
+        fs::write(
+            dir.join("ui/probe.js"),
+            include_str!("../../../scripts/webview_lab/ui_probe.js"),
+        )
+        .unwrap();
+    }
+    let (r, errors) = Registry::load(&root);
+    assert!(errors.is_empty(), "{errors:?}");
+    let ctx = Context::default();
+    for mode in modes {
+        r.open_webview(
+            &r.command_id(&format!("probe-{mode}"), "open"),
+            mode,
+            false,
+            &ctx,
+        )
+        .unwrap();
+    }
+    until(&r, &ctx, || {
+        modes.iter().all(|m| has(&format!("c2-test:ui:{m}")))
+    });
+    if modules.is_some() {
+        for mode in modes {
+            assert!(has(&format!("c2-test:frameworks:{mode}")));
+        }
+    }
+    r.webviews.retire(None);
+    until(&r, &ctx, || r.webviews.0.lock().unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "requires real WebView2 and a fresh AURIX_DATA_DIR"]
+fn ui_style_fallback() {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows::core::HSTRING;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let (_, folder) = tools_fixture();
+    let title = guid().unwrap();
+    let mut doc: Value = serde_json::from_str(TOOLS).unwrap();
+    doc["windows"][0]["title"] = json!(title);
+    doc["windows"][0]["resizable"] = json!(false);
+    fs::write(folder.join("plugin.json"), doc.to_string()).unwrap();
+    // Block the lazy overlay in the page, leaving the host policy intact.
+    fs::write(
+        folder.join("ui/index.html"),
+        r#"<!doctype html><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="style-src 'none'">
+        <script defer src="app.js"></script><input value="draft">"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("ui/app.js"),
+        r#"
+        window.addEventListener('load', async () => {
+            const result = await aurix.ui.confirm({title:'放弃草稿？', danger:true});
+            const warning = document.querySelector('[data-aurix-style-error]');
+            warning?.querySelector('button').click();
+            if (result === false && warning && !warning.isConnected &&
+                document.querySelector('input').value === 'draft') {
+                chrome.webview.postMessage('c2-test:style-fallback');
+            }
+        });
+    "#,
+    )
+    .unwrap();
+    let (r, errors) = Registry::load(folder.parent().unwrap());
+    assert!(errors.is_empty(), "{errors:?}");
+    let ctx = Context::default();
+    r.open_webview(&r.command_id("web-tools", "json-format"), "", false, &ctx)
+        .unwrap();
+    until(&r, &ctx, || has("c2-test:style-fallback"));
+    unsafe {
+        let caption = HSTRING::from(format!("AURIX · {title} (web-tools)"));
+        let h = FindWindowW(None, &caption).unwrap().0;
+        assert!(GetDlgItem(h, 102).is_null());
+        assert!(!GetDlgItem(h, 101).is_null());
+        SendMessageW(h, WM_SYSCOMMAND, SC_MAXIMIZE as _, 0);
+        assert_eq!(IsZoomed(h), 0);
+        SendMessageW(h, WM_CLOSE, 0, 0);
+    }
+    until(&r, &ctx, || r.webviews.0.lock().unwrap().is_empty());
+}

@@ -1,0 +1,44 @@
+@layer aurix-controls {
+    *, *::before, *::after { box-sizing: border-box }
+    [hidden] { display: none !important }
+    h1, h2, h3 { margin: 0; font-weight: 600; overflow-wrap: anywhere }
+    h1 { font-size: 18px }
+    h2, h3 { font-size: 14px }
+    small, output, .aurix-caption { font-size: var(--aurix-caption-size); color: var(--aurix-muted) }
+    a { color: var(--aurix-accent) }
+    code, pre, .aurix-code { font-family: Consolas, monospace }
+    .aurix-page { display: flex; flex-direction: column; gap: 16px; padding: 16px; min-width: 0 }
+    .aurix-card { min-width: 0; border-radius: 12px; background: var(--aurix-surface); padding: 12px 16px }
+    .aurix-actions, .aurix-toolbar, .aurix-status, [role="tablist"] {
+        display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    }
+    .aurix-actions { justify-content: flex-end }
+    .aurix-status { justify-content: space-between; color: var(--aurix-muted); font-size: var(--aurix-caption-size) }
+    :is(button, select, input, textarea) { font: inherit; color: inherit; accent-color: var(--aurix-accent); max-width: 100% }
+    :where(button, select, input:not([type=checkbox],[type=radio],[type=range],[type=hidden]), textarea) {
+        min-height: var(--aurix-control-height); min-width: 0; padding: 4px var(--aurix-padding);
+        border: 1px solid var(--aurix-border); border-radius: var(--aurix-radius); background: var(--aurix-field);
+    }
+    textarea { resize: vertical; padding-block: 8px }
+    :where(button, input[type=button], input[type=submit]) { background: var(--aurix-button); cursor: pointer }
+    button:enabled:hover { background: var(--aurix-hover) }
+    button:is(.primary,.aurix-primary) {
+        background: var(--aurix-accent); color: var(--aurix-on-accent); border-color: transparent; font-weight: 600;
+    }
+    button:is(.primary,.aurix-primary):enabled:hover { background: var(--aurix-accent); filter: brightness(1.08) }
+    button.aurix-danger, .aurix-error { color: var(--aurix-error) }
+    :is(input,textarea,select)[aria-invalid=true] { border-color: var(--aurix-error) }
+    :is(button,input,textarea,select):disabled { cursor: not-allowed; opacity: .6 }
+    button[aria-busy=true] { cursor: progress }
+    button[aria-busy=true]::before { content: '…'; margin-inline-end: 6px }
+    [role=tab] { border-color: transparent; background: transparent }
+    [role=tab][aria-selected=true] { background: var(--aurix-selected); color: var(--aurix-accent) }
+    .aurix-table { overflow: auto; max-width: 100% }
+    table { border-collapse: collapse; width: 100%; text-align: left; font: inherit }
+    th, td { border-bottom: 1px solid var(--aurix-border); padding: 8px 12px; overflow-wrap: anywhere }
+    th { color: var(--aurix-muted); font-weight: 600 }
+    tbody tr:hover { background: var(--aurix-hover) }
+    @media (prefers-reduced-motion: no-preference) {
+        button { transition: background-color var(--aurix-duration), filter var(--aurix-duration) }
+    }
+}

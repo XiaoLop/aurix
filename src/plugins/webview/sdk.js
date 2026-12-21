@@ -2,6 +2,44 @@
     'use strict';
     const init = __AURIX_INIT__;
     const bridge = window.chrome.webview;
+    // __AURIX_COMPONENTS__
+    const ui = createUI();
+    function stylesheet(parent, name) {
+        return new Promise(resolve => {
+            const link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.href = '/_aurix/v1/' + name + '.css';
+            const done = ok => {
+                clearTimeout(timer);
+                link.onload = link.onerror = null;
+                if (!ok) link.remove();
+                resolve(ok);
+            };
+            const timer = setTimeout(() => done(false), 3000);
+            link.onload = () => done(true);
+            link.onerror = () => done(false);
+            parent.prepend(link);
+        });
+    }
+    function styleError() {
+        if (document.querySelector('[data-aurix-style-error]')) return;
+        const warning = document.createElement('div');
+        warning.dataset.aurixStyleError = '';
+        warning.setAttribute('role', 'alert');
+        const close = document.createElement('button');
+        close.textContent = '关闭';
+        close.onclick = () => warning.remove();
+        warning.append('部分界面样式未能加载。', close);
+        document.body.prepend(warning);
+    }
+    function boot() {
+        if (!document.head) return;
+        observer.disconnect();
+        theme(darkMode, false);
+        const names = init.style === 'default' ? ['controls','base'] :
+            init.style === 'minimal' ? ['base'] : [];
+        styles = Promise.all(names.map(name => stylesheet(document.head, name)));
+    }
     const methods = Object.freeze(init.methods);
     let sequence = 0, active = null;
     let current = init, handler = null, subscribed = false, lastDelivery = init.deliveryId;
@@ -41,7 +79,7 @@
         window.dispatchEvent(new CustomEvent('aurix-command', {detail:next}));
     }
     let darkMode = init.dark;
-    function theme(dark) {
+    function theme(dark, notify = true) {
         darkMode = dark;
         const root = document.documentElement;
         if (!root) return;
@@ -51,7 +89,7 @@
         for (const [key, value] of Object.entries({...init.theme.metrics, ...colors})) {
             root.style.setProperty('--aurix-' + key, value);
         }
-        window.dispatchEvent(new CustomEvent('aurix-theme', {detail:root.dataset.aurixTheme}));
+        if (notify) window.dispatchEvent(new CustomEvent('aurix-theme', {detail:root.dataset.aurixTheme}));
     }
     function cancel() {
         if (active) bridge.postMessage({session:init.session,id:active.id,method:'$cancel'});
@@ -89,12 +127,20 @@
         get command() { return current.command; },
         get query() { return current.query; },
     } : {call,cancel,methods,command:init.command,query:init.query};
+    Object.assign(api, {ui});
     Object.defineProperty(window,'aurix',{value:Object.freeze(api)});
     for (const type of ['copy','cut','paste','drop','dragover']) {
         document.addEventListener(type, e => e.preventDefault(),true);
     }
-    document.addEventListener('DOMContentLoaded', () => {
+    let styles;
+    const observer = new MutationObserver(boot);
+    observer.observe(document, {childList:true,subtree:true});
+    boot();
+    document.addEventListener('DOMContentLoaded', async () => {
         theme(darkMode);
         bridge.postMessage('ready');
+        if (!styles) boot();
+        if (styles && !(await styles).every(Boolean)) styleError();
+        bridge.postMessage('styled');
     }, {once:true});
 })();

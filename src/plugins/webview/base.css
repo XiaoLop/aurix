@@ -1,0 +1,13 @@
+@layer aurix-base, aurix-controls;
+@layer aurix-base {
+    :root {
+        font: var(--aurix-body-size, 13px)/1.5 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+        background: var(--aurix-bg);
+        color: var(--aurix-text);
+        scrollbar-color: var(--aurix-muted) transparent;
+        scrollbar-width: thin;
+    }
+    body { margin: 0 }
+    :focus-visible { outline: 2px solid var(--aurix-accent); outline-offset: 2px }
+    ::selection { background: var(--aurix-accent); color: var(--aurix-on-accent) }
+}

@@ -315,9 +315,9 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
         let ready = configure(win, &web, env)?;
         let mut bounds = shell::bounds(hwnd.0);
         ctl.SetBounds(bounds)?;
-        ctl.SetIsVisible(true)?;
+        ctl.SetIsVisible(false)?;
+        let mut visible = false;
         let _ = ShowWindow(hwnd, SW_SHOW);
-        ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
         let deadline = Instant::now() + Duration::from_secs(15);
         while pump(
             win,
@@ -328,6 +328,11 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
             },
             Some(hwnd),
         )? {
+            if !visible && (ready.2.get() || (ready.0.get() && Instant::now() >= deadline)) {
+                ctl.SetIsVisible(true)?;
+                ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+                visible = true;
+            }
             if let Some(back) = shell::take_focus() {
                 ctl.MoveFocus(if back {
                     COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS
@@ -413,10 +418,11 @@ fn configure(
     win: &Window,
     web: &ICoreWebView2,
     env: ICoreWebView2Environment,
-) -> Fallible<(Rc<Cell<bool>>, i64)> {
+) -> Fallible<(Rc<Cell<bool>>, i64, Rc<Cell<bool>>)> {
     let entry = format!("{}ui/index.html", win.origin);
     let ready = Rc::new(Cell::new(false));
     let mut token = 0;
+    let styled = Rc::new(Cell::new(false));
     let mut resource_token = 0;
     unsafe {
         let settings = web.Settings()?.cast::<ICoreWebView2Settings4>()?;
@@ -506,6 +512,7 @@ fn configure(
                 COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
             )?;
         let assets = win.assets.clone();
+        let style = win.init["style"].as_str().unwrap_or("legacy").to_owned();
         let origin = win.origin.clone();
         web.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
@@ -525,7 +532,9 @@ fn configure(
                 let Some(path) = uri.strip_prefix(&origin) else {
                     return Ok(());
                 };
-                let Some(data) = assets.get(path) else {
+                let Some(data) =
+                    builtin_style(&style, path).or_else(|| assets.get(path).map(Vec::as_slice))
+                else {
                     return Ok(());
                 };
                 let mime = match path.rsplit('.').next().unwrap_or("") {
@@ -552,7 +561,9 @@ fn configure(
             })),
             &mut resource_token,
         )?;
-        let sdk = include_str!("sdk.js").replace("__AURIX_INIT__", &win.init.to_string());
+        let sdk = include_str!("sdk.js")
+            .replace("// __AURIX_COMPONENTS__", include_str!("ui.js"))
+            .replace("__AURIX_INIT__", &win.init.to_string());
         let (tx, rx) = mpsc::channel();
         web.AddScriptToExecuteOnDocumentCreated(
             &HSTRING::from(format!(
@@ -573,6 +584,8 @@ fn configure(
         let ctx = win.ctx.clone();
         let stop = win.stop.clone();
         let loaded = ready.clone();
+
+        let painted = styled.clone();
         web.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
                 let (Some(web), Some(a)) = (sender, args) else {
@@ -588,6 +601,10 @@ fn configure(
                 #[cfg(test)]
                 if raw.starts_with("\"c2-test:") {
                     super::process::emit(&raw);
+                    return Ok(());
+                }
+                if raw == "\"styled\"" {
+                    painted.set(true);
                     return Ok(());
                 }
                 if raw == "\"ready\"" {
@@ -610,5 +627,37 @@ fn configure(
         )?;
         web.Navigate(&HSTRING::from(entry))?;
     }
-    Ok((ready, resource_token))
+    Ok((ready, resource_token, styled))
+}
+
+fn builtin_style(style: &str, path: &str) -> Option<&'static [u8]> {
+    match (style, path) {
+        ("default" | "minimal", "_aurix/v1/base.css") => Some(include_bytes!("base.css")),
+        ("default", "_aurix/v1/controls.css") => Some(include_bytes!("controls.css")),
+        (_, "_aurix/v1/overlay.css") => Some(include_bytes!("overlay.css")),
+        _ => None,
+    }
+}
+
+#[test]
+fn builtin_paths_are_exact_and_mode_scoped() {
+    for style in ["legacy", "custom", "minimal", "default"] {
+        assert!(builtin_style(style, "_aurix/v1/overlay.css").is_some());
+        assert_eq!(
+            builtin_style(style, "_aurix/v1/base.css").is_some(),
+            matches!(style, "minimal" | "default")
+        );
+        assert_eq!(
+            builtin_style(style, "_aurix/v1/controls.css").is_some(),
+            style == "default"
+        );
+        for raw in [
+            "_aurix/v1/controls.css?x",
+            "ui/base.css",
+            "_aurix/v1/sdk.js",
+            "_aurix/v1/../index.html",
+        ] {
+            assert!(builtin_style(style, raw).is_none());
+        }
+    }
 }
