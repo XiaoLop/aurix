@@ -176,6 +176,7 @@ pub(super) enum Icon {
     Scan,
     Pin,
     Dropper,
+    Pen,
     Languages,
     Qr,
     Search,
@@ -234,6 +235,10 @@ pub(super) fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color
         );
     };
     match icon {
+        Icon::Pen => {
+            line(&[(3., 21.), (4., 16.), (17., 3.), (21., 7.), (8., 20.), (3., 21.)]);
+            line(&[(14., 6.), (18., 10.)]);
+        }
         Icon::Grid | Icon::Qr => {
             for (x, y) in [(3., 3.), (14., 3.), (3., 14.)] {
                 rectangle(x, y, x + 7., y + 7.);

@@ -198,6 +198,7 @@ struct Launcher {
     dock_window: platform::SideWindow,
     shelf_window: platform::SideWindow,
     standalone_capture: bool,
+    ink: Option<ink::Ink>,
     pending_capture: Option<ui::CaptureMode>,
     capture: Option<platform::Capture>,
     capture_result: Option<ui::CaptureResult>,
@@ -292,6 +293,7 @@ impl Launcher {
             standalone_capture: false,
             pending_capture: None,
             capture: None,
+            ink: None,
             capture_result: None,
             pinned_captures: Vec::new(),
             started_at: now,
@@ -367,6 +369,22 @@ impl Launcher {
     fn finish_command(&mut self, ctx: &Context, now: Instant) {
         self.palette.finish_command(&self.plugins.read().unwrap(), ctx);
         self.change_visibility(false, now);
+    }
+
+    fn open_ink(&mut self, ctx: &Context, now: Instant, toggle: bool) {
+        if self.capture.is_some() || self.pending_capture.is_some() {
+            return;
+        }
+        self.change_visibility(false, now);
+        if let Some(ink) = &self.ink {
+            ink.activate(ctx, toggle);
+        } else {
+            match ink::Ink::new(self.hotkey.screen(), self.hotkey.repaint_callback(ctx)) {
+                Ok(ink) => self.ink = Some(ink),
+                Err(error) => platform::show_error(&format!("无法打开屏幕画笔：{error}")),
+            }
+        }
+        ctx.request_repaint();
     }
 
     fn request_capture(
@@ -567,6 +585,9 @@ impl Launcher {
         if let Some((image, mode)) = pin_request {
             self.change_visibility(false, now);
             self.capture_result = Some(ui::CaptureResult::new(ctx, image, mode, self.hotkey.work_area()));
+        }
+        if self.hotkey.take_ink() {
+            self.open_ink(ctx, now, true);
         }
         let toggle = self.hotkey.take_toggle();
         if outside_release
@@ -908,6 +929,7 @@ impl Launcher {
                 ctx.request_repaint();
             }
             Some(ui::Action::Capture(mode)) => self.request_capture(false, mode, now, ctx),
+            Some(ui::Action::ToolInk) => self.open_ink(ctx, now, false),
             Some(ui::Action::ToolCapture(mode)) => self.request_capture(true, mode, now, ctx),
             Some(ui::Action::Image(action)) => self.run_image_action(action, ctx, now),
             Some(ui::Action::OpenSettings | ui::Action::ManageTools) => {
@@ -982,6 +1004,11 @@ impl Launcher {
                 &self.shelf_window,
                 &self.pinned_captures,
             );
+        }
+        if let Some(ink) = &self.ink
+            && !ink.show(ctx, &self.hotkey)
+        {
+            self.ink = None;
         }
         let wake_launcher = self.hotkey.repaint_callback(ctx);
         let (reattached, close_palette) =

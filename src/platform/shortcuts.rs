@@ -30,29 +30,34 @@ const NAMED_KEYS: &[(&str, u16)] = &[
 #[derive(Clone, Copy)]
 pub enum ShortcutAction {
     Toggle,
+    Ink,
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 1] = [Self::Toggle];
+    pub const ALL: [Self; 2] = [Self::Toggle, Self::Ink];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Toggle => "唤起面板",
+            Self::Ink => "屏幕画笔",
         }
     }
 
     pub fn settings_key(self) -> &'static str {
         match self {
             Self::Toggle => "shortcut.toggle",
+            Self::Ink => "shortcut.ink",
         }
     }
 
     pub fn default_shortcut(self) -> Shortcut {
+        let (modifiers, key) = match self {
+            Self::Toggle => (MOD_ALT, b'X'),
+            Self::Ink => (MOD_ALT | MOD_SHIFT, b'D'),
+        };
         Shortcut {
-            modifiers: match self {
-                Self::Toggle => MOD_ALT,
-            },
-            key: u16::from(b'X'),
+            modifiers,
+            key: key.into(),
         }
     }
 }
@@ -177,7 +182,7 @@ impl Drop for Registration {
 }
 
 #[derive(Default)]
-pub(super) struct ShortcutBindings([Option<Registration>; 1]);
+pub(super) struct ShortcutBindings([Option<Registration>; ShortcutAction::ALL.len()]);
 
 impl ShortcutBindings {
     #[cfg(test)]

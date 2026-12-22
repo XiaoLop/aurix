@@ -113,7 +113,8 @@ pub struct HotkeyEvents {
     toggle: Cell<Option<PaletteInvocation>>,
     activate: Cell<Option<PaletteInvocation>>,
     outside_release: Cell<Option<usize>>,
-    shortcut_ids: [Cell<Option<usize>>; 1],
+    ink: Cell<bool>,
+    shortcut_ids: [Cell<Option<usize>>; ShortcutAction::ALL.len()],
     tray_invocation_target: Rc<Cell<Option<WindowTarget>>>,
     tray_action: Cell<Option<(TrayAction, PaletteInvocation)>>,
     clipboard: RefCell<Vec<Result<Attachment, String>>>,
@@ -141,7 +142,16 @@ impl HotkeyEvents {
                         self.clipboard_change.set(Some((Instant::now(), sequence)));
                         return true;
                     }
-                    WM_HOTKEY if self.shortcut_ids[0].get() == Some(message.wParam) => {
+                    WM_HOTKEY
+                        if self.shortcut_ids[ShortcutAction::Ink as usize].get()
+                            == Some(message.wParam) =>
+                    {
+                        self.ink.set(true);
+                    }
+                    WM_HOTKEY
+                        if self.shortcut_ids[ShortcutAction::Toggle as usize].get()
+                            == Some(message.wParam) =>
+                    {
                         if self.toggle.take().is_none() {
                             self.toggle.set(Some(PaletteInvocation {
                                 target: WindowTarget::current_external(),
@@ -289,6 +299,14 @@ impl Hotkey {
         let id = self.shortcuts.rebind(self.window, action, shortcut, save)?;
         self.events.shortcut_ids[action as usize].set(Some(id));
         Ok(())
+    }
+
+    pub(crate) fn take_ink(&self) -> bool {
+        self.events.ink.take()
+    }
+
+    pub(crate) fn screen(&self) -> WorkArea {
+        WorkArea::cursor_bounds(self.window, true)
     }
 
     pub(crate) fn take_toggle(&self) -> Option<PaletteInvocation> {

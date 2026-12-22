@@ -33,7 +33,7 @@ impl Page {
             appearance: AppearanceSettings::load(None),
             shelf,
             keys: ShortcutSettings {
-                fields: [(COMBO.into(), None)],
+                fields: [(COMBO.into(), None), ("Alt+Shift+D".into(), None)],
             },
             bounds: Rect::NOTHING,
             center: SettingsCenter {

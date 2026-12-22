@@ -1,13 +1,23 @@
 use super::*;
 use crate::{plugins::Registry, storage::Settings, ui::CaptureMode};
 type Slots = [Option<String>; 8];
-const DEFAULTS: [&str; 4] = ["capture", "ocr", "pin", "color"];
+const BUILTINS: [(&str, &str, &str); 5] = [
+    ("capture", "截图", "区域截图"),
+    ("ocr", "OCR", "截图识别文字"),
+    ("pin", "贴图", "框选并悬浮贴图"),
+    ("color", "取色", "屏幕取色"),
+    ("ink", "屏幕画笔", "在当前屏幕上绘制标注"),
+];
 fn defaults() -> Slots {
-    let mut entries = DEFAULTS.into_iter().map(String::from).chain(
-        crate::plugins::BUNDLED
-            .iter()
-            .filter_map(|item| Some(format!("{}/{}", item.id, item.default_tool.as_ref()?))),
-    );
+    let plugins = crate::plugins::BUNDLED
+        .iter()
+        .filter_map(|item| Some(format!("{}/{}", item.id, item.default_tool.as_ref()?)));
+    // Preserve the established six slots, including translation and QR.
+    let mut entries = BUILTINS.iter()
+        .filter(|(key, _, _)| *key != "ink")
+        .map(|(key, _, _)| key.to_string())
+        .chain(plugins)
+        .chain(std::iter::once("ink".to_owned()));
     std::array::from_fn(|_| entries.next())
 }
 pub struct Tools {
@@ -75,16 +85,8 @@ impl Tools {
             return;
         }
         self.revision = Some(r.revision());
-        self.choices = ["截图", "OCR", "贴图", "取色"]
-            .into_iter()
-            .enumerate()
-            .map(|(i, title)| {
-                (
-                    DEFAULTS[i].into(),
-                    title.into(),
-                    ["区域截图", "截图识别文字", "框选并悬浮贴图", "屏幕取色"][i].into(),
-                )
-            })
+        self.choices = BUILTINS.into_iter()
+            .map(|(key, title, description)| (key.into(), title.into(), description.into()))
             .collect();
         self.icons.clear();
         for (key, name, description) in r.tools() {
@@ -203,6 +205,7 @@ impl Tools {
                 "capture" => (Icon::Crop, MINT),
                 "ocr" => (Icon::Scan, CYAN),
                 "pin" => (Icon::Pin, VIOLET),
+                "ink" => (Icon::Pen, CYAN),
                 "color" => (Icon::Dropper, AMBER),
                 "" => (Icon::Plus, MUTED),
                 _ => match self.icons.get(key).copied().unwrap_or(Icon::Grid) {
@@ -245,6 +248,7 @@ impl Tools {
                         "capture" => Action::ToolCapture(CaptureMode::Copy),
                         "ocr" => Action::ToolCapture(CaptureMode::Ocr),
                         "pin" => Action::ToolCapture(CaptureMode::Pin),
+                        "ink" => Action::ToolInk,
                         "color" => Action::ToolCapture(CaptureMode::Color),
                         _ => Action::Tool(key.into()),
                     }
@@ -414,9 +418,10 @@ mod tests {
         let mut settings = Settings::open(":memory:".into()).unwrap();
         let mut t = Tools::default();
         t.sync(&Registry::default());
-        t.pin(6, "capture".into());
-        assert!(t.slots[6].is_none());
-        t.slots.swap(0, 6);
+        assert_eq!(t.slots[6].as_deref(), Some("ink"));
+        t.pin(7, "capture".into());
+        assert!(t.slots[7].is_none());
+        t.slots.swap(0, 7);
         t.save(Some(&mut settings)).unwrap();
         let mut other = Tools::default();
         other.load(Some(&settings));

@@ -117,6 +117,7 @@ pub enum Action {
     CopyCommandResult(Option<crate::plugins::CommandId>, String),
     SwitchWindow(crate::platform::WindowTarget),
     Capture(CaptureMode),
+    ToolInk,
     ToolCapture(CaptureMode),
     Image(ImageAction),
     OpenSettings,

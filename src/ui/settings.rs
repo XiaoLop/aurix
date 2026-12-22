@@ -540,7 +540,7 @@ fn draw_keycaps(ui: &mut Ui, shortcut: Shortcut) {
 }
 
 pub struct ShortcutSettings {
-    fields: [(String, Option<Result<(), String>>); 1],
+    fields: [(String, Option<Result<(), String>>); ShortcutAction::ALL.len()],
 }
 
 impl ShortcutSettings {
