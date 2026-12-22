@@ -1,4 +1,5 @@
 use super::*;
+mod text;
 use std::{
     cell::RefCell,
     io,
@@ -94,6 +95,10 @@ impl Raster {
         }
     }
     fn paint(&mut self, m: &Mark, from: usize) {
+        if let Some(label) = &m.label {
+            text::paint(self.graphics, m, label);
+            return;
+        }
         let g = self.graphics;
         let mut pen = null_mut();
         let c = m.stroke.color;
@@ -134,6 +139,7 @@ impl Raster {
                     Tool::Box => {
                         GdipDrawRectangle(g, pen, r.left(), r.top(), r.width(), r.height());
                     }
+                    Tool::Text => unreachable!(),
                     Tool::Oval => {
                         GdipDrawEllipse(g, pen, r.left(), r.top(), r.width(), r.height());
                     }
@@ -160,6 +166,7 @@ impl Drop for Raster {
 }
 
 struct Scene {
+    editor: Option<text::Editor>,
     raster: Raster,
     drawing: Drawing,
     snapshot: Vec<u8>,
@@ -198,6 +205,7 @@ impl Scene {
                 .extend_from_slice(self.raster.surface.pixels());
         }
         let mark = Mark {
+            label: None,
             tool: c.tool,
             stroke: Stroke::new(c.width * self.scale, c.color),
             points: vec![pos],
@@ -232,6 +240,7 @@ impl Canvas {
         let (right, bottom) = area.physical(area.logical().max);
         let (w, h) = (right - x, bottom - y);
         let scene = Box::new(RefCell::new(Scene {
+            editor: None,
             raster: Raster::new(w, h)?,
             origin: POINT { x, y },
             drawing: Drawing::default(),
@@ -300,6 +309,12 @@ unsafe extern "system" fn proc(
         let cell = &*(data as *const RefCell<Scene>);
         let pos = pos2(l as i16 as f32, (l >> 16) as i16 as f32);
         match msg {
+            WM_CTLCOLOREDIT => {
+                if let Some(editor) = &cell.borrow().editor {
+                    return editor.colors(w as _);
+                }
+                return DefSubclassProc(h, msg, w, l);
+            }
             WM_NCHITTEST => return HTCLIENT as isize,
             WM_SETCURSOR => {
                 SetCursor(LoadCursorW(null_mut(), IDC_CROSS));
@@ -315,7 +330,12 @@ unsafe extern "system" fn proc(
                 }
                 return 0;
             }
+            text::FINISH => {
+                text::finish(cell, h, w as HWND, l != 0);
+                return 0;
+            }
             SYNC => {
+                text::finish(cell, h, null_mut(), true);
                 let pass = {
                     let mut s = cell.borrow_mut();
                     s.drawing.commit();
@@ -338,6 +358,13 @@ unsafe extern "system" fn proc(
                 }
                 return 0;
             }
+            WM_RBUTTONUP => {
+                let scene = cell.borrow();
+                if !scene.pass {
+                    scene.close();
+                }
+                return 0;
+            }
             WM_CLOSE | WM_DISPLAYCHANGE => {
                 cell.borrow().close();
                 return 0;
@@ -353,9 +380,19 @@ unsafe extern "system" fn proc(
                     return DefSubclassProc(h, msg, w, l);
                 }
             }
-            UNDO | REDO | CLEAR => cell.borrow_mut().edit(msg),
+            UNDO | REDO | CLEAR => {
+                text::finish(cell, h, null_mut(), true);
+                cell.borrow_mut().edit(msg);
+            }
             WM_LBUTTONDOWN => {
                 if cell.borrow().pass {
+                    return 0;
+                }
+                if text::finish(cell, h, null_mut(), true) {
+                    return 0;
+                }
+                if cell.borrow().controls.lock().unwrap().tool == Tool::Text {
+                    text::start(cell, h, pos);
                     return 0;
                 }
                 SetCapture(h);
@@ -395,6 +432,7 @@ mod tests {
         assert!(original.chunks_exact(4).all(|p| p == [0, 0, 0, 1]));
         for tool in [Tool::Pen, Tool::Line, Tool::Arrow, Tool::Box, Tool::Oval] {
             let mut mark = Mark {
+                label: None,
                 tool,
                 stroke: Stroke::new(4_f32, RED),
                 points: vec![pos2(10., 10.)],
@@ -416,6 +454,7 @@ mod tests {
     fn incremental_drawing_matches_replay_after_undo() {
         let mut r = Raster::new(100, 100).unwrap();
         let mut mark = Mark {
+            label: None,
             tool: Tool::Pen,
             stroke: Stroke::new(3_f32, RED),
             points: vec![pos2(6., 7.)],

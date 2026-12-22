@@ -1,7 +1,54 @@
 use super::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWLP_HWNDPARENT, PostMessageW, SetWindowLongPtrW,
+use windows_sys::Win32::{
+    Foundation::{POINT, RECT},
+    UI::WindowsAndMessaging::{
+        GWLP_HWNDPARENT, GetCursorPos, GetWindowRect, PostMessageW, SWP_NOACTIVATE,
+        SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+    },
 };
+
+// Keep the whole window, including the color and font panel, on the canvas monitor.
+fn constrain(x: i32, y: i32, width: i32, height: i32, bounds: RECT) -> (i32, i32) {
+    (
+        x.clamp(bounds.left, (bounds.right - width).max(bounds.left)),
+        y.clamp(bounds.top, (bounds.bottom - height).max(bounds.top)),
+    )
+}
+
+fn drag_toolbar(canvas: usize, grab: Vec2) {
+    let hwnd = bar_window();
+    let mut bounds = RECT::default();
+    let mut rect = RECT::default();
+    let mut cursor = POINT::default();
+    unsafe {
+        if hwnd.is_null()
+            || GetWindowRect(canvas as _, &mut bounds) == 0
+            || GetWindowRect(hwnd, &mut rect) == 0
+            || GetCursorPos(&mut cursor) == 0
+        {
+            return;
+        }
+        // Use physical coordinates throughout, including the rounded viewport size.
+        let (x, y) = constrain(
+            cursor.x - grab.x.round() as i32,
+            cursor.y - grab.y.round() as i32,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            bounds,
+        );
+        if (x, y) != (rect.left, rect.top) {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+            );
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Icon {
@@ -14,15 +61,15 @@ enum Icon {
 }
 
 fn button(ui: &mut Ui, icon: Icon, name: &str, selected: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(38., 34.), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(36., 34.), Sense::click());
     let response = response
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(name);
     let p = ui.painter();
     let mint = Color32::from_rgb(102, 231, 196);
     let color = if selected {
-        Color32::from_rgb(12, 45, 44)
-    } else if matches!(icon, Icon::Exit) {
+        mint
+    } else if response.hovered() && matches!(icon, Icon::Exit | Icon::Clear) {
         Color32::from_rgb(255, 132, 130)
     } else {
         Color32::from_rgb(228, 232, 244)
@@ -32,7 +79,7 @@ fn button(ui: &mut Ui, icon: Icon, name: &str, selected: bool) -> bool {
             rect,
             8,
             if selected {
-                mint
+                Color32::from_rgba_unmultiplied(102, 231, 196, 36)
             } else {
                 Color32::from_white_alpha(25)
             },
@@ -57,6 +104,11 @@ fn button(ui: &mut Ui, icon: Icon, name: &str, selected: bool) -> bool {
             (-5., 8.),
             (-7., -9.),
         ]),
+        Icon::Draw(Tool::Text) => {
+            line(&[(-7., -5.), (-7., -8.), (7., -8.), (7., -5.)]);
+            line(&[(0., -8.), (0., 8.)]);
+            line(&[(-4., 8.), (4., 8.)]);
+        }
         Icon::Draw(Tool::Pen) => {
             line(&[
                 (-8., 8.),
@@ -116,7 +168,13 @@ fn toolbar(ctx: &Context, c: &mut Controls, canvas: usize) {
     let send = |msg| unsafe {
         PostMessageW(canvas as _, msg, 0, 0);
     };
-    if ctx.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape)) {
+    let id = Id::new((BAR, canvas, "palette"));
+    let mut open = ctx.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+    let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+    if ctx.input(|i| i.viewport().close_requested())
+        || (escape && !open)
+        || (!c.pass && ctx.input(|i| i.pointer.secondary_clicked()))
+    {
         c.closed = true;
     }
     if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Z)) {
@@ -125,50 +183,57 @@ fn toolbar(ctx: &Context, c: &mut Controls, canvas: usize) {
     if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Y)) {
         send(native::REDO);
     }
-    CentralPanel::default()
-        .frame(
-            Frame::new()
-                .fill(Color32::from_rgb(29, 32, 41))
-                .stroke(Stroke::new(1_f32, Color32::from_gray(76)))
-                .corner_radius(15)
-                .inner_margin(8),
-        )
-        .show(ctx, |ui| {
-            ui.spacing_mut().item_spacing = vec2(4., 4.);
+    if escape {
+        open = false;
+    }
+    let frame = Frame::new()
+        .fill(Color32::from_rgb(34, 37, 45))
+        .stroke(Stroke::new(1_f32, Color32::from_gray(76)))
+        .corner_radius(16)
+        .inner_margin(7);
+    CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+        // Transparent pixels outside the panels pass clicks through the layered window.
+        let origin = ui.max_rect().right_top() - vec2(52., 0.);
+        let mut rail =
+            ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(origin, vec2(52., 486.))));
+        frame.show(&mut rail, |ui| {
+            ui.spacing_mut().item_spacing = vec2(2., 2.);
             ui.spacing_mut().interact_size.y = 0.;
-            let (handle, r) = ui.allocate_exact_size(vec2(80., 14.), Sense::drag());
+            let (handle, r) = ui.allocate_exact_size(vec2(36., 14.), Sense::drag());
             ui.painter().rect_filled(
-                Rect::from_center_size(handle.center(), vec2(28., 3.)),
+                Rect::from_center_size(handle.center(), vec2(20., 3.)),
                 2,
                 Color32::from_gray(139),
             );
-            if r.on_hover_cursor(CursorIcon::Grab).drag_started() {
-                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            if r.on_hover_cursor(CursorIcon::Grab).dragged_by(PointerButton::Primary)
+                && let Some(origin) = ctx.input(|i| i.pointer.press_origin())
+            {
+                drag_toolbar(canvas, origin.to_vec2() * ctx.pixels_per_point());
             }
-            for row in [
-                [("鼠标穿透", None), ("画笔", Some(Tool::Pen))],
-                [("直线", Some(Tool::Line)), ("箭头", Some(Tool::Arrow))],
-                [("矩形", Some(Tool::Box)), ("椭圆", Some(Tool::Oval))],
+            for (name, tool) in [
+                ("鼠标穿透", None),
+                ("画笔", Some(Tool::Pen)),
+                ("直线", Some(Tool::Line)),
+                ("箭头", Some(Tool::Arrow)),
+                ("矩形", Some(Tool::Box)),
+                ("椭圆", Some(Tool::Oval)),
+                ("文字", Some(Tool::Text)),
             ] {
-                ui.horizontal(|ui| {
-                    for (name, tool) in row {
-                        if button(
-                            ui,
-                            tool.map_or(Icon::Pointer, Icon::Draw),
-                            name,
-                            tool == (!c.pass).then_some(c.tool),
-                        ) {
-                            if let Some(t) = tool {
-                                c.tool = t;
-                            }
-                            c.pass = tool.is_none();
-                            send(native::SYNC);
-                        }
+                if button(
+                    ui,
+                    tool.map_or(Icon::Pointer, Icon::Draw),
+                    name,
+                    tool == (!c.pass).then_some(c.tool),
+                ) {
+                    if let Some(t) = tool {
+                        c.tool = t;
                     }
-                });
+                    c.pass = tool.is_none();
+                    send(native::SYNC);
+                }
             }
             let divider = |ui: &mut Ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(80., 7.), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(36., 7.), Sense::hover());
                 ui.painter().hline(
                     r.x_range(),
                     r.center().y,
@@ -176,72 +241,122 @@ fn toolbar(ctx: &Context, c: &mut Controls, canvas: usize) {
                 );
             };
             divider(ui);
-            for row in [
-                [
-                    RED,
-                    Color32::from_rgb(255, 155, 57),
-                    Color32::from_rgb(255, 222, 89),
-                ],
-                [
-                    Color32::from_rgb(79, 224, 163),
-                    Color32::from_rgb(90, 163, 255),
-                    Color32::WHITE,
-                ],
+            let (rect, toggle) = ui.allocate_exact_size(vec2(36., 34.), Sense::click());
+            let toggle = toggle
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(if c.tool == Tool::Text {
+                    "颜色与字体"
+                } else {
+                    "颜色与粗细"
+                });
+            if toggle.clicked() {
+                open = !open;
+            }
+            if open || toggle.hovered() {
+                ui.painter()
+                    .rect_filled(rect, 9, Color32::from_white_alpha(24));
+            }
+            ui.painter().circle_filled(rect.center(), 8., c.color);
+            ui.painter()
+                .circle_stroke(rect.center(), 11., Stroke::new(1.5_f32, c.color));
+            divider(ui);
+            for (icon, name, msg) in [
+                (Icon::Undo, "撤销", native::UNDO),
+                (Icon::Redo, "重做", native::REDO),
+                (Icon::Clear, "清空", native::CLEAR),
             ] {
-                ui.horizontal(|ui| {
-                    for color in row {
-                        let (r, res) = ui.allocate_exact_size(vec2(24., 24.), Sense::click());
-                        if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            c.color = color;
+                if button(ui, icon, name, false) {
+                    send(msg);
+                }
+            }
+            if button(ui, Icon::Exit, "退出画笔", false) {
+                c.closed = true;
+            }
+            if open {
+                let pos = pos2(origin.x - 108., rect.center().y - 50.);
+                let mut fly = ui.new_child(
+                    UiBuilder::new().max_rect(Rect::from_min_size(pos, vec2(96., 105.))),
+                );
+                let popup = frame.show(&mut fly, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(4., 4.);
+                    ui.spacing_mut().interact_size.y = 0.;
+                    for row in [
+                        [
+                            RED,
+                            Color32::from_rgb(255, 155, 57),
+                            Color32::from_rgb(255, 222, 89),
+                        ],
+                        [
+                            Color32::from_rgb(79, 224, 163),
+                            Color32::from_rgb(90, 163, 255),
+                            Color32::WHITE,
+                        ],
+                    ] {
+                        ui.horizontal(|ui| {
+                            for color in row {
+                                let (r, res) =
+                                    ui.allocate_exact_size(vec2(24., 24.), Sense::click());
+                                if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    c.color = color;
+                                }
+                                ui.painter().circle_filled(r.center(), 7.5, color);
+                                if c.color == color {
+                                    ui.painter().circle_stroke(
+                                        r.center(),
+                                        10.5,
+                                        Stroke::new(1.5_f32, color),
+                                    );
+                                }
+                            }
+                        });
+                    }
+                    if c.tool == Tool::Text {
+                        for row in [[16., 24.], [32., 48.]] {
+                            ui.horizontal(|ui| {
+                                for size in row {
+                                    if ui
+                                        .add_sized(
+                                            [38., 23.],
+                                            Button::new(format!("{size}"))
+                                                .selected(c.font_size == size),
+                                        )
+                                        .clicked()
+                                    {
+                                        c.font_size = size;
+                                    }
+                                }
+                            });
                         }
-                        ui.painter().circle_filled(r.center(), 7.5, color);
-                        if c.color == color {
-                            ui.painter().circle_stroke(
-                                r.center(),
-                                10.5,
-                                Stroke::new(1.5_f32, color),
-                            );
-                        }
+                        ui.toggle_value(&mut c.bold, RichText::new("B  加粗").strong());
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.;
+                            for width in [2., 3., 6., 10.] {
+                                let (r, res) =
+                                    ui.allocate_exact_size(vec2(20., 25.), Sense::click());
+                                if res
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(format!("{width} px"))
+                                    .clicked()
+                                {
+                                    c.width = width;
+                                }
+                                if c.width == width {
+                                    ui.painter()
+                                        .rect_filled(r, 5, Color32::from_white_alpha(30));
+                                }
+                                ui.painter().circle_filled(r.center(), width / 2., c.color);
+                            }
+                        });
                     }
                 });
+                if !toggle.clicked() && popup.response.clicked_elsewhere() {
+                    open = false;
+                }
             }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.;
-                for width in [2., 3., 6., 10.] {
-                    let (r, res) = ui.allocate_exact_size(vec2(20., 25.), Sense::click());
-                    if res
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(format!("{width} px"))
-                        .clicked()
-                    {
-                        c.width = width;
-                    }
-                    if c.width == width {
-                        ui.painter()
-                            .rect_filled(r, 5, Color32::from_white_alpha(30));
-                    }
-                    ui.painter()
-                        .circle_filled(r.center(), width / 2., Color32::WHITE);
-                }
-            });
-            divider(ui);
-            ui.horizontal(|ui| {
-                if button(ui, Icon::Undo, "撤销", false) {
-                    send(native::UNDO);
-                }
-                if button(ui, Icon::Redo, "重做", false) {
-                    send(native::REDO);
-                }
-            });
-            ui.horizontal(|ui| {
-                if button(ui, Icon::Clear, "清空", false) {
-                    send(native::CLEAR);
-                }
-                if button(ui, Icon::Exit, "退出画笔", false) {
-                    c.closed = true;
-                }
-            });
         });
+    });
+    ctx.data_mut(|d| d.insert_temp(id, open));
 }
 
 impl Ink {
@@ -260,7 +375,7 @@ impl Ink {
         let wake = hotkey.repaint_callback(ctx);
         let layer = self.layer.clone();
         let area = self.area;
-        let size = vec2(98., 330.);
+        let size = vec2(160., 486.);
         let builder = ViewportBuilder::default()
             .with_title(BAR)
             .with_inner_size(size)
@@ -302,4 +417,26 @@ impl Ink {
 }
 fn bar_window() -> windows_sys::Win32::Foundation::HWND {
     platform::find_process_window(&BAR.encode_utf16().chain([0]).collect::<Vec<_>>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_stays_on_its_monitor_even_with_negative_coordinates() {
+        let bounds = RECT {
+            left: -1920,
+            top: -120,
+            right: 0,
+            bottom: 960,
+        };
+        let drag = |x, y| constrain(x, y, 200, 608, bounds);
+        assert_eq!(drag(-2100, -200), (-1920, -120));
+        assert_eq!(drag(100, -200), (-200, -120));
+        assert_eq!(drag(-2100, 1000), (-1920, 352));
+        assert_eq!(drag(100, 1000), (-200, 352));
+        assert_eq!(drag(-800, 200), (-800, 200));
+        assert_eq!(constrain(-800, 200, 200, 1200, bounds), (-800, -120));
+    }
 }

@@ -16,9 +16,17 @@ enum Tool {
     Arrow,
     Box,
     Oval,
+    Text,
+}
+
+struct Label {
+    value: String,
+    size: f32,
+    bold: bool,
 }
 
 struct Mark {
+    label: Option<Label>,
     tool: Tool,
     stroke: Stroke,
     points: Vec<Pos2>,
@@ -101,6 +109,8 @@ struct Controls {
     tool: Tool,
     color: Color32,
     width: f32,
+    font_size: f32,
+    bold: bool,
     pass: bool,
     closed: bool,
 }
@@ -118,6 +128,8 @@ impl Ink {
             tool: Tool::Pen,
             color: RED,
             width: 3.,
+            font_size: 24.,
+            bold: false,
             pass: false,
             closed: false,
         }));
@@ -150,6 +162,7 @@ mod tests {
 
     fn mark(tool: Tool) -> Mark {
         Mark {
+            label: None,
             tool,
             stroke: Stroke::new(3_f32, RED),
             points: vec![pos2(10., 10.)],
@@ -169,6 +182,27 @@ mod tests {
             m.extend(pos2(40., 11.), true);
             assert_eq!(m.points[1].y, 10.);
         }
+    }
+
+    #[test]
+    fn text_history_preserves_style_and_lines() {
+        let mut d = Drawing::default();
+        let mut m = mark(Tool::Text);
+        m.label = Some(Label {
+            value: "第一行\n第二行".into(),
+            size: 32.,
+            bold: true,
+        });
+        d.draft = Some(m);
+        d.commit();
+        d.undo();
+        assert!(d.marks.is_empty());
+        d.redo();
+        d.clear();
+        d.undo();
+        let label = d.marks[0].label.as_ref().unwrap();
+        assert_eq!(label.value, "第一行\n第二行");
+        assert!(label.bold && label.size == 32.);
     }
 
     #[test]
