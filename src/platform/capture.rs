@@ -46,6 +46,7 @@ use super::{layered_window::Bitmap, wake_launcher};
 mod pin;
 mod scroll;
 mod surface;
+pub(crate) use surface::TopDownSurface as InkSurface;
 const WM_START_SCROLL_CAPTURE: u32 = WM_APP + 1;
 pub(crate) use pin::PinnedCapture;
 use surface::{

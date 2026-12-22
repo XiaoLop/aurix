@@ -39,6 +39,7 @@ pub mod packages;
 mod app_drop;
 mod app_index;
 mod capture;
+pub(crate) use capture::InkSurface;
 mod foreground;
 mod thumbnail;
 pub(crate) use thumbnail::DockPreview;
@@ -646,7 +647,7 @@ fn keep_tools_above_launcher(launcher: [HWND; 3]) {
     }
 }
 
-fn find_process_window(title: &[u16]) -> HWND {
+pub(crate) fn find_process_window(title: &[u16]) -> HWND {
     let mut window = ptr::null_mut();
     loop {
         window = unsafe { FindWindowExW(ptr::null_mut(), window, ptr::null(), title.as_ptr()) };

@@ -22,6 +22,10 @@ pub struct WorkArea {
 
 impl WorkArea {
     pub(crate) fn for_cursor(window: HWND) -> Self {
+        Self::cursor_bounds(window, false)
+    }
+
+    pub(super) fn cursor_bounds(window: HWND, full: bool) -> Self {
         let mut cursor = POINT::default();
         let monitor = unsafe {
             if GetCursorPos(&mut cursor) != 0 {
@@ -51,7 +55,7 @@ impl WorkArea {
         {
             dpi_x = unsafe { GetDpiForWindow(window) }.max(96);
         }
-        Self::new(info.rcWork, dpi_x)
+        Self::new(if full { info.rcMonitor } else { info.rcWork }, dpi_x)
     }
 
     fn new(bounds: RECT, dpi: u32) -> Self {
@@ -80,7 +84,7 @@ impl WorkArea {
             )
         })
     }
-    pub(super) fn physical(self, position: Pos2) -> (i32, i32) {
+    pub(crate) fn physical(self, position: Pos2) -> (i32, i32) {
         (
             self.bounds.left + (position.x * self.scale).round() as i32,
             self.bounds.top + (position.y * self.scale).round() as i32,

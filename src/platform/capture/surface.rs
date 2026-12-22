@@ -119,7 +119,7 @@ impl Drop for UiFonts {
     }
 }
 
-pub(super) struct TopDownSurface {
+pub(crate) struct TopDownSurface {
     dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
