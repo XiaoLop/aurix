@@ -370,10 +370,15 @@ mod tests {
         unsafe { target.DragEnter(&data, keys, point, &mut effect).unwrap() };
         assert_eq!(effect, DROPEFFECT_LINK);
         assert!(state.borrow().drops.hovering);
-        assert_eq!(
-            state.borrow().drops.hovered_paths.as_ref(),
-            &[shortcut.0.clone()]
-        );
+        // The runner's TEMP may use an 8.3 alias that Shell expands on drop.
+        let assert_shortcut = |paths: &[PathBuf]| {
+            assert_eq!(paths.len(), 1);
+            assert_eq!(
+                fs::canonicalize(&paths[0]).unwrap(),
+                fs::canonicalize(&shortcut.0).unwrap()
+            );
+        };
+        assert_shortcut(&state.borrow().drops.hovered_paths);
         assert!(state.borrow().drops.paths.is_empty());
         unsafe { target.DragLeave().unwrap() };
         assert!(!state.borrow().drops.hovering);
@@ -383,7 +388,7 @@ mod tests {
         unsafe { target.Drop(&data, keys, point, &mut effect).unwrap() };
         assert!(!state.borrow().drops.hovering);
         assert!(state.borrow().drops.hovered_paths.is_empty());
-        assert_eq!(state.borrow().drops.paths, [shortcut.0.clone()]);
+        assert_shortcut(&state.borrow().drops.paths);
         assert!(shortcut.0.is_file());
 
         effect = DROPEFFECT_MOVE;
