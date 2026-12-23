@@ -1,0 +1,23 @@
+name: Sign and verify AURIX
+description: Sign one Windows executable with Microsoft Artifact Signing
+inputs:
+  path:
+    description: Absolute path of the executable
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+      with:
+        endpoint: ${{ env.SIGN_ENDPOINT }}
+        signing-account-name: ${{ env.SIGN_ACCOUNT }}
+        certificate-profile-name: ${{ env.SIGN_PROFILE }}
+        files: ${{ inputs.path }}
+        file-digest: SHA256
+        timestamp-rfc3161: http://timestamp.acs.microsoft.com
+        timestamp-digest: SHA256
+        exclude-azure-cli-credential: 'false'
+    - shell: pwsh
+      env:
+        SIGN_FILE: ${{ inputs.path }}
+      run: ./scripts/verify_authenticode.ps1 -Path $env:SIGN_FILE -Publisher $env:SIGN_PUBLISHER

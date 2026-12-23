@@ -208,6 +208,8 @@ def publish_installer(source, destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cargo", default="cargo")
+    parser.add_argument("--application", type=Path,
+                        help="Package an already built aurix.exe without rebuilding it.")
     parser.add_argument("--verify-upgrade", action="store_true",
                         help="Test an isolated upgrade before publishing the installer.")
     parser.add_argument("--output-dir", type=Path, help="Override the installer output directory.")
@@ -233,7 +235,7 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
     filename = f"AURIX-{version}-x64-Setup.exe"
 
-    executable = build_application(args.cargo)
+    executable = args.application or build_application(args.cargo)
     with tempfile.TemporaryDirectory(prefix="aurix-package-") as directory:
         stage = Path(directory)
         stage_runtime(stage)
