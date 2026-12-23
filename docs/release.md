@@ -16,29 +16,6 @@
 3. 限制该环境仅允许 `v*` 标签，建议启用发布审核和标签保护，限制标签的创建、更新和删除。发布前审核标签指向的代码及工作流。确认仓库允许发布任务使用具有 contents 写权限的 GITHUB_TOKEN。
 4. 先完成手动试打包，在干净的 Windows 环境验证安装、OCR、插件与覆盖升级，并核对第三方分发许可。
 
-## Windows Authenticode
-
-要让普通用户的 Windows 验证发布者身份，需要公有信任代码签名证书。先核实 [Microsoft Artifact Signing 的地区、身份审核和订阅要求](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart)。目前个人申请仅限美国和加拿大。中国大陆主体不在当前公有信任支持地区内。若不符合条件，保留现有更新签名并选用当地可申请的公有信任代码签名服务，接入相应供应商后再启用。自签名和 Private Trust 证书无法让普通用户的 Windows 自动信任发布者。
-
-1. 在 Azure 完成 Public Trust 身份验证并创建 Public Trust 证书配置。确认发布者名称、地区和费用。创建专用 Entra 应用，仅在该证书配置范围授予 `Artifact Signing Certificate Profile Signer` 角色。
-2. 为应用添加 GitHub OIDC 联合身份凭据。颁发者填 `https://token.actions.githubusercontent.com`，受众填 `api://AzureADTokenExchange`。本仓库使用不可变身份，主题填 `repo:XiaoLop@136167280/aurix@1508049208:environment:authenticode`。仓库转移或更改 OIDC 设置后，重新查询 GitHub Actions OIDC customization 的 `sub_claim_prefix`。不要配置分支通配或给 `windows-build` 授权。
-3. 在 GitHub Settings → Environments 下确认 `authenticode` 仅允许 `v*` 标签，建议启用必需审核人。包构建使用独立环境，Ed25519 私钥仍仅在 `release` 环境使用。不要上传 PFX、Azure 客户端密钥或访问令牌。
-4. 在仓库 Settings → Secrets and variables → Actions → Variables 中创建下表的仓库变量。配置值可被工作流读取，发布者主体会写入日志。
-
-| 变量 | 取值 |
-| --- | --- |
-| `AZURE_CLIENT_ID` | 专用应用的客户端 ID |
-| `AZURE_TENANT_ID` | Entra 租户 ID |
-| `AZURE_SUBSCRIPTION_ID` | Azure 订阅 ID |
-| `AURIX_SIGN_ENDPOINT` | 账户区域地址，例如 `https://eus.codesigning.azure.net/` |
-| `AURIX_SIGN_ACCOUNT` | Artifact Signing 账户名称 |
-| `AURIX_SIGN_PROFILE` | 公有信任证书配置名称 |
-| `AURIX_SIGN_PUBLISHER` | 从配置下载公钥证书后，用 PowerShell `(Get-PfxCertificate ./publisher.cer).Subject` 读取的完整 Subject，保留大小写和空格 |
-
-最后将仓库变量 `AURIX_AUTHENTICODE` 设置为 `enabled`。未设置时，标签发布会警告并沿用仅签更新的流程。启用后任何签名、发布者、时间戳或信任验证失败均中止发布。手动试打包始终跳过 Azure 签名。首次启用建议先发布一个新预发布版本，确认签名再发布稳定版。
-
-流水线先签主程序，再打包并签安装包，均使用 SHA-256 和 RFC 3161 时间戳。随后才计算最终安装包的哈希并生成 Ed25519 更新签名。不要替换已发布版本的文件。下载新版本后，可用 `./scripts/verify_authenticode.ps1 -Path <文件路径> -Publisher <完整主体>` 分别验证安装包和安装后的 aurix.exe。在干净 Windows 环境通过浏览器下载，保留来源标记并观察首次启动提示。[SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) 还会评估文件及发布者信誉，新签名文件仍可能出现警告。
-
 ## 发布
 
 更新 Cargo.toml 的包版本，同步 Cargo.lock 并提交。对已审核且已推送的提交创建对应标签，例如版本为 0.2.0 时执行以下命令。
