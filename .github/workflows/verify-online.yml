@@ -1,0 +1,37 @@
+name: Verify online upgrade
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      AURIX_UPDATE_REPO: ${{ github.repository }}
+      AURIX_PUBLIC_KEY: ${{ vars.AURIX_PUBLIC_KEY }}
+      PYTHONUTF8: '1'
+      GALLIUM_DRIVER: llvmpipe
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 42b25d950436910f86cc8057a27b9df17be62912 # v0.1.0
+          path: previous
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          workspaces: previous
+      - name: Build confirmation driver from v0.1.0
+        run: |
+          $version = uv run --no-project --python 3.12 python -c "import tomllib;print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])"
+          $env:TARGET_VERSION = $version
+          "TARGET_VERSION=$version" >> $env:GITHUB_ENV
+          Get-Content scripts/online_upgrade.rs -Raw | Add-Content previous/src/updater/tests.rs
+          cd previous
+          cargo test --locked --features packaged --bin aurix --no-run
+      - name: Verify release binaries and restart
+        run: uv run --no-project --python 3.12 --with cryptography==46.0.5 python -u scripts/verify_online.py
