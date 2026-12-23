@@ -9,7 +9,7 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [package]
 name = "aurix"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 [features]

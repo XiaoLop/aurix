@@ -95,11 +95,12 @@ pub(crate) fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-fn delay(last: u64, current: u64) -> Duration {
+fn delay(last: u64, current: u64, failed: bool) -> Duration {
+    let interval = if failed { 15 * 60 } else { DAY };
     let remaining = if last > current {
         0
     } else {
-        DAY.saturating_sub(current - last)
+        interval.saturating_sub(current - last)
     };
     Duration::from_secs(remaining.max(30))
 }
@@ -154,6 +155,7 @@ impl Updater {
                     .unwrap_or(0);
                 // Reauthenticate persisted metadata before showing an offline update.
                 s.last = last;
+                let mut check_failed = false;
                 let mut release = settings.get(JSON).ok().flatten().and_then(|json| {
                     let sig = settings.get(SIG).ok()??;
                     source
@@ -183,7 +185,7 @@ impl Updater {
                 publish(&s);
                 loop {
                     let wait = if s.auto {
-                        delay(last, now())
+                        delay(last, now(), check_failed)
                     } else {
                         Duration::from_secs(DAY)
                     };
@@ -246,6 +248,7 @@ impl Updater {
                                 s.message = "正在检查更新…".into();
                                 publish(&s);
                                 last = now();
+                                check_failed = true;
                                 let (json, sig) = source.fetch(s.preview)?;
                                 let found = source.parse_channel(
                                     json.as_bytes(),
@@ -267,6 +270,7 @@ impl Updater {
                                     (JSON, json),
                                     (SIG, sig),
                                 ])?;
+                                check_failed = false;
                                 s.last = last;
                                 s.size = found.as_ref().map_or(0, |r| r.asset.size);
                                 s.later = false;

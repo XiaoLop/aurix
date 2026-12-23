@@ -25,9 +25,11 @@ fn python_release_compatibility() {
 
 #[test]
 fn startup_delay_and_clock_rollback() {
-    assert_eq!(delay(0, DAY + 1).as_secs(), 30);
-    assert_eq!(delay(100, 110).as_secs(), DAY - 10);
-    assert_eq!(delay(200, 100).as_secs(), 30);
+    assert_eq!(delay(0, DAY + 1, false).as_secs(), 30);
+    assert_eq!(delay(100, 110, false).as_secs(), DAY - 10);
+    assert_eq!(delay(200, 100, false).as_secs(), 30);
+    assert_eq!(delay(100, 110, true).as_secs(), 890);
+    assert_eq!(delay(100, 1100, true).as_secs(), 30);
 }
 
 #[test]
