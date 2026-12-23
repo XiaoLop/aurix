@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      UV_PYTHON: '3.12'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            uv.lock
+            scripts/test_plugin_cli.py
+      # Rust 集成测试也需要项目根目录下的 .venv。
+      - run: uv sync --locked --all-extras
+      - run: .venv\Scripts\python.exe -m unittest discover -s python/tests
+      - run: uv run scripts/test_plugin_cli.py
+      - run: uv run --no-project --with cryptography==46.0.5 --with semver==3.0.4 python scripts/test_release.py
+      - run: uv run --no-project --with jsonschema==4.26.0 scripts/check_plugin_schema.py
+
+      - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt,clippy
+      - run: rustup default stable-x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+
+      - name: Rust formatting (advisory)
+        # 清理存量格式差异后改为强制检查。
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked
+      - run: cargo build --workspace --locked
+      - run: cargo test --workspace --locked

@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: '3.12'
+  PYTHONUTF8: '1'
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+      - id: tag
+        if: github.event_name == 'push'
+        run: uv run --locked scripts/release.py check --tag "$GITHUB_REF_NAME"
+
+  ci:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: ci
+    env:
+      AURIX_UPDATE_REPO: ${{ github.repository }}
+      AURIX_PUBLIC_KEY: ${{ vars.AURIX_PUBLIC_KEY }}
+    outputs:
+      public_key: ${{ steps.update.outputs.public_key }}
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+      - run: rustup default stable-x86_64-pc-windows-msvc
+      - id: update
+        if: github.event_name == 'push'
+        run: |
+          if ($env:AURIX_PUBLIC_KEY -cnotmatch '^[A-Za-z0-9+/]{43}=$') {
+            throw 'Configure the AURIX_PUBLIC_KEY repository variable before packaging.'
+          }
+          "public_key=$env:AURIX_PUBLIC_KEY" >> $env:GITHUB_OUTPUT
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - name: Prepare Windows packaging tools
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/ci_windows.ps1
+      - name: Build Windows x64 installer
+        run: |
+          $options = @()
+          $strip = Get-Command strip.exe -ErrorAction SilentlyContinue
+          if ($strip -and ((& $strip.Source --version) -match 'GNU strip')) {
+            $env:AURIX_OCR_STRIP = $strip.Source
+          } else {
+            Write-Warning 'GNU strip unavailable. Keeping OCR debug symbols.'
+            $options += '--keep-ocr-debug'
+          }
+          uv run --no-project --isolated --with packaging==25.0 --with pywin32==311 python scripts/package_windows.py --verify-upgrade --output-dir dist @options
+      - name: Test signing with an ephemeral key
+        if: github.event_name == 'workflow_dispatch'
+        run: uv run --locked scripts/release.py preview
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: aurix-windows-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [validate, package]
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+        with:
+          enable-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: aurix-windows-x64
+          path: dist
+      - name: Sign and verify
+        env:
+          AURIX_SIGNING_KEY: ${{ secrets.AURIX_SIGNING_KEY }}
+          AURIX_PUBLIC_KEY: ${{ needs.package.outputs.public_key }}
+        run: uv run --locked scripts/release.py sign --tag "$GITHUB_REF_NAME"
+      - name: Upload all assets before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          cd dist
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes \
+            --title "AURIX $GITHUB_REF_NAME" --prerelease="$PRERELEASE" \
+            ./*.exe ./*.exe.sig latest.json latest.json.sig SHA256SUMS.txt
+          gh release edit "$GITHUB_REF_NAME" --draft=false

@@ -16,12 +16,16 @@ edition = "2024"
 packaged = []
 
 [dependencies]
+base64 = "0.22"
+ed25519-dalek = "2.2"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"] }
+tempfile = "3"
 webview2-com = "=0.39.1"
 sha2 = "0.10"
 unicode-normalization = "0.1"
 crc32fast = "1"
 regex = "1"
-semver = "1"
+semver = { version = "1", features = ["serde"] }
 serde_path_to_error = "0.1"
 aurix-plugin-sdk = { path = "crates/aurix-plugin-sdk" }
 aurix-plugin-translation = { path = "crates/aurix-plugin-translation" }

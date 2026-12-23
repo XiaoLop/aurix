@@ -40,6 +40,7 @@ const PANEL_RADIUS: u8 = 18;
 type LoadedPreviewIcon = (PathBuf, u32, Option<egui::ColorImage>);
 
 pub struct Dock {
+    pub update_available: bool,
     pub preview: platform::DockPreview,
     pub hovered_window: Option<(platform::WindowTarget, f32)>,
     running: HashMap<AppId, platform::WindowTarget>,
@@ -70,6 +71,7 @@ impl Default for Dock {
     fn default() -> Self {
         let (preview_icon_tx, preview_icon_rx) = mpsc::channel();
         Self {
+            update_available: false,
             preview: Default::default(),
             hovered_window: None,
             running: HashMap::new(),
@@ -1137,8 +1139,11 @@ impl Dock {
                 Some(&texture),
                 Icon::Terminal,
             );
+        if self.update_available && enter_alpha > 0.01 {
+            ui.painter().circle_filled(row.right_top() + vec2(-7., 7.), 3.5, MINT.gamma_multiply(enter_alpha));
+        }
         let response = response
-            .on_hover_text("打开 AURIX 设置与工具中心")
+            .on_hover_text(if self.update_available { "有可用更新，前往「关于与更新」查看" } else { "打开 AURIX 设置与工具中心" })
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         (animating, enabled && response.clicked())
     }

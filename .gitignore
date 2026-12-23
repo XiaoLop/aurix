@@ -2,7 +2,13 @@
 /.aurix/
 /.xl-tools/
 /.venv/
-/.env
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.pem
 __pycache__/
 *.egg-info/
 dist/

@@ -66,6 +66,7 @@ impl Page {
             self.center.show(ctx, &mut self.plugins, |ui, section, p| {
                 self.bounds = ui.max_rect();
                 match section {
+                    SettingsSection::Update => update::draw(ui, None),
                     SettingsSection::General => {
                         self.files.settings(ui, Some(&mut self.db));
                         self.appearance.draw(ui, Some(&mut self.db));
@@ -134,7 +135,7 @@ fn settings_controls_align_across_sizes_and_scales() {
     let mut page = Page::new();
     crate::ui::configure(&page.ctx);
     page.ctx.style_mut(|s| s.animation_time = 0.);
-    for section in [General, Shortcuts, Tools, Diagnostics] {
+    for section in [General, Shortcuts, Tools, Diagnostics, Update] {
         page.center.section = section;
         if section == General {
             page.click("文件搜索");
@@ -215,6 +216,7 @@ fn settings_controls_align_across_sizes_and_scales() {
                             control("打开目录").center().y,
                         );
                     }
+                    Update => aligned(control("检查更新").right(), bounds.right()),
                     Plugins => unreachable!(),
                 }
             }

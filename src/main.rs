@@ -13,6 +13,7 @@ mod search;
 mod shelf;
 mod storage;
 mod ui;
+mod updater;
 
 use std::{
     rc::Rc,
@@ -96,6 +97,9 @@ fn main() {
     };
     if let Err(error) = run_launcher(options, events, &instance, open_at_start, invocation_target) {
         platform::show_error(&error.to_string());
+    } else {
+        drop(instance);
+        updater::launch_pending();
     }
 }
 
@@ -175,6 +179,7 @@ fn window(title: &str, size: Vec2) -> ViewportBuilder {
 }
 
 struct Launcher {
+    updater: Option<updater::Updater>,
     drag: Option<drag::Payload>,
     hotkey: platform::Hotkey,
     motion: Motion,
@@ -265,6 +270,9 @@ impl Launcher {
         app_index.refresh(&cc.egui_ctx);
         Ok(Self {
             drag: None,
+            updater: settings.as_ref().ok().and_then(|db| {
+                updater::Updater::start(db, hotkey.repaint_callback(&cc.egui_ctx))
+            }),
             hotkey,
             motion: Motion::new(
                 now,
@@ -521,13 +529,15 @@ impl eframe::App for LauncherApp {
 
 impl Launcher {
     fn update(&mut self, ctx: &Context) {
-        if self.quitting {
+        if self.quitting || self.updater.as_ref().is_some_and(updater::Updater::pending) {
             self.quit(ctx);
             return;
         }
         let now = Instant::now();
         let appearance = self.appearance_settings.appearance;
         let tray_action = self.hotkey.take_tray_action();
+        self.dock.update_available = self.updater.as_ref().is_some_and(updater::Updater::notify);
+        self.settings_center.update_available = self.dock.update_available;
         let outside_release = self.hotkey.take_outside_release();
         if matches!(tray_action, Some((platform::TrayAction::Exit, _))) {
             self.quit(ctx);
@@ -1041,6 +1051,7 @@ impl Launcher {
         self.settings_center.show(ctx, &mut self.plugin_settings, |ui, section, plugins| {
             dropped = platform::packages::dropped(ui.ctx());
             match section {
+                ui::SettingsSection::Update => ui::settings::update::draw(ui, self.updater.as_ref()),
                 ui::SettingsSection::General => {
                     self.palette.files.settings(ui, self.settings.as_mut().ok());
                     self.appearance_settings

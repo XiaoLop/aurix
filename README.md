@@ -2,6 +2,31 @@
 
 AURIX 是用 Rust 和 egui/eframe 编写的 Windows 桌面工具。中间的命令面板用于搜索应用和文件、打开系统入口和执行本地插件。左侧 Dock 栏用于固定、启动和切换应用，右侧功能面板提供快捷工具和常用资料。程序也提供区域截图、悬浮贴图和本地 OCR。
 
+## 持续集成
+
+[GitHub Actions CI](.github/workflows/ci.yml) 在分支推送和拉取请求时运行，也支持手动触发和其他工作流调用。CI 使用 Windows Server 2022、Rust stable MSVC x64 和 Python 3.12，缓存 Cargo 与 uv 依赖。标签推送不会直接触发此工作流。
+
+本地可在项目根目录用 PowerShell 复现检查。
+
+```powershell
+$env:UV_PYTHON = '3.12'
+$env:PYTHONUTF8 = '1'
+uv sync --locked --all-extras
+.venv\Scripts\python.exe -m unittest discover -s python/tests
+uv run scripts/test_plugin_cli.py
+uv run --no-project --with jsonschema==4.26.0 scripts/check_plugin_schema.py
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked
+cargo build --workspace --locked
+cargo test --workspace --locked
+```
+
+现有 Rust 格式差异清理前，格式检查只报告差异。Clippy 使用项目默认的 lint 级别。编译、测试、清单校验或 Clippy 报错都会导致 CI 失败。
+
+## GitHub 发布
+
+[Release 工作流](.github/workflows/release.yml) 支持手动试打包和推送版本标签发布。首次使用前参阅[发布配置与验签说明](docs/release.md)。
+
 ## 安装版
 
 在 64 位 Windows 10 或 Windows 11 上运行 `AURIX-<版本>-x64-Setup.exe`。安装仅作用于当前用户。普通安装的完成页默认勾选「启动 AURIX」，点击「完成」即可打开程序，也可以稍后从开始菜单打开。按 `Alt+X` 可唤起面板。安装包包含截图文字识别所需的 Tesseract 和中英文模型，以及 Python 插件及其依赖，可离线安装和使用。

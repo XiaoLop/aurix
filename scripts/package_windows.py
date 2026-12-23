@@ -208,6 +208,9 @@ def publish_installer(source, destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cargo", default="cargo")
+    parser.add_argument("--verify-upgrade", action="store_true",
+                        help="Test an isolated upgrade before publishing the installer.")
+    parser.add_argument("--output-dir", type=Path, help="Override the installer output directory.")
     parser.add_argument(
         "--tesseract-dir",
         default=os.environ.get("AURIX_TESSERACT_DIR", os.environ.get("XL_TOOLS_TESSERACT_DIR")),
@@ -226,7 +229,7 @@ def main():
     with (ROOT / "Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["package"]["version"]
     # Inherit the user profile's integrity level when publishing the executable.
-    output_dir = Path(os.environ["LOCALAPPDATA"]) / "AURIX" / "packages"
+    output_dir = args.output_dir or Path(os.environ["LOCALAPPDATA"]) / "AURIX" / "packages"
     output_dir.mkdir(parents=True, exist_ok=True)
     filename = f"AURIX-{version}-x64-Setup.exe"
 
@@ -237,6 +240,9 @@ def main():
         stage_ocr(stage, tesseract, strip_tool)
         payload = stage / "payload"
         shutil.copyfile(executable, payload / "aurix.exe")
+        if args.verify_upgrade:
+            from verify_upgrade import verify_upgrade
+            verify_upgrade(compiler, ROOT / "packaging/windows.iss", payload, version)
         # Plugin settings and credentials belong to the user profile.
         subprocess.run(
             [

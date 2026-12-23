@@ -16,6 +16,7 @@ use super::{
 };
 
 mod plugins;
+pub(crate) mod update;
 pub(crate) mod style;
 pub use plugins::{PluginSettings, PluginSettingsAction};
 pub(super) use style::{primary_button, secondary_button};
@@ -33,15 +34,17 @@ pub enum SettingsSection {
     Tools,
     Plugins,
     Diagnostics,
+    Update,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::General,
         Self::Shortcuts,
         Self::Tools,
         Self::Plugins,
         Self::Diagnostics,
+        Self::Update,
     ];
 
     fn title(self) -> &'static str {
@@ -51,6 +54,7 @@ impl SettingsSection {
             Self::Tools => "快捷工具",
             Self::Plugins => "插件与密钥",
             Self::Diagnostics => "数据与诊断",
+            Self::Update => "关于与更新",
         }
     }
 
@@ -61,6 +65,7 @@ impl SettingsSection {
             Self::Tools => "选择快捷工具，拖动图标调整顺序。",
             Self::Plugins => "管理插件、服务密钥和开发目录。",
             Self::Diagnostics => "查看本地数据目录和插件日志。",
+            Self::Update => "查看当前版本，管理更新和下载。",
         }
     }
 
@@ -71,12 +76,14 @@ impl SettingsSection {
             Self::Tools => Icon::Grid,
             Self::Plugins => Icon::Code,
             Self::Diagnostics => Icon::Document,
+            Self::Update => Icon::Info,
         }
     }
 }
 
 #[derive(Default)]
 pub struct SettingsCenter {
+    pub update_available: bool,
     open: bool,
     restore_visible: bool,
     placement: Option<WorkArea>,
@@ -213,6 +220,7 @@ impl SettingsCenter {
                         &mut next_section,
                         state.is_maximized,
                         state.drag_enabled,
+                        self.update_available,
                     );
                     if self.section == SettingsSection::Plugins && next_section != self.section {
                         return self.section;
@@ -278,6 +286,7 @@ fn draw_sidebar(
     current: &mut SettingsSection,
     is_maximized: bool,
     drag_enabled: bool,
+    update_available: bool,
 ) {
     let brand_top = ui.cursor().min.y;
     ui.horizontal(|ui| {
@@ -361,6 +370,9 @@ fn draw_sidebar(
             text_color,
         );
 
+        if section == SettingsSection::Update && update_available {
+            ui.painter().circle_filled(pos2(rect.right() - 13., rect.center().y), 3., MINT);
+        }
         if response.clicked() {
             *current = section;
         }
