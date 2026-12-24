@@ -85,6 +85,7 @@ impl SettingsSection {
 pub struct SettingsCenter {
     pub update_available: bool,
     open: bool,
+    outside_close: bool,
     restore_visible: bool,
     placement: Option<WorkArea>,
     initial_size: Option<egui::Vec2>,
@@ -118,7 +119,15 @@ impl SettingsCenter {
             self.restore_visible = true;
         }
         self.open = true;
+        self.outside_close = false;
         self.focus = true;
+    }
+
+    pub fn request_outside_close(&mut self, ctx: &Context) {
+        if self.open {
+            self.outside_close = true;
+            ctx.request_repaint_of(Self::viewport_id());
+        }
     }
 
     pub fn viewport_id() -> ViewportId {
@@ -180,12 +189,17 @@ impl SettingsCenter {
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
         let close = ctx.input(|i| i.viewport().close_requested());
+        let outside = std::mem::take(&mut self.outside_close)
+            && !plugins.has_confirmation()
+            && !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let escape = !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        if close || escape {
+        if close || outside || escape {
             if self.section == SettingsSection::Plugins {
                 if close {
                     ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                }
+                if close || outside {
                     plugins.leave(None);
                 } else {
                     plugins.escape();

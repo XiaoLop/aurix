@@ -340,7 +340,6 @@ impl Launcher {
             self.cancel_drag();
         }
         if open != self.motion.open {
-            self.hotkey.watch_outside_clicks(open);
             if open {
                 self.palette.select_query_on_open();
             }
@@ -608,6 +607,7 @@ impl Launcher {
                 Some((platform::TrayAction::Open | platform::TrayAction::ReloadPlugins, _))
             )
         {
+            self.settings_center.request_outside_close(ctx);
             self.change_visibility(false, now);
         }
         if let Some(invocation) = toggle
@@ -992,6 +992,7 @@ impl Launcher {
             Some(ui::Action::Quit) => return self.quit(ctx),
             None => {}
         }
+        self.sync_outside_clicks();
         self.settings_center.register(ctx, |ctx| {
             if let Some(app) = UI_LAUNCHER.with_borrow(|weak| weak.upgrade()) {
                 if let Ok(mut launcher) = app.try_borrow_mut() {
@@ -1041,6 +1042,11 @@ impl Launcher {
                 Err(error) => platform::show_error(&format!("无法启动截图：{error}")),
             }
         }
+    }
+
+    fn sync_outside_clicks(&mut self) {
+        self.hotkey
+            .watch_outside_clicks(self.motion.open || self.settings_center.is_open());
     }
 
     fn draw_settings(&mut self, ctx: &Context) {
@@ -1133,6 +1139,8 @@ impl Launcher {
             None => {}
         }
         let updated = self.appearance_settings.appearance;
+        // The deferred settings window can close while the root window is hidden.
+        self.sync_outside_clicks();
         self.motion.power_saving = updated.power_saving;
         let plugins_changed = revision != self.plugins.read().unwrap().revision();
         if plugins_changed && let Some(panel) = &self.capture_result {
