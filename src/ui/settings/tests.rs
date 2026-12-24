@@ -130,6 +130,18 @@ pub(super) fn control_rect(frame: &FullOutput, label: &str) -> Rect {
 }
 
 #[test]
+fn outside_release_hides_settings_on_each_section() {
+    let mut page = Page::new();
+    for section in SettingsSection::ALL {
+        page.center.open = true;
+        page.center.section = section;
+        page.center.request_outside_close(&page.ctx);
+        page.draw(vec![]);
+        assert!(!page.center.is_open(), "{}", section.title());
+    }
+}
+
+#[test]
 fn settings_controls_align_across_sizes_and_scales() {
     use SettingsSection::*;
     let mut page = Page::new();
