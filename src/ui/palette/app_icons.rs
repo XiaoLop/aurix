@@ -136,7 +136,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    palette.draw(ctx, &registry, &apps, 1.0, 1.0, 0.0, true, true, true);
+                    palette.draw(ctx, &registry, &apps, 1.0, 1.0, 0.0, true, true, crate::AnimationMode::Reduced);
                 },
             )
         };

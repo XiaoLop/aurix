@@ -25,6 +25,7 @@ use crate::files::{Entry, Op};
 use std::path::PathBuf;
 
 use crate::{
+    AnimationMode,
     platform::{
         IndexedApp, LaunchError, PowerAction, RunningWindow, SearchTarget,
         WindowContext, WindowTarget, matching_apps,
@@ -786,7 +787,7 @@ impl Palette {
         time: f32,
         enabled: bool,
         focus: bool,
-        reduce_motion: bool,
+        animation_mode: AnimationMode,
     ) -> Option<Action> {
         if !enabled {
             self.help_open = false;
@@ -894,7 +895,7 @@ impl Palette {
                 let help_height = if self.help_open { HELP_HEIGHT } else { 0.0 };
                 let base_height = Self::target_height(results.len()) + help_height + feedback_height;
 
-                let anim_time = if reduce_motion {
+                let anim_time = if animation_mode == AnimationMode::Reduced {
                     0.
                 } else {
                     aurix_plugin_sdk::theme::PANEL_MS as f32 / 1000.
@@ -1200,8 +1201,8 @@ impl Palette {
                             }
 
                             // Keep the input mounted while open so Frame 1 focus and early typing work during unfold.
-                            // A blinking caret otherwise wakes all three viewports while idle.
-                            if time == 0.0 {
+                            // Let egui blink the focused caret even when header animations are idle.
+                            if animation_mode != AnimationMode::Normal {
                                 body_ui.visuals_mut().text_cursor.blink = false;
                             }
                             let input = body_ui.put(
@@ -2352,7 +2353,7 @@ mod tests {
             },
             |ctx| {
                 palette.accept_input(ctx, Vec::new());
-                action = palette.draw(ctx, registry, apps, 1.0, 1.0, 0.0, true, true, true);
+                action = palette.draw(ctx, registry, apps, 1.0, 1.0, 0.0, true, true, AnimationMode::Reduced);
             },
         );
         action
@@ -2386,7 +2387,7 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run(input, |ctx| {
-                palette.draw(ctx, &registry, &[], 1.0, 1.0, time, true, true, false);
+                palette.draw(ctx, &registry, &[], 1.0, 1.0, time, true, true, AnimationMode::Normal);
             });
             let logo_id = palette.logo.as_ref().unwrap().id();
             let mut bounds = Rect::NOTHING;
@@ -2421,7 +2422,7 @@ mod tests {
             ..Default::default()
         }, |ctx| {
             assert!(matches!(crate::ui::window_keys(ctx), Some(Action::Hide)));
-            palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, false, false, true);
+            palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, false, false, AnimationMode::Reduced);
         });
         palette.select_query_on_open();
         palette.prefill_clipboard(&ctx, || panic!("must preserve draft"));
@@ -2443,7 +2444,7 @@ mod tests {
                 events: vec![key(Key::Enter)],
                 ..Default::default()
             }, |ctx| {
-                let action = palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, true, true, true);
+                let action = palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, true, true, AnimationMode::Reduced);
                 assert_eq!(matches!(action, Some(Action::OpenSearchUrl(_))), first);
             });
         }
@@ -2593,7 +2594,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, true, true, true);
+                    palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, true, true, AnimationMode::Reduced);
                 },
             );
             if let Some(texture_id) = palette.app_icons.get(&target) {
@@ -2652,7 +2653,7 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                assert!(palette.draw(ctx, &registry, &[], 1., 1., 0., true, false, true).is_none());
+                assert!(palette.draw(ctx, &registry, &[], 1., 1., 0., true, false, AnimationMode::Reduced).is_none());
             });
         };
         render(&mut palette, vec![]);
@@ -2924,7 +2925,7 @@ mod tests {
             };
             let _ = ctx.run(input, |ctx| {
                 palette.accept_input(ctx, Vec::new());
-                palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, true, false, true);
+                palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, true, false, AnimationMode::Reduced);
             });
             assert_eq!(palette.selected, expected);
             assert!(palette.is_focused(&ctx));
@@ -3041,7 +3042,7 @@ mod tests {
                     },
                     |ctx| {
                         palette.accept_input(ctx, Vec::new());
-                        palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, true, true, true);
+                        palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, true, true, AnimationMode::Reduced);
                     },
                 );
             }
@@ -3527,7 +3528,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    action = palette.draw(ctx, &registry, apps, 1.0, 1.0, 0.0, true, true, true);
+                    action = palette.draw(ctx, &registry, apps, 1.0, 1.0, 0.0, true, true, AnimationMode::Reduced);
                 },
             );
             let labels: Vec<_> = output
@@ -3786,12 +3787,52 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    palette.draw(ctx, &registry, &[], 1.0, morph, 0.0, true, focus, false);
+                    palette.draw(ctx, &registry, &[], 1.0, morph, 0.0, true, focus, AnimationMode::Normal);
                 },
             );
             assert!(palette.is_focused(&ctx));
         }
         assert_eq!(palette.query, "提取正文");
+    }
+
+    #[test]
+    fn focused_search_caret_keeps_blinking_when_header_animation_stops() {
+        use AnimationMode::{Normal, PowerSaving, Reduced};
+        use std::time::Duration;
+
+        let ctx = Context::default();
+        let registry = Registry::default();
+        let mut palette = Palette::default();
+        let caret = ctx.style().visuals.text_cursor.stroke;
+        let mut frame = |time, mode, focused| {
+            let input = egui::RawInput {
+                time: Some(time),
+                focused,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580.0, 384.0))),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                palette.draw(ctx, &registry, &[], 1.0, 1.0, 0.0, true, time == 0.0, mode);
+            });
+            if focused {
+                assert!(palette.is_focused(&ctx));
+            }
+            let visible = output.shapes.iter().any(|s| {
+                matches!(s.shape, egui::Shape::LineSegment { stroke, .. } if stroke == caret)
+            });
+            let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            (visible, delay)
+        };
+        frame(0.0, Normal, true);
+        frame(0.01, Normal, true);
+        assert!(frame(2.25, Normal, true).0);
+        let (visible, delay) = frame(2.75, Normal, true);
+        assert!(!visible);
+        assert!(delay > crate::IDLE_REPAINT && delay <= Duration::from_millis(500));
+        assert!(frame(3.25, Normal, true).0);
+        assert_eq!(frame(3.75, PowerSaving, true), (true, Duration::MAX));
+        assert_eq!(frame(4.75, Reduced, true), (true, Duration::MAX));
+        assert_eq!(frame(5.25, Normal, false), (false, Duration::MAX));
     }
 
     #[test]

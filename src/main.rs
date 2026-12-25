@@ -762,7 +762,7 @@ impl Launcher {
             time,
             self.motion.open,
             focus,
-            self.motion.reduce_motion,
+            self.motion.animation_mode(),
         );
         let palette_height = self.palette.viewport_height();
         // Submit the fully transparent last frame before hiding the native window.
@@ -1214,6 +1214,13 @@ fn dock_height_grows_until_it_fills_the_work_area() {
     assert_eq!(full.dock.y + full.dock_height, area.bottom());
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnimationMode {
+    Normal,
+    PowerSaving,
+    Reduced,
+}
+
 struct Motion {
     open: bool,
     progress: f32,
@@ -1251,8 +1258,18 @@ impl Motion {
         self.last_frame.saturating_duration_since(self.last_activity) >= ANIMATION_TIMEOUT
     }
 
+    fn animation_mode(&self) -> AnimationMode {
+        if self.reduce_motion {
+            AnimationMode::Reduced
+        } else if self.power_saving {
+            AnimationMode::PowerSaving
+        } else {
+            AnimationMode::Normal
+        }
+    }
+
     fn micro_animations(&self) -> bool {
-        !self.reduce_motion && !self.power_saving && !self.idle()
+        self.animation_mode() == AnimationMode::Normal && !self.idle()
     }
 
     fn repaint_delay(&self, active: bool, dragging: bool) -> Option<Duration> {
@@ -1306,6 +1323,7 @@ fn repaint_slows_only_while_settled() {
     assert_eq!(motion.repaint_delay(true, false), Some(IDLE_REPAINT));
     motion.advance(motion.last_activity + ANIMATION_TIMEOUT);
     assert!(motion.idle());
+    assert_eq!(motion.animation_mode(), AnimationMode::Normal);
     assert_eq!(motion.repaint_delay(true, false), None);
     assert_eq!(motion.repaint_delay(true, true), Some(INTERACTIVE_REPAINT));
     motion.last_activity = motion.last_frame;
@@ -1313,6 +1331,7 @@ fn repaint_slows_only_while_settled() {
     assert_eq!(motion.repaint_delay(true, false), Some(IDLE_REPAINT));
     assert_eq!(motion.repaint_delay(true, true), Some(INTERACTIVE_REPAINT));
     motion.power_saving = true;
+    assert_eq!(motion.animation_mode(), AnimationMode::PowerSaving);
     assert_eq!(motion.repaint_delay(true, false), None);
     assert_eq!(motion.repaint_delay(true, true), Some(INTERACTIVE_REPAINT));
     motion.open = false;
