@@ -1050,6 +1050,7 @@ impl Launcher {
     }
 
     fn draw_settings(&mut self, ctx: &Context) {
+        let mut shortcuts_visible = false;
         let appearance = self.appearance_settings.appearance;
         let revision = self.plugins.read().unwrap().revision();
         let mut plugin_action = None;
@@ -1064,6 +1065,7 @@ impl Launcher {
                         .draw(ui, self.settings.as_mut().ok());
                 }
                 ui::SettingsSection::Shortcuts => {
+                    shortcuts_visible = true;
                     self.shortcut_settings
                         .draw(ui, self.settings.as_mut().ok(), &mut self.hotkey);
                 }
@@ -1090,6 +1092,9 @@ impl Launcher {
                 }
             }
         });
+        if !shortcuts_visible || !self.settings_center.is_open() {
+            self.shortcut_settings.cancel_recording();
+        }
         let changed = !dropped.is_empty() || plugin_action.is_some()
             || self.plugin_settings.has_confirmation() || !self.settings_center.is_open();
         if !dropped.is_empty() {
