@@ -1,5 +1,8 @@
 use std::{fmt, io, str::FromStr};
 
+mod recorder;
+pub use recorder::ShortcutRecorder;
+
 use windows_sys::Win32::{
     Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, HWND},
     UI::Input::KeyboardAndMouse::{
@@ -27,7 +30,7 @@ const NAMED_KEYS: &[(&str, u16)] = &[
     ("Right", VK_RIGHT),
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ShortcutAction {
     Toggle,
     Ink,

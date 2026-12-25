@@ -68,7 +68,7 @@ pub use shell::{
     open_path, open_with, pin_path, resolve_shortcut, same_path,
 };
 use shortcuts::ShortcutBindings;
-pub use shortcuts::{Shortcut, ShortcutAction};
+pub use shortcuts::{Shortcut, ShortcutAction, ShortcutRecorder};
 pub use single_instance::SingleInstance;
 use single_instance::{ACTIVATE_MESSAGE, ActivationListener};
 pub use startup::{STARTUP_ARGUMENT, set_startup_enabled, startup_enabled};
@@ -115,6 +115,7 @@ pub struct HotkeyEvents {
     outside_release: Cell<Option<usize>>,
     ink: Cell<bool>,
     shortcut_ids: [Cell<Option<usize>>; ShortcutAction::ALL.len()],
+    recorder: ShortcutRecorder,
     tray_invocation_target: Rc<Cell<Option<WindowTarget>>>,
     tray_action: Cell<Option<(TrayAction, PaletteInvocation)>>,
     clipboard: RefCell<Vec<Result<Attachment, String>>>,
@@ -132,6 +133,9 @@ impl HotkeyEvents {
         builder.with_msg_hook(move |message| {
             // Winit supplies a pointer to the live Win32 MSG for the duration of this callback.
             let message = unsafe { &*message.cast::<MSG>() };
+            if self.recorder.handle(message, &self.shortcut_ids) {
+                return true;
+            }
             if let Some((window, ctx)) = self.target.borrow().as_ref()
                 && message.hwnd == *window
             {
@@ -288,6 +292,10 @@ impl Hotkey {
 
     pub fn allow_initial_show(&mut self) {
         drop(self.startup_visibility.take());
+    }
+
+    pub fn recorder(&self) -> ShortcutRecorder {
+        self.events.recorder.clone()
     }
 
     pub fn rebind(

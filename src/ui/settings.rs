@@ -61,7 +61,7 @@ impl SettingsSection {
     fn subtitle(self) -> &'static str {
         match self {
             Self::General => "设置文件搜索、面板和登录启动。",
-            Self::Shortcuts => "设置唤起 AURIX 命令面板的组合键。",
+            Self::Shortcuts => "设置唤起命令面板和屏幕画笔的组合键。",
             Self::Tools => "选择快捷工具，拖动图标调整顺序。",
             Self::Plugins => "管理插件、服务密钥和开发目录。",
             Self::Diagnostics => "查看本地数据目录和插件日志。",
@@ -539,33 +539,30 @@ pub(crate) fn status_banner(ui: &mut Ui, status: Result<&str, &str>) {
         });
 }
 
-fn keycap(ui: &mut Ui, text: &str, active: bool) {
+fn keycap(ui: &mut Ui, text: &str) {
     egui::Frame::NONE
         .fill(ISLAND_FIELD)
         .stroke(Stroke::new(1.0_f32, RIM))
         .corner_radius(5)
         .inner_margin(Margin::symmetric(6, 2))
         .show(ui, |ui| {
-            ui.label(
-                RichText::new(text)
-                    .size(12.)
-                    .color(if active { MINT } else { TEXT }),
-            );
+            ui.label(RichText::new(text).size(12.).color(MINT));
         });
 }
 
-fn draw_keycaps(ui: &mut Ui, shortcut: Shortcut) {
+fn draw_keycaps(ui: &mut Ui, shortcut: &str) {
     // The preview is anchored on the right. Preserve reading order inside it.
     ui.spacing_mut().item_spacing.x = 4.;
-    for (index, part) in shortcut.to_string().split('+').rev().enumerate() {
+    for (index, part) in shortcut.split('+').rev().enumerate() {
         if index > 0 {
             ui.label(RichText::new("+").size(12.).color(MUTED));
         }
-        keycap(ui, part, true);
+        keycap(ui, part);
     }
 }
 
 pub struct ShortcutSettings {
+    recorder: platform::ShortcutRecorder,
     fields: [(String, Option<Result<(), String>>); ShortcutAction::ALL.len()],
 }
 
@@ -594,14 +591,25 @@ impl ShortcutSettings {
                 .err();
             (text, error.map(Err))
         });
-        Self { fields }
+        Self {
+            fields,
+            recorder: hotkey.recorder(),
+        }
+    }
+
+    pub fn cancel_recording(&self) {
+        self.recorder.cancel();
     }
 
     pub fn draw(&mut self, ui: &mut Ui, settings: Option<&mut Settings>, hotkey: &mut Hotkey) {
         let mut settings = settings;
-        self.bindings(ui, settings.is_some(), |action, text| {
+        self.bindings(ui, settings.is_some(), |action, shortcut| {
             let settings = settings.as_deref_mut().ok_or("无法读取设置")?;
-            save_shortcut(action, text, settings, hotkey)
+            hotkey
+                .rebind(action, shortcut, || {
+                    settings.save(&[(action.settings_key(), &shortcut.to_string())])
+                })
+                .map_err(|error| error.to_string())
         });
     }
 
@@ -609,69 +617,99 @@ impl ShortcutSettings {
         &mut self,
         ui: &mut Ui,
         editable: bool,
-        mut save: impl FnMut(ShortcutAction, &mut String) -> Result<(), String>,
+        mut save: impl FnMut(ShortcutAction, Shortcut) -> Result<(), String>,
     ) {
+        if !editable || ui.input(|i| !i.focused || i.pointer.any_pressed()) {
+            self.cancel_recording();
+        }
+        if let Some((action, shortcut)) = self.recorder.take_completed() {
+            let field = &mut self.fields[action as usize];
+            field.1 = Some(apply_shortcut(&mut field.0, shortcut, |key| {
+                save(action, key)
+            }));
+        }
         section(
             ui,
             "热键绑定",
-            Some("输入修饰键 + 主键，例如 Alt+X 或 Ctrl+F9。保存后立即生效。"),
+            Some("点击键帽或「修改」，按下组合键后松开即可保存。按 Esc 或点击空白处取消。"),
             None,
             |ui| {
                 for (index, action) in ShortcutAction::ALL.into_iter().enumerate() {
                     if index > 0 {
                         row_divider(ui);
                     }
-                    let default_text = action.default_shortcut().to_string();
-                    let (text, status) = &mut self.fields[action as usize];
-                    let parsed = text.trim().parse::<Shortcut>().ok();
-
+                    let default = action.default_shortcut();
+                    let (text, status) = &mut self.fields[index];
+                    let recording = self.recorder.preview(action);
                     let title = RichText::new(action.label()).size(13.5);
                     let preview = |ui: &mut Ui| {
-                        if let Some(shortcut) = parsed {
-                            draw_keycaps(ui, shortcut);
-                        } else {
-                            ui.colored_label(CORAL, "格式未完成");
-                        }
+                        let caps = ui.scope(|ui| {
+                            if let Some((keys, _)) = &recording {
+                                if keys.is_empty() {
+                                    ui.colored_label(MINT, "请按下组合键…");
+                                } else {
+                                    draw_keycaps(ui, keys);
+                                }
+                            } else if let Ok(shortcut) = text.parse::<Shortcut>() {
+                                draw_keycaps(ui, &shortcut.to_string());
+                            } else {
+                                ui.colored_label(CORAL, "请重新设置");
+                            }
+                        });
+                        editable
+                            && ui
+                                .interact(
+                                    caps.response.rect,
+                                    ui.make_persistent_id(action.settings_key()),
+                                    Sense::click(),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
                     };
-                    // Leave room for the full action label even with all four modifiers.
-                    if ui.available_width() < 380. {
+                    let clicked = if ui.available_width() < 380. {
                         ui.label(title);
                         ui.horizontal(|ui| {
-                            ui.with_layout(Layout::right_to_left(Align::Center), preview);
-                        });
+                            ui.with_layout(Layout::right_to_left(Align::Center), preview)
+                                .inner
+                        })
+                        .inner
                     } else {
-                        style::trailing_row(ui, title, preview);
-                    }
+                        style::trailing_row(ui, title, preview)
+                    };
                     ui.label(
-                        RichText::new(format!("默认热键  {default_text}"))
+                        RichText::new(format!("默认热键  {default}"))
                             .size(12.)
                             .color(MUTED),
                     );
-
                     ui.horizontal(|ui| {
-                        let field = style::field_before_buttons(ui, text, &["保存", "恢复默认"])
-                            .id_salt(action.settings_key())
-                            .hint_text(RichText::new("例如 Alt+X").color(MUTED));
-                        let editor = ui.add_enabled(editable, field);
-                        if editor.changed() && matches!(status, Some(Ok(()))) {
+                        if primary_button(ui, "修改", editable).clicked() || clicked {
+                            let title = TITLE.encode_utf16().chain([0]).collect::<Vec<_>>();
+                            self.recorder.start(
+                                ui.ctx(),
+                                action,
+                                platform::find_process_window(&title),
+                            );
                             *status = None;
                         }
-                        let submit_enter =
-                            editor.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-                        if primary_button(ui, "保存", editable).clicked()
-                            || (editable && submit_enter)
-                        {
-                            *status = Some(save(action, text));
-                        }
-                        if secondary_button(ui, "恢复默认", editable && text.trim() != default_text)
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if secondary_button(
+                                ui,
+                                "恢复默认",
+                                editable
+                                    && (text.trim() != default.to_string()
+                                        || matches!(status, Some(Err(_)))),
+                            )
                             .clicked()
-                        {
-                            *text = default_text;
-                            *status = Some(save(action, text));
-                        }
+                            {
+                                *status =
+                                    Some(apply_shortcut(text, default, |key| save(action, key)));
+                                ui.ctx().request_repaint();
+                            }
+                        });
                     });
-
-                    if let Some(result) = status {
+                    if let Some((_, Some(error))) = recording {
+                        status_banner(ui, Err(error));
+                    } else if let Some(result) = status {
                         ui.add_space(10.0);
                         match result {
                             Ok(()) => status_banner(ui, Ok("快捷键已保存并生效。")),
@@ -681,39 +719,16 @@ impl ShortcutSettings {
                 }
             },
         );
-
-        ui.add_space(6.0);
-        section(ui, "组合键格式参考", None, None, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("修饰键：").size(12.0).color(MUTED));
-                for modifier in ["Ctrl", "Alt", "Shift", "Win"] {
-                    keycap(ui, modifier, false);
-                }
-            });
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new("常用主键：A–Z、0–9、F1–F24、Space、Tab、Enter。")
-                    .size(12.0)
-                    .color(MUTED),
-            );
-        });
     }
 }
 
-fn save_shortcut(
-    action: ShortcutAction,
-    text: &mut String,
-    settings: &mut Settings,
-    hotkey: &mut Hotkey,
+fn apply_shortcut(
+    current: &mut String,
+    shortcut: Shortcut,
+    save: impl FnOnce(Shortcut) -> Result<(), String>,
 ) -> Result<(), String> {
-    let shortcut = text.parse::<Shortcut>().map_err(str::to_owned)?;
-    let canonical = shortcut.to_string();
-    hotkey
-        .rebind(action, shortcut, || {
-            settings.save(&[(action.settings_key(), &canonical)])
-        })
-        .map_err(|error| error.to_string())?;
-    *text = canonical;
+    save(shortcut)?;
+    *current = shortcut.to_string();
     Ok(())
 }
 

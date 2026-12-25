@@ -33,6 +33,7 @@ impl Page {
             appearance: AppearanceSettings::load(None),
             shelf,
             keys: ShortcutSettings {
+                recorder: Default::default(),
                 fields: [(COMBO.into(), None), ("Alt+Shift+D".into(), None)],
             },
             bounds: Rect::NOTHING,
@@ -185,18 +186,26 @@ fn settings_controls_align_across_sizes_and_scales() {
                 };
                 match section {
                     General | Shortcuts => {
-                        let [field, first, last] = if section == General {
-                            ["目录绝对路径", "添加目录", "刷新索引"]
+                        let first = control(if section == General {
+                            "添加目录"
                         } else {
-                            [COMBO, "保存", "恢复默认"]
-                        };
-                        let (field, first, last) = (control(field), control(first), control(last));
-                        aligned(field.left(), bounds.left());
+                            "修改"
+                        });
+                        let last = control(if section == General {
+                            "刷新索引"
+                        } else {
+                            "恢复默认"
+                        });
                         aligned(last.right(), bounds.right());
-                        aligned(field.center().y, first.center().y);
                         aligned(first.center().y, last.center().y);
-                        assert!(field.right() < first.left() && first.right() < last.left());
-                        if section == Shortcuts {
+                        assert!(first.right() < last.left());
+                        if section == General {
+                            let field = control("目录绝对路径");
+                            aligned(field.left(), bounds.left());
+                            aligned(field.center().y, first.center().y);
+                            assert!(field.right() < first.left());
+                        } else {
+                            aligned(first.left(), bounds.left());
                             let title = position(&frame, "唤起面板").expect("shortcut title");
                             let first_key = control_rect(&frame, "Ctrl");
                             let last_key = control_rect(&frame, "Backspace");
@@ -260,6 +269,70 @@ fn settings_controls_still_apply_and_confirm_changes() {
     page.click("数据与诊断");
     page.click("复制路径");
     assert!(position(&page.draw(vec![]), "已复制路径").is_some());
+}
+
+#[test]
+fn shortcut_keycaps_record_on_release_and_allow_cancellation() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        MOD_CONTROL, VK_CONTROL, VK_ESCAPE, VK_F9,
+    };
+    let mut page = Page::new();
+    crate::ui::configure(&page.ctx);
+    page.center.section = SettingsSection::Shortcuts;
+    let recorder = page.keys.recorder.clone();
+    page.click("Backspace");
+    assert!(
+        recorder.preview(ShortcutAction::Toggle).is_some(),
+        "keycap click"
+    );
+    assert!(position(&page.draw(vec![]), "请按下组合键…").is_some());
+    recorder.simulate(VK_F9, true, 0);
+    recorder.simulate(VK_F9, false, 0);
+    assert!(
+        recorder
+            .preview(ShortcutAction::Toggle)
+            .unwrap()
+            .1
+            .is_some()
+    );
+    recorder.simulate(VK_CONTROL, true, MOD_CONTROL);
+    recorder.simulate(VK_F9, true, MOD_CONTROL);
+    recorder.simulate(VK_CONTROL, false, 0);
+    assert!(position(&page.draw(vec![]), "F9").is_some());
+    assert_eq!(page.keys.fields[0].0, COMBO);
+    recorder.simulate(VK_F9, false, 0);
+    page.draw(vec![]);
+    assert_eq!(page.keys.fields[0], ("Ctrl+F9".into(), Some(Ok(()))));
+    assert_eq!(page.keys.fields[1].0, "Alt+Shift+D");
+    page.click("修改");
+    recorder.simulate(VK_ESCAPE, true, 0);
+    assert!(recorder.preview(ShortcutAction::Toggle).is_none());
+    assert!(page.center.is_open());
+    page.click("F9");
+    page.click("热键绑定");
+    assert!(recorder.preview(ShortcutAction::Toggle).is_none());
+    page.click("D");
+    recorder.simulate(
+        VK_F9,
+        true,
+        MOD_CONTROL | windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_SHIFT,
+    );
+    recorder.simulate(VK_F9, false, 0);
+    page.draw(vec![]);
+    assert_eq!(page.keys.fields[1].0, "Ctrl+Shift+F9");
+    assert_eq!(page.keys.fields[0].0, "Ctrl+F9");
+}
+
+#[test]
+fn failed_shortcut_save_keeps_displayed_binding() {
+    let mut current = COMBO.to_owned();
+    let result = apply_shortcut(
+        &mut current,
+        ShortcutAction::Toggle.default_shortcut(),
+        |_| Err("已被占用".into()),
+    );
+    assert!(result.is_err());
+    assert_eq!(current, COMBO);
 }
 
 #[test]
