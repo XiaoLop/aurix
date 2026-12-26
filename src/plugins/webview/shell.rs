@@ -23,12 +23,14 @@ use windows_sys::{
 const CUSTOM: isize = 1;
 const DARK: isize = 2;
 
+const PIN: i32 = 100;
 const MIN: i32 = 101;
 const MAX: i32 = 102;
 const CLOSE: i32 = 103;
 thread_local! {
     static CLOSE_REQUEST: Cell<bool> = const { Cell::new(false) };
     static FOCUS_PAGE: Cell<Option<bool>> = const { Cell::new(None) };
+    static PINNED: Cell<bool> = const { Cell::new(false) };
     static HOT: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 pub fn request_close() {
@@ -135,9 +137,9 @@ fn label(dc: HDC, mut r: RECT, text: &str, size: i32, c: u32, center: bool) {
 }
 fn action_ids(flexible: bool) -> &'static [i32] {
     if flexible {
-        &[MIN, MAX, CLOSE]
+        &[PIN, MIN, MAX, CLOSE]
     } else {
-        &[MIN, CLOSE]
+        &[PIN, MIN, CLOSE]
     }
 }
 fn flexible(h: HWND) -> bool {
@@ -148,7 +150,7 @@ fn flags(h: HWND) -> isize {
 }
 pub fn focus_button(h: HWND, back: bool) -> bool {
     unsafe {
-        let btn = GetDlgItem(h, if back { CLOSE } else { MIN });
+        let btn = GetDlgItem(h, if back { CLOSE } else { PIN });
         if btn.is_null() {
             return false;
         }
@@ -266,6 +268,7 @@ pub fn install(h: HWND, win: &super::Window) {
         // Preserve the standard non-client sizing until every accessible control exists.
         for &id in action_ids(win.resizable) {
             let name = match id {
+                PIN => w!("置顶"),
                 MIN => w!("最小化"),
                 MAX => w!("最大化"),
                 _ => w!("关闭"),
@@ -409,6 +412,12 @@ fn paint(h: HWND, dark: bool, dpi: u32) {
 
 pub unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
+        if msg == crate::platform::outside_click::MINIMIZE_PANEL {
+            if !PINNED.get() && IsIconic(h) == 0 && IsWindowEnabled(h) != 0 {
+                ShowWindow(h, SW_SHOWMINNOACTIVE);
+            }
+            return 0;
+        }
         if msg == WM_CLOSE {
             request_close();
             return 0;
@@ -490,13 +499,17 @@ pub unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM)
             }
             WM_COMMAND if l != 0 && w >> 16 == 0 => {
                 let cmd = match w as i32 {
+                    PIN => {
+                        let pinned = !PINNED.get();
+                        PINNED.set(pinned);
+                        SetWindowPos(h, if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST },
+                            0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                        InvalidateRect(l as HWND, null(), 1);
+                        return 0;
+                    }
                     MIN => SC_MINIMIZE,
                     MAX if flexible(h) => {
-                        if IsZoomed(h) != 0 {
-                            SC_RESTORE
-                        } else {
-                            SC_MAXIMIZE
-                        }
+                        if IsZoomed(h) != 0 { SC_RESTORE } else { SC_MAXIMIZE }
                     }
                     CLOSE => SC_CLOSE,
                     _ => return 0,
@@ -564,7 +577,9 @@ pub unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM)
                     bg,
                     if dark { 0x403c3a } else { 0xeae2dc },
                 );
-                let ink = if dark || pressed && id == CLOSE {
+                let ink = if id == PIN && PINNED.get() {
+                    color(t::MINT)
+                } else if dark || pressed && id == CLOSE {
                     color(t::TEXT)
                 } else {
                     color(super::LIGHT_TEXT)
@@ -579,6 +594,13 @@ pub unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM)
                     LineTo(item.hDC, c, d);
                 };
                 match id {
+                    PIN => {
+                        line(x - d, y - d, x + d, y - d);
+                        line(x - d/2, y - d, x - d/2, y);
+                        line(x + d/2, y - d, x + d/2, y);
+                        line(x - d, y, x + d, y);
+                        line(x, y, x, y + d + 1);
+                    }
                     MIN => line(x - d, y, x + d + 1, y),
                     MAX => {
                         let off = if IsZoomed(h) != 0 { px(2, dpi) } else { 0 };

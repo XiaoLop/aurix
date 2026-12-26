@@ -798,6 +798,10 @@ impl Commands {
         directive
     }
 
+    pub(super) fn panel_ids(&self) -> impl Iterator<Item = ViewportId> + '_ {
+        self.detached.iter().map(|entry| entry.viewport)
+    }
+
     pub fn show_windows(
         &mut self,
         ctx: &Context,
@@ -1006,6 +1010,9 @@ fn draw_detached_viewport(
         return;
     }
 
+    if ctx.input(|i| i.pointer.any_pressed()) {
+        wake_launcher();
+    }
     let badge_icon = Icon::plugin(registry.read().unwrap().command_icon(&session.target.id));
     let outcome = WindowLayout::new((&session.id, "header-drag")).show_titled(
         ctx,

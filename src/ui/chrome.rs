@@ -14,11 +14,28 @@ use super::{
 
 use aurix_plugin_sdk::theme::{WINDOW_BUTTON_HEIGHT, WINDOW_BUTTON_WIDTH, WINDOW_HEADER};
 
-pub(super) const CAPSULE_SIZE: Vec2 = vec2((3 * WINDOW_BUTTON_WIDTH) as f32, WINDOW_BUTTON_HEIGHT as f32);
+fn pin_id(id: egui::ViewportId) -> egui::Id {
+    egui::Id::new(("locked-panel", id))
+}
+
+fn pinned(ctx: &Context, id: egui::ViewportId) -> bool {
+    ctx.data(|data| data.get_temp(pin_id(id)).unwrap_or(false))
+}
+
+pub(crate) fn minimize_panel(ctx: &Context, id: egui::ViewportId) {
+    if !pinned(ctx, id) {
+        ctx.send_viewport_cmd_to(id, ViewportCommand::Minimized(true));
+    }
+}
+
+pub(crate) fn take_panel_press(ctx: &Context) -> Option<egui::ViewportId> {
+    ctx.data_mut(|data| data.remove_temp(egui::Id::new("panel-press")))
+}
+
+pub(super) const CAPSULE_SIZE: Vec2 = vec2((4 * WINDOW_BUTTON_WIDTH) as f32, WINDOW_BUTTON_HEIGHT as f32);
 
 #[derive(Clone, Copy)]
 pub(super) struct WindowFrameState {
-    pub is_maximized: bool,
     pub drag_enabled: bool,
 }
 
@@ -144,14 +161,17 @@ impl WindowLayout {
         draw_header: impl FnOnce(&mut Ui, Option<&S>),
         draw_body: impl FnOnce(&mut Ui, Option<&S>) -> R,
     ) -> WindowOutcome<R> {
-        let is_maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+        let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if ctx.input(|input| input.pointer.any_pressed()) {
+            let id = ctx.viewport_id();
+            ctx.data_mut(|data| data.insert_temp(egui::Id::new("panel-press"), id));
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
             .show(ctx, |ui| {
                 let shell = draw_window_shell(ui, ui.max_rect(), is_maximized);
                 let resizing = handle_window_resize(ctx, shell, is_maximized);
                 let state = WindowFrameState {
-                    is_maximized,
                     drag_enabled: !resizing,
                 };
 
@@ -212,11 +232,16 @@ impl WindowLayout {
                     CAPSULE_SIZE,
                 );
                 match draw_window_controls(ui, capsule_rect, is_maximized) {
+                    Some(WindowControl::Pin) => {
+                        let id = ctx.viewport_id();
+                        let locked = pinned(ctx, id);
+                        ctx.data_mut(|data| data.insert_temp(pin_id(id), !locked));
+                    }
                     Some(WindowControl::Minimize) => {
                         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                     }
-                    Some(WindowControl::ToggleFullscreen) => {
-                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+                    Some(WindowControl::ToggleMaximize) => {
+                        toggle_maximized(ctx);
                     }
                     Some(WindowControl::Close) => {
                         return WindowOutcome {
@@ -256,7 +281,6 @@ impl WindowLayout {
                     ui,
                     drag_rect,
                     self.drag_id,
-                    is_maximized,
                     state.drag_enabled,
                 );
 
@@ -307,8 +331,9 @@ pub(super) fn draw_title_badge(ui: &mut Ui, badge_icon: Icon, title: &str) {
 
 #[derive(Clone, Copy)]
 pub(super) enum WindowControl {
+    Pin,
     Minimize,
-    ToggleFullscreen,
+    ToggleMaximize,
     Close,
 }
 
@@ -384,12 +409,17 @@ pub(super) fn handle_window_resize(ctx: &Context, shell: Rect, is_maximized: boo
     false
 }
 
+fn toggle_maximized(ctx: &Context) {
+    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+    ctx.request_repaint();
+}
+
 pub(super) fn handle_window_drag(
     ctx: &Context,
     ui: &mut Ui,
     rect: Rect,
     id: impl Hash,
-    is_maximized: bool,
     enabled: bool,
 ) {
     if !enabled || !rect.is_positive() {
@@ -399,7 +429,7 @@ pub(super) fn handle_window_drag(
     if response.drag_started_by(PointerButton::Primary) {
         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
     } else if response.double_clicked_by(PointerButton::Primary) {
-        ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+        toggle_maximized(ctx);
     }
 }
 
@@ -416,14 +446,13 @@ pub(super) fn draw_window_controls(
         StrokeKind::Inside,
     );
     let inner = capsule_rect.shrink2(vec2(3.0, 3.0));
-    let slot_width = inner.width() / 3.0;
     let mut clicked = None;
 
     let items = [
         (
-            "minimize",
-            WindowControl::Minimize,
-            "缩小",
+            "pin",
+            WindowControl::Pin,
+            "置顶",
             CornerRadius {
                 nw: 11,
                 sw: 11,
@@ -432,9 +461,15 @@ pub(super) fn draw_window_controls(
             },
         ),
         (
-            "fullscreen",
-            WindowControl::ToggleFullscreen,
-            if is_maximized { "退出全屏" } else { "全屏" },
+            "minimize",
+            WindowControl::Minimize,
+            "缩小",
+            CornerRadius::same(5),
+        ),
+        (
+            "maximize",
+            WindowControl::ToggleMaximize,
+            if is_maximized { "还原" } else { "最大化" },
             CornerRadius::same(5),
         ),
         (
@@ -450,6 +485,7 @@ pub(super) fn draw_window_controls(
         ),
     ];
 
+    let slot_width = inner.width() / items.len() as f32;
     for (index, (id, control, tooltip, radius)) in items.into_iter().enumerate() {
         let slot = Rect::from_min_max(
             pos2(inner.left() + slot_width * index as f32, inner.top()),
@@ -489,8 +525,9 @@ pub(super) fn draw_window_controls(
         }
 
         let icon_color = match control {
-            WindowControl::Minimize => MUTED.lerp_to_gamma(TEXT, hover_t),
-            WindowControl::ToggleFullscreen => {
+            WindowControl::Pin if pinned(ui.ctx(), ui.ctx().viewport_id()) => MINT,
+            WindowControl::Pin | WindowControl::Minimize => MUTED.lerp_to_gamma(TEXT, hover_t),
+            WindowControl::ToggleMaximize => {
                 let base = if is_maximized { MINT } else { MUTED };
                 base.lerp_to_gamma(if is_maximized { MINT } else { TEXT }, hover_t)
             }
@@ -499,13 +536,14 @@ pub(super) fn draw_window_controls(
         let center = slot.center();
         let stroke = Stroke::new(1.45_f32, icon_color);
         match control {
+            WindowControl::Pin => icon(ui.painter(), Icon::Pin, center, 16., icon_color),
             WindowControl::Minimize => {
                 ui.painter().line_segment(
                     [pos2(center.x - 4.5, center.y), pos2(center.x + 4.5, center.y)],
                     stroke,
                 );
             }
-            WindowControl::ToggleFullscreen => {
+            WindowControl::ToggleMaximize => {
                 if is_maximized {
                     let back = Rect::from_center_size(center + vec2(1.5, -1.5), vec2(7.0, 7.0));
                     let front = Rect::from_center_size(center + vec2(-1.5, 1.5), vec2(7.0, 7.0));
@@ -543,6 +581,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_unlocked_panels_receive_minimize_commands() {
+        let ctx = Context::default();
+        let id = egui::ViewportId::ROOT;
+        for locked in [false, true, false] {
+            let output = ctx.run(Default::default(), |ctx| {
+                ctx.data_mut(|data| data.insert_temp(pin_id(id), locked));
+                minimize_panel(ctx, id);
+            });
+            let minimized = output.viewport_output[&id].commands.iter()
+                .any(|cmd| matches!(cmd, ViewportCommand::Minimized(true)));
+            assert_eq!(minimized, !locked);
+        }
+    }
+
+    #[test]
     fn titled_layout_renders_body_and_handles_capsule_close() {
         let ctx = Context::default();
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(560.0, 420.0));
@@ -568,7 +621,7 @@ mod tests {
         assert!(!outcome.close_requested);
         assert_eq!(outcome.body, Some(42));
 
-        // Click the close slot (rightmost third of the capsule at top-right).
+        // Click the close slot (rightmost quarter of the capsule at top-right).
         let close_pos = pos2(560.0 - 1.5 - 16.0 - 16.0, 1.5 + 24.0);
         raw.events.push(egui::Event::PointerMoved(close_pos));
         raw.events.push(egui::Event::PointerButton {
@@ -586,6 +639,8 @@ mod tests {
             );
         });
 
+        assert_eq!(take_panel_press(&ctx), Some(egui::ViewportId::ROOT));
+        assert_eq!(take_panel_press(&ctx), None);
         raw.events.clear();
         raw.events.push(egui::Event::PointerButton {
             pos: close_pos,

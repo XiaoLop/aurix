@@ -46,7 +46,7 @@ pub(crate) use thumbnail::DockPreview;
 mod layered_window;
 mod monitor;
 mod ocr;
-mod outside_click;
+pub(crate) mod outside_click;
 mod shell;
 mod shortcuts;
 mod single_instance;
@@ -112,7 +112,7 @@ fn automatic_prefill_skips_only_the_command_write_and_stale_updates() {
 pub struct HotkeyEvents {
     toggle: Cell<Option<PaletteInvocation>>,
     activate: Cell<Option<PaletteInvocation>>,
-    outside_release: Cell<Option<usize>>,
+    outside_release: Cell<Option<(usize, isize)>>,
     ink: Cell<bool>,
     shortcut_ids: [Cell<Option<usize>>; ShortcutAction::ALL.len()],
     recorder: ShortcutRecorder,
@@ -166,7 +166,7 @@ impl HotkeyEvents {
                         target: WindowTarget::current_external(),
                     })),
                     outside_click::OUTSIDE_RELEASE => {
-                        self.outside_release.set(Some(message.wParam));
+                        self.outside_release.set(Some((message.wParam, message.lParam)));
                     }
                     TRAY_COMMAND => {
                         let invocation = PaletteInvocation {
@@ -408,11 +408,12 @@ impl Hotkey {
         }
     }
 
-    pub(crate) fn take_outside_release(&self) -> bool {
+    pub(crate) fn take_outside_release(&self) -> Option<isize> {
         self.events
             .outside_release
             .take()
-            .is_some_and(|generation| self.outside_click.accepts(generation))
+            .filter(|(generation, _)| self.outside_click.accepts(*generation))
+            .map(|(_, hit)| hit)
     }
 
     pub(crate) fn recent_clipboard_input(&self) -> Option<Attachment> {
