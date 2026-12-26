@@ -231,6 +231,7 @@ impl Content {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.themed = true;
         }
+        crate::platform::round_viewport(ctx, 16);
         let mut close_requested = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))

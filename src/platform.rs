@@ -15,7 +15,8 @@ use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::{
         Dwm::DwmSetWindowAttribute,
-        Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn},
+        Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn, WindowFromDC},
+        OpenGL::wglGetCurrentDC,
     },
     System::DataExchange::{
         AddClipboardFormatListener, GetClipboardSequenceNumber, RemoveClipboardFormatListener,
@@ -505,6 +506,57 @@ pub fn reduce_motion() -> bool {
     result != 0 && enabled == 0
 }
 
+// Resolve the actual viewport during painting. Detached plugins can share a title.
+pub fn round_viewport(ctx: &egui::Context, radius: u8) {
+    use eframe::egui_glow::CallbackFn;
+    use std::sync::Mutex;
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed;
+
+    #[derive(Default)]
+    struct WindowState {
+        handle: usize,
+        alpha: bool,
+        region_size: Option<(i32, i32, u32)>,
+    }
+
+    let key = egui::Id::new(("round-viewport", ctx.viewport_id(), radius));
+    let callback = ctx.data_mut(|data| {
+        data.get_temp_mut_or_insert_with(key, || {
+            let state = Mutex::new(WindowState::default());
+            Arc::new(CallbackFn::new(move |_, _| {
+                let window = unsafe { WindowFromDC(wglGetCurrentDC()) };
+                if window.is_null() {
+                    return;
+                }
+                let mut state = state.lock().unwrap();
+                if state.handle != window.addr() {
+                    *state = WindowState {
+                        handle: window.addr(),
+                        alpha: enable_redirection_alpha(window),
+                        region_size: None,
+                    };
+                }
+                if !state.alpha {
+                    if unsafe { IsZoomed(window) } != 0 {
+                        if state.region_size.is_some()
+                            && unsafe { SetWindowRgn(window, ptr::null_mut(), 1) } != 0
+                        {
+                            state.region_size = None;
+                        }
+                    } else {
+                        apply_popup_region(window, radius, &mut state.region_size);
+                    }
+                }
+            }))
+        })
+        .clone()
+    });
+    ctx.debug_painter().add(egui::PaintCallback {
+        rect: ctx.viewport_rect(),
+        callback,
+    });
+}
+
 pub struct SideWindow {
     title: Vec<u16>,
     popup_radius: Option<u8>,
@@ -555,7 +607,7 @@ impl SideWindow {
         if !self.alpha
             && let Some(radius) = self.popup_radius
         {
-            self.apply_popup_region(radius);
+            apply_popup_region(self.window, radius, &mut self.region_size);
         }
         self.alpha
     }
@@ -594,31 +646,31 @@ impl SideWindow {
             Err(error) => error.take().map_or_else(|| Ok(AppDrops::default()), Err),
         }
     }
+}
 
-    fn apply_popup_region(&mut self, radius: u8) {
-        let mut bounds = RECT::default();
-        if unsafe { GetWindowRect(self.window, &mut bounds) } == 0 {
-            return;
-        }
-        let width = bounds.right - bounds.left;
-        let height = bounds.bottom - bounds.top;
-        let dpi = unsafe { GetDpiForWindow(self.window) }.max(96);
-        let size = (width, height, dpi);
-        if width <= 0 || height <= 0 || self.region_size == Some(size) {
-            return;
-        }
+fn apply_popup_region(window: HWND, radius: u8, region_size: &mut Option<(i32, i32, u32)>) {
+    let mut bounds = RECT::default();
+    if unsafe { GetWindowRect(window, &mut bounds) } == 0 {
+        return;
+    }
+    let width = bounds.right - bounds.left;
+    let height = bounds.bottom - bounds.top;
+    let dpi = unsafe { GetDpiForWindow(window) }.max(96);
+    let size = (width, height, dpi);
+    if width <= 0 || height <= 0 || *region_size == Some(size) {
+        return;
+    }
 
-        let radius = (f32::from(radius) * dpi as f32 / 96.0).round() as i32;
-        let radius = radius.min(width / 2).min(height / 2);
-        let rounded = unsafe { CreateRoundRectRgn(0, 0, width, height, 2 * radius, 2 * radius) };
-        if rounded.is_null() {
-            return;
-        }
-        if unsafe { SetWindowRgn(self.window, rounded, 1) } == 0 {
-            unsafe { DeleteObject(rounded) };
-        } else {
-            self.region_size = Some(size);
-        }
+    let radius = (f32::from(radius) * dpi as f32 / 96.0).round() as i32;
+    let radius = radius.min(width / 2).min(height / 2);
+    let rounded = unsafe { CreateRoundRectRgn(0, 0, width, height, 2 * radius, 2 * radius) };
+    if rounded.is_null() {
+        return;
+    }
+    if unsafe { SetWindowRgn(window, rounded, 1) } == 0 {
+        unsafe { DeleteObject(rounded) };
+    } else {
+        *region_size = Some(size);
     }
 }
 

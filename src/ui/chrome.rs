@@ -314,6 +314,7 @@ pub(super) enum WindowControl {
 
 /// Paints the borderless rounded window surface and returns the inner shell rect.
 pub(super) fn draw_window_shell(ui: &Ui, bounds: Rect, is_maximized: bool) -> Rect {
+    crate::platform::round_viewport(ui.ctx(), 16);
     let shell = if is_maximized {
         bounds
     } else {
