@@ -45,6 +45,7 @@ mod thumbnail;
 pub(crate) use thumbnail::DockPreview;
 mod layered_window;
 mod monitor;
+pub(crate) mod panel;
 mod ocr;
 pub(crate) mod outside_click;
 mod shell;
@@ -672,6 +673,16 @@ fn keep_tools_above_launcher(launcher: [HWND; 3]) {
             );
         }
     }
+}
+
+pub(crate) fn configure_named_panel(title: &str) -> Option<HWND> {
+    let title = title.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let window = find_process_window(&title);
+    if window.is_null() {
+        return None;
+    }
+    panel::install(window, aurix_plugin_sdk::theme::ISLAND_BG);
+    Some(window)
 }
 
 pub(crate) fn find_process_window(title: &[u16]) -> HWND {

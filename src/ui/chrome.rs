@@ -162,6 +162,17 @@ impl WindowLayout {
         draw_body: impl FnOnce(&mut Ui, Option<&S>) -> R,
     ) -> WindowOutcome<R> {
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        // A resize may arrive before the compositor presents the first frame
+        // at the new size. Queue one more frame, including for Win+Up/Down.
+        let size = (ctx.viewport_rect().size(), ctx.pixels_per_point(), is_maximized);
+        let key = egui::Id::new(("panel-size", ctx.viewport_id()));
+        let changed = ctx.data_mut(|data| {
+            let last = data.get_temp_mut_or_insert_with(key, || size);
+            std::mem::replace(last, size) != size
+        });
+        if changed {
+            ctx.request_repaint();
+        }
         if ctx.input(|input| input.pointer.any_pressed()) {
             let id = ctx.viewport_id();
             ctx.data_mut(|data| data.insert_temp(egui::Id::new("panel-press"), id));
@@ -579,6 +590,68 @@ pub(super) fn draw_window_controls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "opens a native OpenGL window on the Windows desktop"]
+    fn native_panel_maximizes_and_restores() {
+        use std::time::{Duration, Instant};
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+
+        const TITLE: &str = "AURIX · resize test";
+        struct TestPanel {
+            start: Instant,
+            original: Option<(Vec2, [i32; 4])>,
+            maximized: bool,
+        }
+        impl eframe::App for TestPanel {
+            fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+                [0.; 4]
+            }
+
+            fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+                assert!(self.start.elapsed() < Duration::from_secs(10));
+                let size = ctx.viewport_rect().size();
+                use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
+                let h = if self.original.is_none() {
+                    crate::platform::configure_named_panel(TITLE).unwrap()
+                } else {
+                    crate::platform::find_process_window(&TITLE.encode_utf16().chain([0]).collect::<Vec<_>>())
+                };
+                let zoomed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                let mut rect = RECT::default();
+                assert_ne!(unsafe { GetWindowRect(h, &mut rect) }, 0);
+                let bounds = [rect.left, rect.top, rect.right, rect.bottom];
+                assert_eq!(unsafe { IsZoomed(h) } != 0, zoomed);
+                WindowLayout::new("test").show_titled(ctx, Icon::Terminal, TITLE, |ui| {
+                    ui.label("Resize test");
+                });
+                if let Some((original, saved)) = self.original {
+                    if zoomed && !self.maximized && size != original
+                        && self.start.elapsed() > Duration::from_millis(750)
+                    {
+                        crate::platform::panel::assert_maximized(h);
+                        self.maximized = true;
+                        toggle_maximized(ctx);
+                    } else if self.maximized && !zoomed && (size - original).length() < 2.0 {
+                        assert_eq!(bounds, saved);
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                } else {
+                    self.original = Some((size, bounds));
+                    toggle_maximized(ctx);
+                }
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+        let options = eframe::NativeOptions {
+            viewport: borderless_viewport(TITLE, vec2(480., 320.), vec2(320., 240.)),
+            event_loop_builder: Some(Box::new(|builder| { builder.with_any_thread(true); })),
+            ..Default::default()
+        };
+        eframe::run_native(TITLE, options, Box::new(|_| Ok(Box::new(TestPanel {
+            start: Instant::now(), original: None, maximized: false,
+        })))).unwrap();
+    }
 
     #[test]
     fn only_unlocked_panels_receive_minimize_commands() {

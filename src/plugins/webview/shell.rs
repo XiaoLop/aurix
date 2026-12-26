@@ -51,6 +51,10 @@ fn edge(resizable: bool, maximized: bool, dpi: u32) -> i32 {
     }
 }
 fn hit(x: i32, y: i32, width: i32, height: i32, b: i32, header: i32) -> u32 {
+    // The maximized bottom strip is painted chrome, never a resize handle.
+    if b == 0 {
+        return if y < header { HTCAPTION } else { HTCLIENT };
+    }
     match (x < b, x >= width - b, y < b, y >= height - b) {
         (true, _, true, _) => HTTOPLEFT,
         (_, true, true, _) => HTTOPRIGHT,
@@ -221,7 +225,16 @@ fn layout(h: HWND) {
         InvalidateRect(h, null(), 0);
     }
 }
+fn background(dark: bool) -> eframe::egui::Color32 {
+    if dark { t::ISLAND_BG } else { super::LIGHT_BG }
+}
+
 pub fn theme(h: HWND, dark: bool) {
+    crate::platform::panel::set_background(h, background(dark));
+    apply_theme(h, dark);
+}
+
+fn apply_theme(h: HWND, dark: bool) {
     unsafe {
         SetWindowLongPtrW(
             h,
@@ -235,7 +248,7 @@ pub fn theme(h: HWND, dark: bool) {
             (&night as *const i32).cast(),
             4,
         );
-        RedrawWindow(h, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
+        RedrawWindow(h, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
     }
 }
 pub fn bounds(h: HWND) -> windows::Win32::Foundation::RECT {
@@ -307,6 +320,9 @@ pub fn install(h: HWND, win: &super::Window) {
             }
         }
         SetWindowLongPtrW(h, GWLP_USERDATA, CUSTOM);
+        let dark = win.init["dark"] == true;
+        crate::platform::panel::install(h, background(dark));
+        // The WebView shell uses native round corners. egui paints its own.
         let round = DWMWCP_ROUND;
         DwmSetWindowAttribute(
             h,
@@ -314,7 +330,7 @@ pub fn install(h: HWND, win: &super::Window) {
             (&round as *const i32).cast(),
             4,
         );
-        theme(h, win.init["dark"] == true);
+        apply_theme(h, dark);
         SetWindowPos(
             h,
             null_mut(),
@@ -337,15 +353,7 @@ fn paint(h: HWND, dark: bool, dpi: u32) {
         let dc = BeginPaint(h, &mut ps);
         let mut r = RECT::default();
         GetClientRect(h, &mut r);
-        fill(
-            dc,
-            &r,
-            if dark {
-                color(t::ISLAND_BG)
-            } else {
-                color(super::LIGHT_BG)
-            },
-        );
+        fill(dc, &r, color(background(dark)));
         let mut name = vec![0; GetWindowTextLengthW(h).clamp(0, 4096) as usize + 1];
         let n = GetWindowTextW(h, name.as_mut_ptr(), name.len() as _);
         let title = String::from_utf16_lossy(&name[..n.max(0) as usize]);
@@ -451,7 +459,9 @@ pub unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM)
             }
             WM_SIZE => {
                 if IsIconic(h) == 0 {
+                    super::browser::resize_content(h);
                     layout(h);
+                    UpdateWindow(h);
                 }
             }
             WM_GETMINMAXINFO if l != 0 => {
@@ -460,20 +470,6 @@ pub unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM)
                     x: px(320, dpi),
                     y: px(240, dpi),
                 };
-                let mut mi = MONITORINFO {
-                    cbSize: size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
-                    mm.ptMaxPosition = POINT {
-                        x: mi.rcWork.left - mi.rcMonitor.left,
-                        y: mi.rcWork.top - mi.rcMonitor.top,
-                    };
-                    mm.ptMaxSize = POINT {
-                        x: mi.rcWork.right - mi.rcWork.left,
-                        y: mi.rcWork.bottom - mi.rcWork.top,
-                    };
-                }
                 return 0;
             }
             WM_NCHITTEST => {
@@ -644,5 +640,6 @@ fn frame_hit_regions_follow_scale() {
         assert_eq!(hit(40, top - 1, w, h, b, top), HTCAPTION);
         assert_eq!(hit(40, top, w, h, b, top), HTCLIENT);
         assert_eq!(hit(0, 0, w, h, 0, top), HTCAPTION);
+        assert_eq!(hit(40, h + 1, w, h, 0, top), HTCLIENT);
     }
 }

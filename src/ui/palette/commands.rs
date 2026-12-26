@@ -814,12 +814,6 @@ impl Commands {
         let mut close_palette = false;
         let mut changed = false;
         let sessions = std::mem::take(&mut self.detached);
-        let mut placed_titles = Vec::with_capacity(sessions.len());
-        for entry in &sessions {
-            if entry.is_placed() {
-                placed_titles.push(entry.title.clone());
-            }
-        }
         for entry in sessions {
             if self.consume_finished_detached(
                 &entry,
@@ -835,12 +829,15 @@ impl Commands {
             let size = entry.window_size;
             let min_size = sdk::MIN_WINDOW_SIZE.min(size);
             let can_reattach = idle && self.embedded.is_none() && self.task.is_none();
-            let window = borderless_viewport(&title, size, min_size).with_resizable(entry.resizable);
-            let placed = entry.is_placed();
-            let duplicate_title = !placed && placed_titles.iter().any(|item| item == &title);
-            if !placed && !duplicate_title {
-                placed_titles.push(title.clone());
-            }
+            // Associate the native window with this session before showing its
+            // regular title. Multiple copies of the same plugin can be open.
+            let native_title = if entry.is_placed() {
+                title.clone()
+            } else {
+                format!("AURIX panel {:016x}", id.0.value())
+            };
+            let window = borderless_viewport(&native_title, size, min_size)
+                .with_resizable(entry.resizable);
             let slot = Arc::clone(&entry.slot);
             let registry_ref = Arc::clone(registry);
             let wake = wake_launcher.clone();
@@ -853,7 +850,7 @@ impl Commands {
                     &title,
                     size,
                     can_reattach,
-                    duplicate_title,
+                    &native_title,
                     &slot,
                     &registry_ref,
                     &wake,
@@ -932,7 +929,7 @@ fn draw_detached_viewport(
     title: &str,
     size: Vec2,
     can_reattach: bool,
-    duplicate_title: bool,
+    native_title: &str,
     slot: &Mutex<DetachedSlot>,
     registry: &RwLock<Registry>,
     wake_launcher: &impl Fn(),
@@ -978,16 +975,14 @@ fn draw_detached_viewport(
         return;
     }
 
-    let is_maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
     if !session.placed {
-        if is_maximized || duplicate_title {
-            session.placed = true;
-        } else {
+        if let Some(h) = crate::platform::configure_named_panel(native_title) {
             let area = WorkArea::for_cursor(std::ptr::null_mut());
-            let native_title = title.encode_utf16().chain([0]).collect::<Vec<_>>();
-            if area.place_named(&native_title, area.logical().center() - size / 2.0) {
-                session.placed = true;
-            }
+            area.place(h, area.logical().center() - size / 2.0, None);
+            session.placed = true;
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.to_owned()));
+        } else {
+            ctx.request_repaint();
         }
     }
     if !session.themed {

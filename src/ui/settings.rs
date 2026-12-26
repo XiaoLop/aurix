@@ -154,19 +154,12 @@ impl SettingsCenter {
         if !self.open {
             return;
         }
-        let is_maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
-        if let Some(area) = self.placement {
-            if is_maximized {
-                self.placement = None;
-            } else {
-                let title = TITLE.encode_utf16().chain([0]).collect::<Vec<_>>();
-                if area.place_named(
-                    &title,
-                    area.logical().center() - self.initial_size.unwrap_or(WINDOW_SIZE) / 2.0,
-                ) {
-                    self.placement = None;
-                }
-            }
+        if let Some(area) = self.placement
+            && let Some(window) = platform::configure_named_panel(TITLE)
+        {
+            let size = self.initial_size.unwrap_or(WINDOW_SIZE);
+            area.place(window, area.logical().center() - size / 2.0, None);
+            self.placement = None;
         }
         if std::mem::take(&mut self.restore_visible) {
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
