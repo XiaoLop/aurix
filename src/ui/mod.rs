@@ -7,6 +7,7 @@ use eframe::egui::{self, Color32, Context, FontData, FontFamily, Key, Modifiers,
 mod capture;
 mod capture_result;
 mod chrome;
+pub(crate) use chrome::{minimize_panel, take_panel_press};
 mod dock;
 mod pinned_editor;
 mod palette;
@@ -114,6 +115,7 @@ pub enum Action {
     OpenSearchUrl(String),
     RunCommand(crate::plugins::CommandId, String),
     CompleteCommand,
+    DetachPanel,
     CopyCommandResult(Option<crate::plugins::CommandId>, String),
     SwitchWindow(crate::platform::WindowTarget),
     Capture(CaptureMode),

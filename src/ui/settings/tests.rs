@@ -131,14 +131,14 @@ pub(super) fn control_rect(frame: &FullOutput, label: &str) -> Rect {
 }
 
 #[test]
-fn outside_release_hides_settings_on_each_section() {
+fn minimizing_preserves_each_settings_section() {
     let mut page = Page::new();
     for section in SettingsSection::ALL {
         page.center.open = true;
         page.center.section = section;
-        page.center.request_outside_close(&page.ctx);
+        crate::ui::minimize_panel(&page.ctx, egui::ViewportId::ROOT);
         page.draw(vec![]);
-        assert!(!page.center.is_open(), "{}", section.title());
+        assert!(page.center.is_open() && page.center.section == section, "{}", section.title());
     }
 }
 

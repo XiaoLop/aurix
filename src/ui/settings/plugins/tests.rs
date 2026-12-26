@@ -81,21 +81,15 @@ fn secret_navigation_keeps_draft_until_confirmed() {
     assert!(page.plugins.tab == Tab::Developer && page.plugins.editor.is_none());
 }
 #[test]
-fn outside_release_keeps_unsaved_plugin_changes_until_confirmed() {
+fn minimizing_keeps_unsaved_plugin_changes_without_confirmation() {
     let mut page = plugin_page();
     page.click("翻译");
     page.draw(vec![]);
     page.plugins.editor.as_mut().unwrap().dirty = true;
-    page.center.request_outside_close(&page.ctx);
+    crate::ui::minimize_panel(&page.ctx, egui::ViewportId::ROOT);
     page.draw(vec![]);
     assert!(page.center.is_open() && page.plugins.dirty());
-    page.click("取消");
-    assert!(page.center.is_open() && page.plugins.dirty());
-    page.center.request_outside_close(&page.ctx);
-    page.draw(vec![]);
-    page.click("放弃更改");
-    page.draw(vec![]);
-    assert!(!page.center.is_open());
+    assert!(!page.plugins.has_confirmation());
 }
 
 #[test]

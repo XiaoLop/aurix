@@ -70,9 +70,44 @@ impl Drop for Frame {
         }
     }
 }
+// Each WebView has its own STA. WM_SIZE can run inside a native modal
+// resize loop, before control returns to pump(). Never hold a borrow across COM.
+thread_local! {
+    static RESIZE_TARGET: Cell<Option<ICoreWebView2Controller>> = const { Cell::new(None) };
+    static LAST_BOUNDS: Cell<Option<windows::Win32::Foundation::RECT>> = const { Cell::new(None) };
+}
+
+fn apply_bounds(ctl: &ICoreWebView2Controller, h: *mut std::ffi::c_void) -> windows::core::Result<()> {
+    let rect = shell::bounds(h);
+    if LAST_BOUNDS.get() != Some(rect) {
+        unsafe { ctl.SetBounds(rect)? };
+        LAST_BOUNDS.set(Some(rect));
+    }
+    Ok(())
+}
+
+pub(super) fn resize_content(h: *mut std::ffi::c_void) {
+    if let Some(ctl) = RESIZE_TARGET.take() {
+        // The message pump retries transient failures outside the window procedure.
+        let _ = apply_bounds(&ctl, h);
+        RESIZE_TARGET.set(Some(ctl));
+    }
+}
+
+fn set_background(ctl: &ICoreWebView2Controller, dark: bool) -> windows::core::Result<()> {
+    let bg = if dark { aurix_plugin_sdk::theme::ISLAND_BG } else { LIGHT_BG };
+    unsafe {
+        ctl.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+            A: 255, R: bg.r(), G: bg.g(), B: bg.b(),
+        })
+    }
+}
+
 struct Controller(ICoreWebView2Controller);
 impl Drop for Controller {
     fn drop(&mut self) {
+        RESIZE_TARGET.set(None);
+        LAST_BOUNDS.set(None);
         unsafe {
             let _ = self.0.Close();
         }
@@ -273,6 +308,7 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
         )?;
         let controller = Controller(wait(win, rx)?);
         let ctl = &controller.0;
+        set_background(ctl, win.init["dark"] == true)?;
         ctl.cast::<ICoreWebView2Controller4>()?
             .SetAllowExternalDrop(false)?;
         let mut focus_token = 0;
@@ -313,8 +349,8 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
             &mut exit_token,
         )?;
         let ready = configure(win, &web, env)?;
-        let mut bounds = shell::bounds(hwnd.0);
-        ctl.SetBounds(bounds)?;
+        apply_bounds(ctl, hwnd.0)?;
+        RESIZE_TARGET.set(Some(ctl.clone()));
         ctl.SetIsVisible(false)?;
         let mut visible = false;
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -354,10 +390,8 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
                     shell::request_close();
                 }
             }
-            let rect = shell::bounds(hwnd.0);
-            if rect != bounds && !IsIconic(hwnd).as_bool() {
-                ctl.SetBounds(rect)?;
-                bounds = rect;
+            if !IsIconic(hwnd).as_bool() {
+                apply_bounds(ctl, hwnd.0)?;
             }
             if ready.0.get() {
                 for _ in 0..32 {
@@ -365,6 +399,7 @@ pub(super) fn run(win: &Window) -> Fallible<()> {
                         break;
                     };
                     if message["kind"] == "theme" {
+                        set_background(ctl, message["data"] == true)?;
                         shell::theme(hwnd.0, message["data"] == true);
                     }
                     if message["kind"] == "activate" {
