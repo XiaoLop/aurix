@@ -565,9 +565,8 @@ impl Launcher {
         }
         self.plugins.write().unwrap().collect_crashes();
         let notices = self.plugins.read().unwrap().poll_webviews(ctx);
-        let launched = self.palette.poll_web_launch(&self.plugins.read().unwrap(), ctx);
-        if launched {
-            self.change_visibility(false, now);
+        if self.palette.poll_web_launch(&self.plugins.read().unwrap(), ctx) {
+            self.focus_palette_frames = 0;
         }
         if !notices.is_empty() {
             self.palette.notice(notices.join("\n"));
@@ -599,7 +598,7 @@ impl Launcher {
             self.open_ink(ctx, now, true);
         }
         let toggle = self.hotkey.take_toggle();
-        if outside_release
+        if let Some(hit) = outside_release
             && self.drag.is_none()
             && toggle.is_none()
             && !matches!(
@@ -607,7 +606,11 @@ impl Launcher {
                 Some((platform::TrayAction::Open | platform::TrayAction::ReloadPlugins, _))
             )
         {
-            self.settings_center.request_outside_close(ctx);
+            self.minimize_panels(ctx, None, hit);
+            self.change_visibility(false, now);
+        }
+        if let Some(panel) = ui::take_panel_press(ctx) {
+            self.minimize_panels(ctx, Some(panel), 0);
             self.change_visibility(false, now);
         }
         if let Some(invocation) = toggle
@@ -784,6 +787,7 @@ impl Launcher {
         self.shelf.tools.sync(&self.plugins.read().unwrap());
 
         // Keep both native viewports available so the next wake can reuse their GL surfaces.
+        let mut launcher_press = ctx.input(|i| i.pointer.any_pressed());
         let dock_action = ctx.show_viewport_immediate(
             ViewportId::from_hash_of("aurix-dock"),
             window(DOCK_TITLE, vec2(DOCK_WIDTH, layout.dock_height))
@@ -791,6 +795,7 @@ impl Launcher {
                 .with_visible(active)
                 .with_active(false),
             |ctx, _| {
+                launcher_press |= ctx.input(|i| i.pointer.any_pressed());
                 let alpha = self.dock_window.prepare();
                 if active {
                     self.dock_window.place(
@@ -832,6 +837,7 @@ impl Launcher {
                 .with_visible(shelf_visible)
                 .with_active(false),
             |ctx, _| {
+                launcher_press |= ctx.input(|i| i.pointer.any_pressed());
                 let alpha = self.shelf_window.prepare();
                 if shelf_visible {
                     self.shelf_window
@@ -883,6 +889,9 @@ impl Launcher {
             self.work_area,
             self.motion.open && appearance.shelf,
         );
+        if launcher_press && self.motion.open {
+            self.minimize_panels(ctx, None, 0);
+        }
         let settings_from_palette = matches!(action, Some(ui::Action::OpenSettings));
         action = dragged
             .or(panel_action)
@@ -894,7 +903,7 @@ impl Launcher {
             Some(ui::Action::Tool(key)) => {
                 let opened = self.palette.tool(&self.plugins.read().unwrap(), &key, ctx);
                 if opened {
-                    self.change_visibility(false, now);
+                    self.focus_palette_frames = 0;
                 } else {
                     self.shelf.set_notice("快捷工具不可用", key);
                 }
@@ -915,8 +924,12 @@ impl Launcher {
                     self.palette
                         .run_command(&self.plugins.read().unwrap(), id, query, ctx);
                 if detached {
-                    self.change_visibility(false, now);
+                    self.focus_palette_frames = 0;
                 }
+            }
+            Some(ui::Action::DetachPanel) => {
+                self.palette.finish_command(&self.plugins.read().unwrap(), ctx);
+                self.focus_palette_frames = 0;
             }
             Some(ui::Action::CompleteCommand) => self.finish_command(ctx, now),
             Some(ui::Action::CopyCommandResult(id, text)) => {
@@ -951,8 +964,9 @@ impl Launcher {
                     self.plugin_settings.opened();
                 }
                 self.settings_center.open(self.work_area);
+                self.focus_palette_frames = 0;
                 if settings_from_palette {
-                    self.finish_command(ctx, now);
+                    self.palette.finish_command(&self.plugins.read().unwrap(), ctx);
                 }
             }
             Some(ui::Action::OpenSearchUrl(url)) => {
@@ -992,7 +1006,6 @@ impl Launcher {
             Some(ui::Action::Quit) => return self.quit(ctx),
             None => {}
         }
-        self.sync_outside_clicks();
         self.settings_center.register(ctx, |ctx| {
             if let Some(app) = UI_LAUNCHER.with_borrow(|weak| weak.upgrade()) {
                 if let Ok(mut launcher) = app.try_borrow_mut() {
@@ -1025,6 +1038,7 @@ impl Launcher {
         let (reattached, close_palette) =
             self.palette
                 .show_plugin_windows(ctx, &self.plugins, &wake_launcher);
+        self.sync_outside_clicks();
         if reattached || close_palette {
             self.change_visibility(reattached && !close_palette, now);
         }
@@ -1044,9 +1058,22 @@ impl Launcher {
         }
     }
 
+    fn minimize_panels(&self, ctx: &Context, keep: Option<ViewportId>, hit: isize) {
+        let settings = ui::SettingsCenter::viewport_id();
+        if self.settings_center.is_open() && keep != Some(settings) {
+            ui::minimize_panel(ctx, settings);
+        }
+        for id in self.palette.panel_ids().filter(|id| Some(*id) != keep) {
+            ui::minimize_panel(ctx, id);
+        }
+        platform::outside_click::minimize_web_peers(hit);
+    }
+
     fn sync_outside_clicks(&mut self) {
         self.hotkey
-            .watch_outside_clicks(self.motion.open || self.settings_center.is_open());
+            .watch_outside_clicks(self.motion.open || self.settings_center.is_open()
+                || self.palette.panel_ids().next().is_some()
+                || self.plugins.read().unwrap().has_web_panels());
     }
 
     fn draw_settings(&mut self, ctx: &Context) {
@@ -1151,7 +1178,7 @@ impl Launcher {
         if plugins_changed && let Some(panel) = &self.capture_result {
             panel.refresh_plugins(ctx);
         }
-        if changed || appearance != updated || plugins_changed {
+        if changed || appearance != updated || plugins_changed || ctx.input(|i| i.pointer.any_pressed()) {
             ctx.request_repaint();
             self.hotkey.repaint_callback(ctx)();
         }

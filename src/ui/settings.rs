@@ -85,7 +85,6 @@ impl SettingsSection {
 pub struct SettingsCenter {
     pub update_available: bool,
     open: bool,
-    outside_close: bool,
     restore_visible: bool,
     placement: Option<WorkArea>,
     initial_size: Option<egui::Vec2>,
@@ -119,15 +118,7 @@ impl SettingsCenter {
             self.restore_visible = true;
         }
         self.open = true;
-        self.outside_close = false;
         self.focus = true;
-    }
-
-    pub fn request_outside_close(&mut self, ctx: &Context) {
-        if self.open {
-            self.outside_close = true;
-            ctx.request_repaint_of(Self::viewport_id());
-        }
     }
 
     pub fn viewport_id() -> ViewportId {
@@ -163,19 +154,12 @@ impl SettingsCenter {
         if !self.open {
             return;
         }
-        let is_maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
-        if let Some(area) = self.placement {
-            if is_maximized {
-                self.placement = None;
-            } else {
-                let title = TITLE.encode_utf16().chain([0]).collect::<Vec<_>>();
-                if area.place_named(
-                    &title,
-                    area.logical().center() - self.initial_size.unwrap_or(WINDOW_SIZE) / 2.0,
-                ) {
-                    self.placement = None;
-                }
-            }
+        if let Some(area) = self.placement
+            && let Some(window) = platform::configure_named_panel(TITLE)
+        {
+            let size = self.initial_size.unwrap_or(WINDOW_SIZE);
+            area.place(window, area.logical().center() - size / 2.0, None);
+            self.placement = None;
         }
         if std::mem::take(&mut self.restore_visible) {
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
@@ -189,17 +173,12 @@ impl SettingsCenter {
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
         let close = ctx.input(|i| i.viewport().close_requested());
-        let outside = std::mem::take(&mut self.outside_close)
-            && !plugins.has_confirmation()
-            && !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let escape = !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        if close || outside || escape {
+        if close || escape {
             if self.section == SettingsSection::Plugins {
                 if close {
                     ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                }
-                if close || outside {
                     plugins.leave(None);
                 } else {
                     plugins.escape();
@@ -232,7 +211,6 @@ impl SettingsCenter {
                         ctx,
                         ui,
                         &mut next_section,
-                        state.is_maximized,
                         state.drag_enabled,
                         self.update_available,
                     );
@@ -298,7 +276,6 @@ fn draw_sidebar(
     ctx: &Context,
     ui: &mut Ui,
     current: &mut SettingsSection,
-    is_maximized: bool,
     drag_enabled: bool,
     update_available: bool,
 ) {
@@ -338,7 +315,6 @@ fn draw_sidebar(
         ui,
         brand_drag,
         "aurix-settings-sidebar-drag",
-        is_maximized,
         drag_enabled,
     );
     ui.add_space(16.0);

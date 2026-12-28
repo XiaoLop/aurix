@@ -245,6 +245,10 @@ impl Panels {
     }
 }
 impl Registry {
+    pub(crate) fn has_web_panels(&self) -> bool {
+        !self.webviews.0.lock().unwrap().is_empty()
+    }
+
     pub fn poll_webviews(&self, ctx: &Context) -> Vec<String> {
         let mut notices = Vec::new();
         let mut panels = self.webviews.0.lock().unwrap();

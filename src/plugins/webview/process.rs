@@ -120,6 +120,7 @@ pub(super) fn run(win: &Window) -> io::Result<()> {
         let _ = child.wait();
         return Err(e);
     }
+    let _panel = crate::platform::outside_click::WebPanel::register(child.id());
     let mut writer = child.stdin.take().unwrap();
     let reader = BufReader::new(child.stdout.take().unwrap());
     let incoming = win.incoming.clone();

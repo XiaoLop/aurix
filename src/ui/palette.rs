@@ -491,6 +491,10 @@ impl Palette {
         self.viewport_height
     }
 
+    pub fn panel_ids(&self) -> impl Iterator<Item = egui::ViewportId> + '_ {
+        self.commands.panel_ids()
+    }
+
     pub fn show_plugin_windows(
         &mut self,
         ctx: &Context,
@@ -1562,7 +1566,8 @@ impl Palette {
                                 }
                                 match directive {
                                     UiDirective::CopyAndClose(text) => action = Some(Action::CopyCommandResult(None, text)),
-                                    UiDirective::Detach | UiDirective::ClosePalette => action = Some(Action::CompleteCommand),
+                                    UiDirective::Detach => action = Some(Action::DetachPanel),
+                                    UiDirective::ClosePalette => action = Some(Action::CompleteCommand),
                                     _ => {}
                                 }
                             }

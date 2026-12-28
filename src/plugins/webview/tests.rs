@@ -619,10 +619,17 @@ METHODS = {'save':save}
         );
         let max = GetDlgItem(h, 102);
         assert!(!max.is_null());
+        let matches_rect = |expected: RECT| {
+            let mut actual = RECT::default();
+            GetWindowRect(h, &mut actual) != 0
+                && actual.left == expected.left && actual.top == expected.top
+                && actual.right == expected.right && actual.bottom == expected.bottom
+        };
         SendMessageW(max, BM_CLICK, 0, 0);
         until(&r, &ctx, || IsZoomed(h) != 0);
+        crate::platform::panel::assert_maximized(h);
         SendMessageW(max, BM_CLICK, 0, 0);
-        until(&r, &ctx, || IsZoomed(h) == 0);
+        until(&r, &ctx, || matches_rect(rect));
         assert_ne!(
             SetWindowPos(
                 h,
@@ -802,6 +809,72 @@ fn ui_modes_and_components() {
         }
     }
     r.webviews.retire(None);
+    until(&r, &ctx, || r.webviews.0.lock().unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "requires real WebView2 and a fresh AURIX_DATA_DIR"]
+fn maximize_and_restore_preserve_web_content() {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows::core::HSTRING;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    let (_, folder) = tools_fixture();
+    let title = guid().unwrap();
+    fs::write(folder.join("plugin.json"), TOOLS.replace("JSON 工具", &title)).unwrap();
+    fs::write(folder.join("ui/index.html"),
+        r#"<!doctype html><input><script defer src="app.js"></script>"#).unwrap();
+    fs::write(folder.join("ui/app.js"), r#"
+        const input = document.querySelector("input");
+        input.value = "draft";
+        const original = [innerWidth, innerHeight].join(",");
+        let resized = false;
+        addEventListener("resize", () => requestAnimationFrame(() => {
+            if (input.value !== "draft") return;
+            if ([innerWidth, innerHeight].join(",") !== original) {
+                resized = true;
+                chrome.webview.postMessage("c2-test:resized");
+            } else if (resized) {
+                chrome.webview.postMessage("c2-test:restored");
+            }
+        }));
+        chrome.webview.postMessage("c2-test:loaded");
+    "#).unwrap();
+    let (r, errors) = Registry::load(folder.parent().unwrap());
+    assert!(errors.is_empty(), "{errors:?}");
+    let ctx = Context::default();
+    r.open_webview(&r.command_id("web-tools", "json-format"), "", false, &ctx).unwrap();
+    until(&r, &ctx, || has("c2-test:loaded"));
+    unsafe {
+        let caption = HSTRING::from(format!("AURIX · {title} (web-tools)"));
+        let h = FindWindowW(None, &caption).unwrap().0;
+        let bounds = || {
+            let mut rect = windows_sys::Win32::Foundation::RECT::default();
+            assert_ne!(GetWindowRect(h, &mut rect), 0);
+            [rect.left, rect.top, rect.right, rect.bottom]
+        };
+        let original = bounds();
+        // Keep the test window above other windows while checking its bottom edge.
+        let pin = GetDlgItem(h, 100);
+        assert!(!pin.is_null());
+        SendMessageW(pin, BM_CLICK, 0, 0);
+        let button = GetDlgItem(h, 102);
+        assert!(!button.is_null());
+        SendMessageW(button, BM_CLICK, 0, 0);
+        until(&r, &ctx, || has("c2-test:resized"));
+        crate::platform::panel::assert_maximized(h);
+        let full = bounds();
+        SendMessageW(h, WM_SYSCOMMAND, SC_MINIMIZE as _, 0);
+        assert_ne!(IsIconic(h), 0);
+        SendMessageW(h, WM_SYSCOMMAND, SC_RESTORE as _, 0);
+        assert_eq!(bounds(), full);
+        crate::platform::panel::assert_maximized(h);
+        SendMessageW(h, WM_NCLBUTTONDBLCLK, HTCAPTION as _, 0);
+        until(&r, &ctx, || has("c2-test:restored"));
+        assert_eq!(bounds(), original);
+        assert_eq!(IsZoomed(h), 0);
+        SendMessageW(h, WM_CLOSE, 0, 0);
+    }
     until(&r, &ctx, || r.webviews.0.lock().unwrap().is_empty());
 }
 
