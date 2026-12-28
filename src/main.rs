@@ -762,10 +762,15 @@ impl Launcher {
             ctx.request_repaint();
         }
         let slow_refresh = self.motion.idle() && !dragging && !self.palette.window_search_open();
-        if let Some(windows) = self.window_list.update(ctx, self.motion.open, slow_refresh) {
-            self.dock
-                .refresh(&self.catalog, &windows, self.invocation_target);
+        let windows = self.window_list.update(ctx, self.motion.open, slow_refresh);
+        let scanned = windows.is_some();
+        if let Some(windows) = windows {
             self.palette.set_running_windows(windows);
+        }
+        if self.motion.open {
+            self.dock.refresh(
+                ctx, &self.catalog, self.palette.running_windows(), self.invocation_target, scanned,
+            );
         }
         self.palette
             .files

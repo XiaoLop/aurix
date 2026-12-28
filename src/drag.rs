@@ -1,6 +1,26 @@
 use super::*;
+use aurix_plugin_sdk::theme::{MINT, MUTED};
 use std::path::PathBuf;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON};
+
+const PREVIEW_SIZE: Vec2 = vec2(188., 54.);
+
+fn preview_position(area: Rect, pointer: Pos2) -> Pos2 {
+    // Flip each axis independently so the cursor and the drop target stay visible.
+    let place = |at: f32, min: f32, max: f32, size: f32| {
+        let after = at + 14.;
+        let start = if after + size <= max {
+            after
+        } else {
+            at - size - 14.
+        };
+        start.clamp(min, (max - size).max(min))
+    };
+    pos2(
+        place(pointer.x, area.left(), area.right(), PREVIEW_SIZE.x),
+        place(pointer.y, area.top(), area.bottom(), PREVIEW_SIZE.y),
+    )
+}
 
 pub enum Payload {
     App(platform::SearchTarget, String),
@@ -30,11 +50,20 @@ impl Targets<'_> {
         palette: Rect,
         shelf: Option<Rect>,
     ) -> (Option<Target>, String) {
-        let mut hint = "此处不能放置".to_owned();
+        let mut hint = match source {
+            Payload::App(..) => "拖到左侧 Dock 固定",
+            Payload::File(..) | Payload::Plugin(..) if shelf.is_none() => "右侧功能面板已隐藏",
+            Payload::File(_, true) => "拖到右侧固定文件夹",
+            Payload::File(_, false) => "拖到右侧固定文件",
+            Payload::Plugin(..) => "拖到右侧快捷工具格",
+            Payload::Shelf(_) => "拖到应用或命令面板",
+        }
+        .to_owned();
         let target = match source {
             Payload::App(_, _) if dock.contains(p) => {
-                let i = self.apps.boundary(p.y - dock.top());
-                self.apps.insert = Some(i);
+                let y = p.y - dock.top();
+                let i = self.apps.boundary(y);
+                self.apps.insert = Some((i, y));
                 hint = "固定到 Dock 栏".into();
                 Some(Target::AddApp(i))
             }
@@ -155,7 +184,7 @@ impl Launcher {
                 let valid = target.is_some();
                 let title = "AURIX Drag";
                 let area = self.work_area;
-                let position = p + vec2(14., 14.);
+                let position = preview_position(area.logical(), p);
                 ctx.set_cursor_icon(if valid {
                     egui::CursorIcon::Copy
                 } else {
@@ -163,7 +192,7 @@ impl Launcher {
                 });
                 ctx.show_viewport_immediate(
                     ViewportId::from_hash_of("drag-preview"),
-                    window(title, vec2(188., 54.))
+                    window(title, PREVIEW_SIZE)
                         .with_mouse_passthrough(true)
                         .with_active(false),
                     |ctx, _| {
@@ -173,14 +202,9 @@ impl Launcher {
                         );
                         egui::CentralPanel::default().show(ctx, |ui| {
                             ui.add(egui::Label::new(format!("◇  {name}")).truncate());
-                            ui.colored_label(
-                                if valid {
-                                    egui::Color32::LIGHT_GREEN
-                                } else {
-                                    egui::Color32::LIGHT_GRAY
-                                },
-                                &hint,
-                            );
+                            let hint =
+                                egui::RichText::new(&hint).color(if valid { MINT } else { MUTED });
+                            ui.add(egui::Label::new(hint).truncate());
                         });
                     },
                 );
@@ -245,6 +269,24 @@ impl Launcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_flips_at_work_area_edges_and_keeps_the_pointer_clear() {
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.));
+        for p in [
+            area.left_top(),
+            area.left_bottom(),
+            area.right_top(),
+            area.right_bottom(),
+            area.center(),
+        ] {
+            let preview = Rect::from_min_size(preview_position(area, p), PREVIEW_SIZE);
+            assert!(area.contains_rect(preview));
+            assert!(!preview.contains(p));
+        }
+        let tiny = Rect::from_min_size(Pos2::ZERO, vec2(160., 40.));
+        assert_eq!(preview_position(tiny, tiny.center()), Pos2::ZERO);
+    }
+
     #[test]
     fn five_routes_and_invalid_drop_zones() {
         let dock = Rect::from_min_size(pos2(0., 120.), vec2(76., 300.));

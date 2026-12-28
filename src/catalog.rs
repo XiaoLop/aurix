@@ -19,7 +19,7 @@ pub struct Item {
     pub target: Target,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Target {
     Path(PathBuf),
     Builtin(BuiltinApp),

@@ -6,18 +6,25 @@ use eframe::egui::{
 };
 
 pub(super) fn load_logo(ctx: &Context) -> TextureHandle {
+    // The palette and Dock share a texture manager even across immediate viewports.
+    let id = egui::Id::new("aurix-logo-texture");
+    if let Some(texture) = ctx.data(|data| data.get_temp::<TextureHandle>(id)) {
+        return texture;
+    }
     let image = image::load_from_memory(include_bytes!("../../assets/logo.png"))
         .expect("invalid embedded AURIX logo")
         .thumbnail(112, 112)
         .into_rgba8();
-    ctx.load_texture(
+    let texture = ctx.load_texture(
         "AURIX logo",
         egui::ColorImage::from_rgba_unmultiplied(
             [image.width() as usize, image.height() as usize],
             image.as_raw(),
         ),
         egui::TextureOptions::LINEAR,
-    )
+    );
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    texture
 }
 
 pub(super) fn edge_surface<T>(

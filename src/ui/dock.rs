@@ -1,8 +1,7 @@
-use std::{
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-    sync::mpsc,
-};
+mod icons;
+mod shortcuts;
+
+use std::{collections::HashMap, path::PathBuf};
 
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, Id, Key, Modifiers, PointerButton,
@@ -33,31 +32,26 @@ const PINNED_FOOTER_HEIGHT: f32 = PINNED_FOOTER_SEPARATOR_HEIGHT + APP_HEIGHT;
 const FIXED_APP_ID: &str = "dock-fixed-app-placeholder";
 const LIST_PADDING: f32 = 16.0;
 const ANIM_TAU: f32 = 0.045;
-const MAX_PREVIEW_ICON_CACHE: usize = 24;
 const PANEL_TITLE: &str = "AURIX · 应用";
 const PANEL_RADIUS: u8 = 18;
-
-type LoadedPreviewIcon = (PathBuf, u32, Option<egui::ColorImage>);
 
 pub struct Dock {
     pub update_available: bool,
     pub preview: platform::DockPreview,
     pub hovered_window: Option<(platform::WindowTarget, f32)>,
     running: HashMap<AppId, platform::WindowTarget>,
+    shortcuts: shortcuts::Shortcuts,
     active: Option<platform::WindowTarget>,
     pub target: Option<AppId>,
-    pub insert: Option<usize>,
-    icons: HashMap<AppId, CachedIcon>,
+    // Cross-window drops do not deliver pointer events to the Dock viewport.
+    pub insert: Option<(usize, f32)>,
+    icons: icons::Icons,
     fixed_app_icon: Option<TextureHandle>,
     locate: Option<AppId>,
     highlighted: Option<AppId>,
     dragging: Option<AppId>,
     drop_preview: Vec<PathBuf>,
     drop_preview_rel_y: Option<f32>,
-    preview_icons: HashMap<PathBuf, CachedIcon>,
-    loading_preview_icons: HashSet<(PathBuf, u32)>,
-    preview_icon_tx: mpsc::Sender<LoadedPreviewIcon>,
-    preview_icon_rx: mpsc::Receiver<LoadedPreviewIcon>,
     row_centers: Vec<f32>,
     item_visual_rel_y: HashMap<AppId, f32>,
     panel: Option<Panel>,
@@ -69,26 +63,22 @@ pub struct Dock {
 
 impl Default for Dock {
     fn default() -> Self {
-        let (preview_icon_tx, preview_icon_rx) = mpsc::channel();
         Self {
             update_available: false,
             preview: Default::default(),
             hovered_window: None,
             running: HashMap::new(),
+            shortcuts: Default::default(),
             active: None,
             target: None,
             insert: None,
-            icons: HashMap::new(),
+            icons: icons::Icons::default(),
             fixed_app_icon: None,
             locate: None,
             highlighted: None,
             dragging: None,
             drop_preview: Vec::new(),
             drop_preview_rel_y: None,
-            preview_icons: HashMap::new(),
-            loading_preview_icons: HashSet::new(),
-            preview_icon_tx,
-            preview_icon_rx,
             row_centers: Vec::new(),
             item_visual_rel_y: HashMap::new(),
             panel: None,
@@ -97,30 +87,6 @@ impl Default for Dock {
             panel_opened_this_frame: false,
             panel_window: platform::SideWindow::floating(PANEL_TITLE, PANEL_RADIUS),
         }
-    }
-}
-
-struct CachedIcon {
-    pixels: u32,
-    texture: Option<TextureHandle>,
-}
-
-impl CachedIcon {
-    fn load(ctx: &Context, name: &str, pixels: u32, source: Option<egui::ColorImage>) -> Self {
-        let resized = resize_icon(pixels, source);
-        Self::from_resized(ctx, name, pixels, resized)
-    }
-
-    fn from_resized(
-        ctx: &Context,
-        name: &str,
-        pixels: u32,
-        resized: Option<egui::ColorImage>,
-    ) -> Self {
-        let texture = resized.map(|image| {
-            ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
-        });
-        Self { pixels, texture }
     }
 }
 
@@ -174,21 +140,26 @@ impl Dock {
 
     pub fn refresh(
         &mut self,
+        ctx: &Context,
         catalog: &Catalog,
         windows: &[platform::RunningWindow],
         active: Option<platform::WindowTarget>,
+        scanned: bool,
     ) {
         self.active = active;
+        if !self.shortcuts.update(ctx, catalog.items(), scanned) && !scanned {
+            return;
+        }
         self.running.clear();
         for item in catalog.items() {
             let Some(path) = item.target.path() else {
                 continue;
             };
-            let exe = platform::resolve_shortcut(path).unwrap_or_else(|| path.to_owned());
+            let exe = self.shortcuts.executable(path);
             if let Some(w) = windows.iter().find(|w| {
                 w.context
                     .executable()
-                    .is_some_and(|p| platform::same_path(p, &exe))
+                    .is_some_and(|p| platform::same_path(p, exe))
             }) {
                 self.running.insert(item.id, w.target);
             }
@@ -268,33 +239,6 @@ impl Dock {
         } else {
             false
         }
-    }
-
-    fn drain_preview_icons(&mut self, ctx: &Context) -> bool {
-        let mut loaded_any = false;
-        while let Ok((path, pixels, resized)) = self.preview_icon_rx.try_recv() {
-            self.loading_preview_icons.remove(&(path.clone(), pixels));
-            self.preview_icons.insert(
-                path,
-                CachedIcon::from_resized(ctx, "dock-drop-preview", pixels, resized),
-            );
-            loaded_any = true;
-        }
-        if self.preview_icons.len() > MAX_PREVIEW_ICON_CACHE {
-            let active = &self.drop_preview;
-            let mut removals: Vec<PathBuf> = self
-                .preview_icons
-                .keys()
-                .filter(|path| !active.contains(path))
-                .cloned()
-                .collect();
-            let excess = self.preview_icons.len() - MAX_PREVIEW_ICON_CACHE;
-            removals.truncate(excess);
-            for path in removals {
-                self.preview_icons.remove(&path);
-            }
-        }
-        loaded_any
     }
 
     #[cfg(test)]
@@ -382,9 +326,7 @@ impl Dock {
         mut drops: platform::AppDrops,
     ) -> Option<Action> {
         self.hovered_window = None;
-        if self.drain_preview_icons(ctx) {
-            ctx.request_repaint_of(ViewportId::ROOT);
-        }
+        self.icons.begin_frame(catalog.items().len());
         let boundary = drops
             .position
             .map(|pos| self.row_centers.partition_point(|center| *center < pos.y));
@@ -441,7 +383,14 @@ impl Dock {
             let list_bounds = Rect::from_min_max(bounds.min + inset, bounds.max - inset);
             ui.scope_builder(egui::UiBuilder::new().max_rect(list_bounds), |ui| {
                 ui.set_clip_rect(list_bounds);
-                self.draw_contents(ui, catalog, slide, enabled, bounds, boundary, &mut action);
+                let drag_y = if self.dragging.is_some() {
+                    ctx.pointer_hover_pos().filter(|p| bounds.contains(*p)).map(|p| p.y)
+                } else if !self.drop_preview.is_empty() {
+                    drops.position.map(|p| p.y)
+                } else {
+                    self.insert.map(|(_, y)| y)
+                };
+                self.draw_contents(ui, catalog, slide, enabled, bounds, boundary, drag_y, &mut action);
             });
             action
         })
@@ -503,6 +452,7 @@ impl Dock {
         enabled: bool,
         bounds: Rect,
         drop_boundary: usize,
+        drag_y: Option<f32>,
         action: &mut Option<Action>,
     ) {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -516,7 +466,7 @@ impl Dock {
             .map(|idx| row_height(&catalog.items()[idx].target))
             .unwrap_or(APP_HEIGHT);
         let dt = ui.input(|input| input.stable_dt).clamp(0.0, 0.05);
-        let reduce_motion = platform::reduce_motion();
+        let reduce_motion = ui.style().animation_time == 0.0;
         let insert_preview_boundary = match self.panel {
             Some(Panel::Separator(SeparatorPanel::InsertAt(b))) => Some(b),
             _ => None,
@@ -530,8 +480,10 @@ impl Dock {
                 .retain(|id, _| catalog.get(*id).is_some());
         }
 
+        let mut drag_center = None;
         let list = ScrollArea::vertical()
             .id_salt("pinned-apps")
+            .animated(!reduce_motion && drag_y.is_none())
             .max_height((ui.available_height() - PINNED_FOOTER_HEIGHT).max(0.0))
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -541,6 +493,12 @@ impl Dock {
             })
             .show(ui, |ui| {
                 let content_top = ui.cursor().top();
+                if enabled && let Some(y) = drag_y {
+                    let delta = edge_scroll(ui.clip_rect(), y) * dt;
+                    if delta != 0.0 {
+                        ui.scroll_with_delta(vec2(0., delta));
+                    }
+                }
                 let preview = dragged_idx.and_then(|from| {
                     let pointer = ui.ctx().pointer_hover_pos()?;
                     if !ui.clip_rect().contains(pointer) {
@@ -740,11 +698,7 @@ impl Dock {
                         let pixels = (HOVER_SIZE * ui.ctx().pixels_per_point())
                             .round()
                             .clamp(1.0, 256.0) as u32;
-                        self.ensure_icon(ui.ctx(), item.id, pixels, || match &item.target {
-                            Target::Path(path) => platform::app_icon(path),
-                            Target::Builtin(app) => platform::builtin_icon(*app),
-                            Target::Separator => None,
-                        });
+                        self.icons.request(ui.ctx(), &item.target, pixels);
                         let hovered = enabled && self.dragging.is_none() && response.hovered();
                         if hovered
                             && self.panel.is_none()
@@ -757,15 +711,17 @@ impl Dock {
                             Target::Builtin(BuiltinApp::ThisPc) => Icon::Computer,
                             _ => Icon::Terminal,
                         };
-                        let hover_animating = self.paint_slot(
+                        let hover_animating = paint_dock_tile(
                             ui,
-                            item.id,
+                            Id::new(("dock-hover", item.id)),
                             index,
                             slide,
                             visual_row,
                             hovered,
                             self.highlighted == Some(item.id),
+                            self.icons.texture(&item.target),
                             fallback,
+                            enabled && self.dragging.is_none() && self.panel.is_none(),
                         );
                         if hover_animating {
                             any_animating = true;
@@ -824,7 +780,7 @@ impl Dock {
                     } else {
                         (rows[insert_boundary - 1].bottom() + rows[insert_boundary].top()) * 0.5
                     };
-                    paint_separator_insert_indicator(
+                    paint_insert_indicator(
                         ui.painter(),
                         pos2(ui.clip_rect().center().x, y),
                     );
@@ -834,9 +790,16 @@ impl Dock {
                     && released_at.is_none()
                     && let Some(pos) = ui.ctx().pointer_hover_pos()
                 {
-                    let drag_center_y = pos.y.clamp(bounds.top() + 24.0, bounds.bottom() - 24.0);
+                    let mut center = pos2(
+                        pos.x.clamp(bounds.left() + 26.0, bounds.right() - 26.0),
+                        pos.y.clamp(bounds.top() + 24.0, bounds.bottom() - 24.0),
+                    );
+                    if !reduce_motion && let Some((_, top)) = preview {
+                        center.y = snap_to_slot(center.y, top + dragged_height * 0.5);
+                    }
+                    drag_center = Some(center);
                     self.item_visual_rel_y
-                        .insert(id, drag_center_y - dragged_height * 0.5 - content_top);
+                        .insert(id, center.y - dragged_height * 0.5 - content_top);
                 }
             });
 
@@ -847,14 +810,14 @@ impl Dock {
             *action = Some(Action::OpenSettings);
         }
 
-        if let Some(i) = self.insert {
+        if let Some((i, _)) = self.insert {
             let y = rows
                 .get(i)
                 .map(|r| r.top())
                 .or_else(|| rows.last().map(|r| r.bottom()))
                 .unwrap_or(bounds.top() + 16.);
-            ui.painter()
-                .hline(bounds.x_range().shrink(10.), y, Stroke::new(2_f32, MINT));
+            let y = y.clamp(list.inner_rect.top(), list.inner_rect.bottom().max(list.inner_rect.top()));
+            paint_insert_indicator(ui.painter(), pos2(bounds.center().x, y));
         }
         self.row_centers.clear();
         self.row_centers
@@ -876,12 +839,8 @@ impl Dock {
         };
         let in_list = list.inner_rect.contains(pos);
         let boundary = rows.partition_point(|row| row.center().y < pos.y);
-        if released_at.is_none() {
-            let drag_center = pos2(
-                pos.x.clamp(bounds.left() + 26.0, bounds.right() - 26.0),
-                pos.y.clamp(bounds.top() + 24.0, bounds.bottom() - 24.0),
-            );
-            self.paint_dragged_item(ui, catalog, id, drag_center);
+        if let Some(center) = drag_center {
+            self.paint_dragged_item(ui, catalog, id, center);
         }
         if released_at.is_some() {
             if in_list && let Err(error) = catalog.reorder(id, boundary) {
@@ -963,44 +922,17 @@ impl Dock {
             ui.painter()
                 .rect_filled(bar, 2, MINT.gamma_multiply(alpha));
 
-            let path = self.drop_preview[index].clone();
-            self.request_preview_icon(ui.ctx(), &path, pixels);
-            let texture = self
-                .preview_icons
-                .get(&path)
-                .filter(|cached| cached.pixels == pixels)
-                .and_then(|cached| cached.texture.as_ref());
+            let target = Target::Path(self.drop_preview[index].clone());
+            self.icons.request(ui.ctx(), &target, pixels);
             paint_app_icon(
                 ui,
-                texture,
+                self.icons.texture(&target),
                 card.center(),
                 ICON_SIZE * scale,
                 0.9 * alpha,
                 Icon::Terminal,
             );
         }
-    }
-
-    fn request_preview_icon(&mut self, ctx: &Context, path: &PathBuf, pixels: u32) {
-        if self
-            .preview_icons
-            .get(path)
-            .is_some_and(|cached| cached.pixels == pixels)
-        {
-            return;
-        }
-        let key = (path.clone(), pixels);
-        if !self.loading_preview_icons.insert(key) {
-            return;
-        }
-        let tx = self.preview_icon_tx.clone();
-        let ctx = ctx.clone();
-        let path = path.clone();
-        std::thread::spawn(move || {
-            let resized = resize_icon(pixels, platform::app_icon(&path));
-            let _ = tx.send((path, pixels, resized));
-            ctx.request_repaint_of(ViewportId::ROOT);
-        });
     }
 
     fn open_panel(&mut self, ui: &Ui, panel: Panel, offset_y: f32) {
@@ -1040,11 +972,7 @@ impl Dock {
             StrokeKind::Inside,
         );
 
-        if let Some(texture) = self
-            .icons
-            .get(&id)
-            .and_then(|cached| cached.texture.as_ref())
-        {
+        if let Some(texture) = catalog.get(id).and_then(|item| self.icons.texture(&item.target)) {
             let scale = ui.ctx().pixels_per_point();
             let corner = (center - vec2(HOVER_SIZE, HOVER_SIZE) / 2.0).to_vec2();
             let corner = (corner * scale).round() / scale;
@@ -1063,23 +991,6 @@ impl Dock {
                 25.0 * (HOVER_SIZE / ICON_SIZE),
                 MUTED,
             );
-        }
-    }
-
-    fn ensure_icon(
-        &mut self,
-        ctx: &Context,
-        key: AppId,
-        pixels: u32,
-        load: impl FnOnce() -> Option<egui::ColorImage>,
-    ) {
-        if self
-            .icons
-            .get(&key)
-            .is_none_or(|cached| cached.pixels != pixels)
-        {
-            let cached = CachedIcon::load(ctx, "dock-app", pixels, load());
-            self.icons.insert(key, cached);
         }
     }
 
@@ -1138,6 +1049,7 @@ impl Dock {
                 false,
                 Some(&texture),
                 Icon::Terminal,
+                false,
             );
         if self.update_available && enter_alpha > 0.01 {
             ui.painter().circle_filled(row.right_top() + vec2(-7., 7.), 3.5, MINT.gamma_multiply(enter_alpha));
@@ -1148,39 +1060,10 @@ impl Dock {
         (animating, enabled && response.clicked())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn paint_slot(
-        &mut self,
-        ui: &Ui,
-        key: AppId,
-        index: usize,
-        slide: f32,
-        rect: Rect,
-        hovered: bool,
-        highlighted: bool,
-        fallback: Icon,
-    ) -> bool {
-        let texture = self
-            .icons
-            .get(&key)
-            .and_then(|cached| cached.texture.as_ref());
-        paint_dock_tile(
-            ui,
-            Id::new(("dock-hover", key)),
-            index,
-            slide,
-            rect,
-            hovered,
-            highlighted,
-            texture,
-            fallback,
-        )
-    }
-
     fn remove(&mut self, catalog: &mut Catalog, id: AppId) {
         match catalog.remove(id) {
             Ok(()) => {
-                self.icons.remove(&id);
+                self.running.remove(&id);
                 self.panel = None;
             }
             Err(error) => self.set_notice("无法取消固定", error.to_string()),
@@ -1321,11 +1204,7 @@ impl Dock {
                                     Stroke::new(1.0_f32, RIM_SOFT),
                                     StrokeKind::Inside,
                                 );
-                                if let Some(texture) = self
-                                    .icons
-                                    .get(&app.id)
-                                    .and_then(|cached| cached.texture.as_ref())
-                                {
+                                if let Some(texture) = self.icons.texture(&app.target) {
                                     let image =
                                         Rect::from_center_size(badge.center(), vec2(26.0, 26.0));
                                     ui.painter().image(
@@ -1488,7 +1367,7 @@ impl Dock {
                                 let path = edit.path.as_deref().map(pinned_editor::parse_path);
                                 match catalog.edit(edit.id, &edit.name, path) {
                                     Ok(()) => {
-                                        self.icons.remove(&edit.id);
+                                        self.running.remove(&edit.id);
                                         self.locate = Some(edit.id);
                                         keep_open = false;
                                     }
@@ -1669,7 +1548,7 @@ fn paint_separator(
     }
 }
 
-fn paint_separator_insert_indicator(painter: &egui::Painter, center: Pos2) {
+fn paint_insert_indicator(painter: &egui::Painter, center: Pos2) {
     let glow = Rect::from_center_size(center, vec2(46.0, 6.0));
     painter.rect_filled(glow, 3, MINT.gamma_multiply(0.16));
     painter.line_segment(
@@ -1698,13 +1577,20 @@ fn paint_dock_tile(
     highlighted: bool,
     texture: Option<&TextureHandle>,
     fallback: Icon,
+    follow_neighbors: bool,
 ) -> bool {
     let hover_t = ui.ctx().animate_bool_responsive(hover_id, hovered);
-    let (_, _, enter_alpha) = item_motion(slide, index);
+    let neighbor = follow_neighbors && !hovered && ui.style().animation_time > 0.
+        && ui.ctx().pointer_hover_pos().is_some_and(|p| {
+            ui.clip_rect().contains(p) && rect.x_range().contains(p.x)
+                && (p.y - rect.center().y).abs() <= APP_HEIGHT * 1.25
+        });
+    let near_t = ui.ctx().animate_bool_responsive(hover_id.with("neighbor"), neighbor);
+    let animating = (hover_t > 0.0 && hover_t < 1.0) || (near_t > 0.0 && near_t < 1.0);
+    let (enter_x, enter_scale, enter_alpha) = item_motion(slide, index);
     if enter_alpha <= 0.01 {
-        return hover_t > 0.0 && hover_t < 1.0;
+        return animating;
     }
-    let (enter_x, enter_scale, _) = item_motion(slide, index);
     let painter = ui.painter();
     let card_rect = rect.translate(vec2(enter_x + 2.5 * hover_t, 0.0));
     let card_alpha = if highlighted { 1.0 } else { hover_t };
@@ -1737,9 +1623,10 @@ fn paint_dock_tile(
     }
 
     let icon_center = rect.center() + vec2(enter_x + HOVER_SHIFT_X * hover_t, 0.0);
-    let icon_size = (ICON_SIZE + (HOVER_SIZE - ICON_SIZE) * hover_t) * enter_scale;
+    let emphasis = hover_t + (1.0 - hover_t) * 0.30 * near_t;
+    let icon_size = (ICON_SIZE + (HOVER_SIZE - ICON_SIZE) * emphasis) * enter_scale;
     paint_app_icon(ui, texture, icon_center, icon_size, enter_alpha, fallback);
-    hover_t > 0.0 && hover_t < 1.0
+    animating
 }
 
 fn paint_app_icon(
@@ -1888,6 +1775,22 @@ fn panel_action_row(
         );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+// Only the ghost is attracted to the slot. Use the unmodified pointer for reordering.
+fn snap_to_slot(y: f32, slot: f32) -> f32 {
+    let distance = slot - y;
+    y + distance * (1. - distance.abs() / 20.).max(0.)
+}
+
+fn edge_scroll(clip: Rect, y: f32) -> f32 {
+    let edge = 32_f32.min(clip.height() / 2.);
+    if edge <= 0. || !clip.y_range().contains(y) {
+        return 0.;
+    }
+    let up = (1. - (y - clip.top()) / edge).max(0.);
+    let down = (1. - (clip.bottom() - y) / edge).max(0.);
+    (up - down) * 420.
 }
 
 pub(super) fn reorder_shift_slots(index: usize, from: usize, to: usize) -> f32 {
@@ -2093,6 +1996,20 @@ mod tests {
         assert!(dock.remove_app(&mut catalog, cmd));
         assert!(Catalog::for_test(database.clone()).get(cmd).is_none());
         std::fs::remove_file(database).unwrap();
+    }
+
+    #[test]
+    fn dock_drag_scrolls_only_by_the_edges_and_snaps_near_the_slot() {
+        let clip = Rect::from_min_size(Pos2::ZERO, vec2(76., 240.));
+        assert_eq!(edge_scroll(clip, 120.), 0.);
+        assert_eq!(edge_scroll(clip, 250.), 0.);
+        assert!(edge_scroll(clip, 2.) > edge_scroll(clip, 20.));
+        assert!(edge_scroll(clip, 20.) > 0.);
+        assert_eq!(edge_scroll(clip, 4.), -edge_scroll(clip, 236.));
+        assert_eq!(snap_to_slot(10., 40.), 10.);
+        assert_eq!(snap_to_slot(40., 40.), 40.);
+        assert_eq!(snap_to_slot(32., 40.), 36.8);
+        assert_eq!(snap_to_slot(48., 40.), 43.2);
     }
 
     #[test]
