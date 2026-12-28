@@ -28,13 +28,35 @@ use windows_sys::Win32::{
 
 const PALETTE_SUBCLASS_ID: usize = 1;
 
+mod rounded;
+pub(crate) use rounded::round_viewport;
+
+#[derive(Default)]
+struct LayeredFrame(Option<Bitmap>);
+
+impl LayeredFrame {
+    fn present(
+        &mut self,
+        window: HWND,
+        [width, height]: [u32; 2],
+        gl: &glow::Context,
+    ) -> io::Result<()> {
+        if self.0.as_ref().is_none_or(|b| b.size != [width, height]) {
+            self.0 = Some(Bitmap::new(width, height)?);
+        }
+        let bitmap = self.0.as_mut().unwrap();
+        bitmap.read(gl);
+        bitmap.present(window)
+    }
+}
+
 pub(crate) struct LayeredWindow(Arc<CallbackFn>);
 
 impl LayeredWindow {
     pub fn new(window: HWND, preserve_style: bool) -> Self {
         // eframe runs the paint callback on the thread that owns the window.
         let window = window.addr();
-        let frame = Mutex::new(None);
+        let frame = Mutex::new(LayeredFrame::default());
         let last_error = Mutex::new(None);
         let installed = Once::new();
         Self(Arc::new(CallbackFn::new(move |info, painter| {
@@ -43,17 +65,7 @@ impl LayeredWindow {
                 return;
             }
             let mut frame = frame.lock().unwrap();
-            let result = (|| -> io::Result<()> {
-                if frame
-                    .as_ref()
-                    .is_none_or(|bitmap: &Bitmap| bitmap.size != [width, height])
-                {
-                    *frame = Some(Bitmap::new(width, height)?);
-                }
-                let bitmap = frame.as_mut().unwrap();
-                bitmap.read(painter.gl());
-                bitmap.present(window as HWND)
-            })();
+            let result = frame.present(window as HWND, [width, height], painter.gl());
             let mut last_error = last_error.lock().unwrap();
             if let Err(error) = result {
                 let message = error.to_string();

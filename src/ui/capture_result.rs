@@ -19,8 +19,9 @@ use crate::{
 };
 
 use super::{
-    CORAL, CaptureMode, ISLAND_BG, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT,
-    MUTED, RIM, RIM_SOFT, TEXT, preview::Preview,
+    CORAL, CaptureMode, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT, MUTED, RIM_SOFT, TEXT,
+    chrome::{draw_window_border, draw_window_shell},
+    preview::Preview,
 };
 
 const HEADER_HEIGHT: f32 = 46.0;
@@ -231,13 +232,13 @@ impl Content {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.themed = true;
         }
-        crate::platform::round_viewport(ctx, 16);
+        let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let mut close_requested = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
             .show(ctx, |ui| {
-                let bounds = ui.max_rect().shrink(1.5);
-                let resizing = handle_window_resize(ctx, bounds);
+                let (bounds, radius) = draw_window_shell(ui, is_maximized);
+                let resizing = !is_maximized && handle_window_resize(ctx, bounds);
                 let split = (bounds.left() + bounds.width() * 0.47).round();
                 let header_bottom = bounds.top() + HEADER_HEIGHT;
                 let footer_top = bounds.bottom() - FOOTER_HEIGHT;
@@ -265,14 +266,12 @@ impl Content {
 
                 aurix_plugin_sdk::theme::apply_panel_style(ui);
                 let painter = ui.painter();
-                painter.rect_filled(bounds, CornerRadius::same(16), ISLAND_BG);
                 painter.rect_filled(
                     result,
                     CornerRadius {
                         nw: 0,
                         sw: 0,
-                        ne: 16,
-                        se: 16,
+                        ..radius
                     },
                     ISLAND_SURFACE,
                 );
@@ -351,24 +350,7 @@ impl Content {
                     ui.ctx().request_repaint();
                 }
 
-                ui.painter().rect_stroke(
-                    bounds,
-                    CornerRadius::same(16),
-                    Stroke::new(1.1_f32, ISLAND_BG.blend(RIM)),
-                    StrokeKind::Inside,
-                );
-                if bounds.width() > 32.0 {
-                    ui.painter().line_segment(
-                        [
-                            pos2(bounds.left() + 16.0, bounds.top() + 0.5),
-                            pos2(bounds.right() - 16.0, bounds.top() + 0.5),
-                        ],
-                        Stroke::new(
-                            1.0_f32,
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 30),
-                        ),
-                    );
-                }
+                draw_window_border(ui, bounds, radius);
             });
         close_requested
     }

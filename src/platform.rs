@@ -15,8 +15,7 @@ use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::{
         Dwm::DwmSetWindowAttribute,
-        Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn, WindowFromDC},
-        OpenGL::wglGetCurrentDC,
+        Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn},
     },
     System::DataExchange::{
         AddClipboardFormatListener, GetClipboardSequenceNumber, RemoveClipboardFormatListener,
@@ -62,7 +61,7 @@ pub(super) use capture::{
     Capture, CaptureOutput, PinnedCapture, copy_image, copy_image_async, take_copy_errors,
 };
 pub(crate) use foreground::{RunningWindow, WindowContext, WindowList, WindowTarget};
-pub(super) use layered_window::LayeredWindow;
+pub(super) use layered_window::{LayeredWindow, round_viewport};
 pub use monitor::WorkArea;
 pub(super) use ocr::Ocr;
 pub use shell::{
@@ -506,57 +505,6 @@ pub fn reduce_motion() -> bool {
         )
     };
     result != 0 && enabled == 0
-}
-
-// Resolve the actual viewport during painting. Detached plugins can share a title.
-pub fn round_viewport(ctx: &egui::Context, radius: u8) {
-    use eframe::egui_glow::CallbackFn;
-    use std::sync::Mutex;
-    use windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed;
-
-    #[derive(Default)]
-    struct WindowState {
-        handle: usize,
-        alpha: bool,
-        region_size: Option<(i32, i32, u32)>,
-    }
-
-    let key = egui::Id::new(("round-viewport", ctx.viewport_id(), radius));
-    let callback = ctx.data_mut(|data| {
-        data.get_temp_mut_or_insert_with(key, || {
-            let state = Mutex::new(WindowState::default());
-            Arc::new(CallbackFn::new(move |_, _| {
-                let window = unsafe { WindowFromDC(wglGetCurrentDC()) };
-                if window.is_null() {
-                    return;
-                }
-                let mut state = state.lock().unwrap();
-                if state.handle != window.addr() {
-                    *state = WindowState {
-                        handle: window.addr(),
-                        alpha: enable_redirection_alpha(window),
-                        region_size: None,
-                    };
-                }
-                if !state.alpha {
-                    if unsafe { IsZoomed(window) } != 0 {
-                        if state.region_size.is_some()
-                            && unsafe { SetWindowRgn(window, ptr::null_mut(), 1) } != 0
-                        {
-                            state.region_size = None;
-                        }
-                    } else {
-                        apply_popup_region(window, radius, &mut state.region_size);
-                    }
-                }
-            }))
-        })
-        .clone()
-    });
-    ctx.debug_painter().add(egui::PaintCallback {
-        rect: ctx.viewport_rect(),
-        callback,
-    });
 }
 
 pub struct SideWindow {
