@@ -180,7 +180,8 @@ impl WindowLayout {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
             .show(ctx, |ui| {
-                let shell = draw_window_shell(ui, ui.max_rect(), is_maximized);
+                let (shell, radius) = draw_window_shell(ui, is_maximized);
+                draw_window_border(ui, shell, radius);
                 let resizing = handle_window_resize(ctx, shell, is_maximized);
                 let state = WindowFrameState {
                     drag_enabled: !resizing,
@@ -348,33 +349,37 @@ pub(super) enum WindowControl {
     Close,
 }
 
-/// Paints the borderless rounded window surface and returns the inner shell rect.
-pub(super) fn draw_window_shell(ui: &Ui, bounds: Rect, is_maximized: bool) -> Rect {
-    let shell = if is_maximized {
-        bounds
-    } else {
-        bounds.shrink(1.5)
-    };
-    let shell_radius = if is_maximized {
+pub(super) fn draw_window_shell(ui: &Ui, is_maximized: bool) -> (Rect, CornerRadius) {
+    const RADIUS: u8 = 16;
+    crate::platform::round_viewport(ui.ctx(), RADIUS);
+    // The SetWindowRgn fallback clips the entire window. An inset here
+    // would expose a strip of the opaque clear color around the shell.
+    let shell = ui.max_rect();
+    let radius = if is_maximized {
         CornerRadius::ZERO
     } else {
-        CornerRadius::same(16)
+        CornerRadius::same(RADIUS)
     };
-    ui.painter().rect(
+    ui.painter().rect_filled(shell, radius, ISLAND_BG);
+    (shell, radius)
+}
+
+pub(super) fn draw_window_border(ui: &Ui, shell: Rect, radius: CornerRadius) {
+    if radius == CornerRadius::ZERO {
+        return;
+    }
+    ui.painter().rect_stroke(
         shell,
-        shell_radius,
-        ISLAND_BG,
-        Stroke::new(
-            if is_maximized { 0.0_f32 } else { 1.1_f32 },
-            ISLAND_BG.blend(RIM),
-        ),
+        radius,
+        Stroke::new(1.1_f32, ISLAND_BG.blend(RIM)),
         StrokeKind::Inside,
     );
-    if !is_maximized && shell.width() > 32.0 {
+    let inset = f32::from(radius.nw);
+    if shell.width() > 2.0 * inset {
         ui.painter().line_segment(
             [
-                pos2(shell.left() + 16.0, shell.top() + 0.5),
-                pos2(shell.right() - 16.0, shell.top() + 0.5),
+                pos2(shell.left() + inset, shell.top() + 0.5),
+                pos2(shell.right() - inset, shell.top() + 0.5),
             ],
             Stroke::new(
                 1.0_f32,
@@ -382,7 +387,6 @@ pub(super) fn draw_window_shell(ui: &Ui, bounds: Rect, is_maximized: bool) -> Re
             ),
         );
     }
-    shell
 }
 
 pub(super) fn handle_window_resize(ctx: &Context, shell: Rect, is_maximized: bool) -> bool {
@@ -592,6 +596,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn window_background_covers_the_viewport_on_maximize_and_restore() {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(560.0, 420.0));
+        for (scale, maximized) in [(1.0, false), (1.25, true), (1.5, false)] {
+            let mut input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            viewport.native_pixels_per_point = Some(scale);
+            viewport.maximized = Some(maximized);
+            let output = ctx.run(input, |ctx| {
+                WindowLayout::new("test").show_titled(ctx, Icon::Terminal, "Test", |_| {});
+            });
+            let radius = CornerRadius::same(if maximized { 0 } else { 16 });
+            assert!(output.shapes.iter().any(|item| matches!(
+                &item.shape, egui::Shape::Rect(r)
+                    if r.rect == screen && r.fill == ISLAND_BG && r.corner_radius == radius
+            )));
+        }
+    }
+
+    #[test]
     #[ignore = "opens a native OpenGL window on the Windows desktop"]
     fn native_panel_maximizes_and_restores() {
         use std::time::{Duration, Instant};
@@ -695,7 +722,7 @@ mod tests {
         assert_eq!(outcome.body, Some(42));
 
         // Click the close slot (rightmost quarter of the capsule at top-right).
-        let close_pos = pos2(560.0 - 1.5 - 16.0 - 16.0, 1.5 + 24.0);
+        let close_pos = pos2(560.0 - 16.0 - 16.0, 24.0);
         raw.events.push(egui::Event::PointerMoved(close_pos));
         raw.events.push(egui::Event::PointerButton {
             pos: close_pos,
