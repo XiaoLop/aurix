@@ -28,7 +28,7 @@ use crate::{
     AnimationMode,
     platform::{
         IndexedApp, LaunchError, PowerAction, RunningWindow, SearchTarget,
-        WindowContext, WindowTarget, matching_apps,
+        WindowContext, WindowTarget, ranked_indices,
     },
     plugins::{Attachment, Command, CommandId, Registry, Trigger},
     storage::search_usage::{SearchUsage, timestamp},
@@ -292,6 +292,15 @@ struct PendingWeb {
     ready: std::sync::mpsc::Receiver<()>,
 }
 
+/// The strong reference makes slice identity unambiguous even if an index refresh
+/// replaces every app with a same-length list while the launcher is hidden.
+struct RankedApps {
+    source: Arc<[IndexedApp]>,
+    query: String,
+    indices: Vec<usize>,
+    ranked_at: u64,
+}
+
 #[derive(Default)]
 pub struct Palette {
     pending_web: Vec<PendingWeb>,
@@ -312,6 +321,7 @@ pub struct Palette {
     responsive: ResponsiveCommands,
     editing_preview: bool,
     app_icons: AppIcons,
+    ranked_apps: Option<RankedApps>,
     usage: SearchUsage,
     search_templates: SearchTemplates,
     running_windows: Vec<RunningWindow>,
@@ -384,6 +394,7 @@ impl Palette {
     }
 
     pub fn load_usage(&mut self, path: &Path) {
+        self.ranked_apps = None;
         match SearchUsage::open(path) {
             Ok(usage) => self.usage = usage,
             Err(error) => eprintln!("[搜索] {error}"),
@@ -393,19 +404,21 @@ impl Palette {
     pub fn search_settings(&mut self, ui: &mut egui::Ui, apps: &[crate::platform::IndexedApp]) {
         ui.collapsing("应用搜索学习", |ui| {
             ui.label("重置将清除应用选择次数与关键词偏好，保留插件记录。");
-            if ui.button("清空应用搜索学习").clicked()
-                && let Err(e) = self.usage.reset_apps(None)
-            {
-                self.commands.set_notice(e.to_string());
+            if ui.button("清空应用搜索学习").clicked() {
+                self.ranked_apps = None;
+                if let Err(e) = self.usage.reset_apps(None) {
+                    self.commands.set_notice(e.to_string());
+                }
             }
             for a in apps {
                 let k = a.target.usage_key();
                 if self.usage.learned(&k) {
                     ui.horizontal(|ui| {
-                        if ui.button("重置").clicked()
-                            && let Err(e) = self.usage.reset_apps(Some(&k))
-                        {
-                            self.commands.set_notice(e.to_string());
+                        if ui.button("重置").clicked() {
+                            self.ranked_apps = None;
+                            if let Err(e) = self.usage.reset_apps(Some(&k)) {
+                                self.commands.set_notice(e.to_string());
+                            }
                         }
                         ui.label(&a.name);
                     });
@@ -415,6 +428,7 @@ impl Palette {
     }
 
     pub fn record_app_launch(&mut self, target: &SearchTarget) {
+        self.ranked_apps = None;
         if !matches!(target, SearchTarget::Power(_))
             && let Err(e) = self
                 .usage
@@ -456,6 +470,7 @@ impl Palette {
         self.draft = None;
         self.commands.finish(registry, ctx);
         self.query.clear();
+        self.ranked_apps = None;
         self.select_query = false;
         self.selected = 0;
         self.selected_key = None;
@@ -1630,6 +1645,37 @@ impl Palette {
             ui.close();
         });
     }
+    fn rank_apps(&self, apps: &[IndexedApp], now: u64) -> Vec<usize> {
+        let preference = self.usage.preferences(&SearchUsage::query_key(&self.query), now);
+        ranked_indices(apps, &self.query, |target| {
+            let key = target.usage_key();
+            self.usage.boost(&key, now) + preference(&key)
+        })
+    }
+
+    pub fn sync_app_snapshot(&mut self, apps: &Arc<[IndexedApp]>) {
+        if self.query.trim().is_empty() || self.commands.has_panel()
+            || !self.commands.attachments().is_empty() || self.active_window_query().is_some()
+            || slash_guide_query(&self.query).is_some()
+        {
+            self.ranked_apps = None;
+            return;
+        }
+        let now = timestamp();
+        if self.ranked_apps.as_ref().is_some_and(|cached| {
+            Arc::ptr_eq(&cached.source, apps) && cached.query == self.query
+                && now.saturating_sub(cached.ranked_at) < 60
+        }) {
+            return;
+        }
+        self.ranked_apps = Some(RankedApps {
+            source: apps.clone(),
+            query: self.query.clone(),
+            indices: self.rank_apps(apps, now),
+            ranked_at: now,
+        });
+    }
+
     fn results<'a>(&self, registry: &'a Registry, apps: &'a [IndexedApp]) -> Vec<Candidate<'a>> {
         let attachments = self.commands.attachments();
         if attachments.is_empty()
@@ -1639,7 +1685,6 @@ impl Palette {
         }
         let mut commands =
             registry.matching(&self.query, &attachments, self.commands.window_context());
-        let now = timestamp();
         let normalized_query = self.query.trim().to_lowercase();
         commands.sort_by_cached_key(|c| {
             let key = c.id.usage_key();
@@ -1649,17 +1694,6 @@ impl Palette {
                 Reverse(self.usage.command_score(&key, c.keyword)),
             )
         });
-        let apps = if attachments.is_empty() {
-            let preference = self
-                .usage
-                .preferences(&SearchUsage::query_key(&self.query), now);
-            matching_apps(apps, &self.query, |target| {
-                let key = target.usage_key();
-                self.usage.boost(&key, now) + preference(&key)
-            })
-        } else {
-            Vec::new()
-        };
         let mut results = Vec::new();
         if attachments.is_empty() {
             let settings_query: String =
@@ -1730,7 +1764,18 @@ impl Palette {
             && !commands
                 .iter()
                 .any(|c| c.trigger == Trigger::Responsive || c.keyword.is_some());
-        results.extend(apps.into_iter().map(Candidate::App));
+        if attachments.is_empty() && !normalized_query.is_empty() {
+            let fresh;
+            let indices = match &self.ranked_apps {
+                Some(c) if c.query == self.query && std::ptr::eq(c.source.as_ref(), apps) => &c.indices,
+                _ => {
+                    // Same-frame typing + Enter must use the just-edited text.
+                    fresh = self.rank_apps(apps, timestamp());
+                    &fresh
+                }
+            };
+            results.extend(indices.iter().map(|&i| Candidate::App(&apps[i])));
+        }
         if show_files {
             results.extend(
                 self.files
@@ -3397,6 +3442,24 @@ mod tests {
 
         std::fs::remove_file(config).unwrap();
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn ranked_apps_are_reused_only_for_the_current_index_and_query() {
+        let registry = Registry::default();
+        let mut p = Palette { query: "Code".into(), ..Default::default() };
+        let original: Arc<[_]> = Arc::from([IndexedApp::new("Code".into(), "one.lnk".into())]);
+        let replacement: Arc<[_]> = Arc::from([IndexedApp::new("Notes".into(), "two.lnk".into())]);
+        p.sync_app_snapshot(&original);
+        assert_eq!(p.results(&registry, &original)[0].row().0, "Code");
+        assert!(p.results(&registry, &replacement).is_empty());
+        p.sync_app_snapshot(&replacement);
+        assert!(p.ranked_apps.as_ref().unwrap().indices.is_empty());
+        p.query = "Notes".into();
+        assert_eq!(p.results(&registry, &replacement)[0].row().0, "Notes");
+        p.sync_app_snapshot(&replacement);
+        p.record_app_launch(&replacement[0].target);
+        assert!(p.ranked_apps.is_none());
     }
 
     #[test]

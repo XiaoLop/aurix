@@ -770,10 +770,12 @@ impl Launcher {
         self.palette
             .files
             .update(ctx, &self.shelf_catalog, self.motion.open);
+        let apps = self.app_index.apps();
+        self.palette.sync_app_snapshot(apps);
         let mut action = self.palette.draw(
             ctx,
             &self.plugins.read().unwrap(),
-            self.app_index.apps(),
+            apps,
             palette_opacity,
             palette_morph,
             time,
