@@ -850,6 +850,9 @@ impl Launcher {
             })
             .map(|(target, y)| (target, dock_position + vec2(DOCK_WIDTH + 10., y)));
         self.dock.preview.update(ctx, self.work_area, hover);
+        if launcher_press {
+            self.shelf.close_menu(ctx);
+        }
         let shelf_action = ctx.show_viewport_immediate(
             ViewportId::from_hash_of("aurix-shelf"),
             window(SHELF_TITLE, SHELF)

@@ -223,6 +223,9 @@ impl Tools {
                 },
                 |c| c.1.as_str(),
             );
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, title)
+            });
             icon(&p, symbol, rect.center() - vec2(0., 8.), 19., color);
             let color = if info.is_some() { TEXT } else { MUTED };
             let mut job = egui::text::LayoutJob::simple_singleline(
@@ -254,13 +257,17 @@ impl Tools {
                     }
                 });
             }
-            if let Some((_, name, desc)) = info {
-                response.on_hover_text(format!("{name}\n{desc}"));
-            } else if !key.is_empty() {
-                response.on_hover_text(key);
+            if preview {
+                if let Some((_, name, desc)) = info {
+                    response.on_hover_text(format!("{name}\n{desc}"));
+                } else if !key.is_empty() {
+                    response.on_hover_text(key);
+                }
+            } else {
+                response.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
         }
-        if !enabled || ui.input(|i| i.key_pressed(Key::Escape)) {
+        if !enabled || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             drag = None;
         }
         if let Some(from) = drag

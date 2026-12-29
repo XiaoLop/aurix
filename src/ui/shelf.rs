@@ -1,9 +1,8 @@
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Align, Align2, Color32, Context, CornerRadius, FontId, Id, Key, Modifiers,
-    PointerButton, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, ViewportBuilder,
-    ViewportId, pos2, vec2,
+    self, Align, Align2, Color32, Context, CornerRadius, FontId, Id, PointerButton, Pos2, Rect,
+    ScrollArea, Sense, Stroke, StrokeKind, Ui, ViewportBuilder, ViewportId, pos2, vec2,
 };
 
 use crate::{
@@ -15,6 +14,7 @@ use crate::{
 use super::{
     Action, AMBER, CORAL, CYAN, ISLAND_BG, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT,
     MUTED, RIM, RIM_SOFT, TEXT, VIOLET, child_window_keys,
+    chrome::SidePanelFocus,
     dock::reorder_shift_slots,
     widgets::{Icon, edge_surface, icon, kind_badge, label},
 };
@@ -41,6 +41,7 @@ pub struct Shelf {
     dragging: Option<ShelfItemId>,
     folder_scroll_offset: f32,
     panel: Option<Panel>,
+    panel_focus: SidePanelFocus,
     panel_offset_y: f32,
     panel_window: platform::SideWindow,
 }
@@ -59,6 +60,7 @@ impl Default for Shelf {
             dragging: None,
             folder_scroll_offset: 0.0,
             panel: None,
+            panel_focus: SidePanelFocus::default(),
             panel_offset_y: 0.0,
             panel_window: platform::SideWindow::floating(PANEL_TITLE, PANEL_RADIUS),
         }
@@ -107,18 +109,46 @@ fn file_kind_info(file: &ShelfItem, missing: bool) -> (Icon, Color32, &'static s
     }
 }
 
-fn item_tip(response: egui::Response, item: &ShelfItem, enabled: bool) {
-    if enabled {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui(|ui| {
-            ui.label(egui::RichText::new(&item.name).strong());
-            ui.add(egui::Label::new(egui::RichText::new(item.path.display().to_string())
-                .size(12.).color(MUTED)).wrap());
-            ui.label(egui::RichText::new("右键管理 · 拖动排序").size(11.).color(MINT));
-        });
-    }
-}
-
 impl Shelf {
+    fn item_response(
+        &mut self,
+        response: egui::Response,
+        item: &ShelfItem,
+        bounds: Rect,
+        enabled: bool,
+        action: &mut Option<Action>,
+    ) {
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &item.name)
+        });
+        if !enabled {
+            return;
+        }
+        if response.clicked() {
+            self.highlighted = None;
+            *action = Some(Action::OpenShelfItem(item.id));
+        } else if response.secondary_clicked()
+            && matches!(self.panel, None | Some(Panel::Manage(_)))
+        {
+            self.highlighted = None;
+            self.panel_offset_y = (response.rect.top() - bounds.top() - 12.0)
+                .clamp(0.0, (bounds.height() - 260.0).max(0.0));
+            self.panel = Some(Panel::Manage(item.id));
+            self.panel_focus = SidePanelFocus::default();
+            response.ctx.request_repaint_of(ViewportId::ROOT);
+        }
+        if self.dragging.is_none() {
+            response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+    }
+
+    pub fn close_menu(&mut self, ctx: &Context) {
+        if matches!(self.panel, Some(Panel::Manage(_))) {
+            self.panel = None;
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+    }
+
     #[cfg(test)]
     pub fn has_panel(&self) -> bool {
         self.panel.is_some()
@@ -253,6 +283,10 @@ impl Shelf {
             if !enabled {
                 self.dragging = None;
             } else {
+                // Dismiss the old menu before a secondary release can open the next one.
+                if ctx.input(|input| input.pointer.any_pressed()) {
+                    self.close_menu(ctx);
+                }
                 if !drops.paths.is_empty() || drops.unsupported != 0 {
                     self.import(catalog, std::mem::take(&mut drops.paths), drops.unsupported);
                     ctx.request_repaint_of(ViewportId::ROOT);
@@ -488,16 +522,7 @@ impl Shelf {
                             self.paint_folder_card(ui, folder, visual_card, hovered, highlighted);
                         }
 
-                        if enabled && response.clicked() {
-                            self.highlighted = None;
-                            *action = Some(Action::OpenShelfItem(folder.id));
-                        } else if enabled && response.secondary_clicked() {
-                            self.highlighted = None;
-                            self.panel_offset_y = (card_rect.top() - bounds.top() - 12.0)
-                                .clamp(0.0, (bounds.height() - 260.0).max(0.0));
-                            self.panel = Some(Panel::Manage(folder.id));
-                        }
-                        item_tip(response, folder, enabled && self.dragging.is_none());
+                        self.item_response(response, folder, bounds, enabled, action);
                     }
                 });
 
@@ -677,16 +702,7 @@ impl Shelf {
                         self.paint_file_row(ui, file, visual_row, hovered, highlighted);
                     }
 
-                    if enabled && response.clicked() {
-                        self.highlighted = None;
-                        *action = Some(Action::OpenShelfItem(file.id));
-                    } else if enabled && response.secondary_clicked() {
-                        self.highlighted = None;
-                        self.panel_offset_y = (row.top() - bounds.top() - 12.0)
-                            .clamp(0.0, (bounds.height() - 260.0).max(0.0));
-                        self.panel = Some(Panel::Manage(file.id));
-                    }
-                    item_tip(response, file, enabled && self.dragging.is_none());
+                    self.item_response(response, file, bounds, enabled, action);
                 }
 
                 if let Some(pos) = drag_pointer.or(released_at) {
@@ -1019,10 +1035,7 @@ impl Shelf {
             |ctx, _| {
                 let alpha = self.panel_window.prepare();
                 self.panel_window.place(work_area, panel_pos, None);
-                if ctx.input_mut(|input| {
-                    input.viewport().close_requested()
-                        || input.consume_key(Modifiers::NONE, Key::Escape)
-                }) {
+                if self.panel_focus.should_close(ctx, matches!(panel, Panel::Manage(_))) {
                     keep_open = false;
                     ctx.request_repaint_of(ViewportId::ROOT);
                     return;
@@ -1235,7 +1248,7 @@ fn panel_btn(
 mod tests {
     use super::*;
     use std::fs;
-    use eframe::egui::Event;
+    use eframe::egui::{Event, Modifiers};
 
     struct Fixture(PathBuf);
 
@@ -1364,6 +1377,56 @@ mod tests {
             }],
         );
         assert!(matches!(file_action, Some(Action::OpenShelfItem(id)) if id == file_id));
+    }
+
+    #[test]
+    fn shelf_context_menu_switches_items_and_only_dismisses_on_outside_press() {
+        let fixture = Fixture::new("ui-menu");
+        let mut catalog = fixture.shelf();
+        catalog.import([fixture.create_file("notes.md"), fixture.create_dir("src")]).unwrap();
+        let file = catalog.files()[0].id;
+        let folder = catalog.folders()[0].id;
+        let ctx = Context::default();
+        let mut shelf = Shelf::default();
+        shelf.tools.sync(&crate::plugins::Registry::default());
+        let mut frame = |shelf: &mut Shelf, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(316., 424.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                shelf.draw(ctx, &mut catalog, true, false, true, AppDrops::default());
+            })
+        };
+        let click = |pos, button| {
+            let event = |pressed| Event::PointerButton {
+                pos, button, pressed, modifiers: Modifiers::NONE,
+            };
+            vec![Event::PointerMoved(pos), event(true), event(false)]
+        };
+        frame(&mut shelf, vec![]);
+        let file_pos = shelf.file_rows[0].center();
+        let folder_pos = shelf.folder_rows[0].center();
+        for pos in [file_pos, folder_pos, shelf.tools.cells[0].center()] {
+            super::super::assert_silent_hover(&ctx, pos, |events| frame(&mut shelf, events));
+        }
+        let blank = pos2(150., 380.);
+        frame(&mut shelf, click(file_pos, PointerButton::Secondary));
+        assert!(matches!(shelf.panel, Some(Panel::Manage(id)) if id == file));
+        frame(&mut shelf, vec![Event::PointerMoved(blank)]);
+        assert!(shelf.has_panel());
+        frame(&mut shelf, click(folder_pos, PointerButton::Secondary));
+        assert!(matches!(shelf.panel, Some(Panel::Manage(id)) if id == folder));
+        frame(&mut shelf, click(blank, PointerButton::Primary));
+        assert!(!shelf.has_panel());
+
+        shelf.panel = Shelf::edit(&catalog, file);
+        shelf.close_menu(&ctx);
+        assert!(matches!(shelf.panel, Some(Panel::Edit(_))));
+        shelf.set_notice("提示", "保留信息");
+        shelf.close_menu(&ctx);
+        assert!(matches!(shelf.panel, Some(Panel::Notice { .. })));
     }
 
     #[test]

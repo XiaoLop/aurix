@@ -4,9 +4,9 @@ mod shortcuts;
 use std::{collections::HashMap, path::PathBuf};
 
 use eframe::egui::{
-    self, Align, Align2, Color32, Context, CornerRadius, Id, Key, Modifiers, PointerButton,
-    Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui, ViewportBuilder,
-    ViewportCommand, ViewportId, pos2, vec2,
+    self, Align, Align2, Color32, Context, CornerRadius, Id, PointerButton, Pos2, Rect,
+    ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui, ViewportBuilder, ViewportId, pos2,
+    vec2,
 };
 
 use crate::{
@@ -15,6 +15,7 @@ use crate::{
     platform::{self, BuiltinApp},
 };
 
+use super::chrome::SidePanelFocus;
 use super::settings::style::{primary_button, secondary_button};
 use super::widgets::{Icon, edge_surface, icon, label, load_logo, pill_button};
 use super::{
@@ -56,8 +57,7 @@ pub struct Dock {
     item_visual_rel_y: HashMap<AppId, f32>,
     panel: Option<Panel>,
     panel_offset_y: f32,
-    panel_focused: bool,
-    panel_opened_this_frame: bool,
+    panel_focus: SidePanelFocus,
     panel_window: platform::SideWindow,
 }
 
@@ -83,8 +83,7 @@ impl Default for Dock {
             item_visual_rel_y: HashMap::new(),
             panel: None,
             panel_offset_y: 0.0,
-            panel_focused: false,
-            panel_opened_this_frame: false,
+            panel_focus: SidePanelFocus::default(),
             panel_window: platform::SideWindow::floating(PANEL_TITLE, PANEL_RADIUS),
         }
     }
@@ -199,8 +198,6 @@ impl Dock {
     pub fn close_menu(&mut self) {
         if self.has_menu_panel() {
             self.panel = None;
-            self.panel_focused = false;
-            self.panel_opened_this_frame = false;
         }
     }
 
@@ -255,8 +252,6 @@ impl Dock {
 
     pub fn set_notice(&mut self, title: impl Into<String>, detail: impl Into<String>) {
         self.panel_offset_y = 0.0;
-        self.panel_focused = false;
-        self.panel_opened_this_frame = true;
         self.panel = Some(Panel::Notice {
             title: title.into(),
             detail: detail.into(),
@@ -760,10 +755,7 @@ impl Dock {
                         self.highlighted = None;
                         self.open_panel(ui, Panel::Manage(item.id), row.top() - bounds.top());
                     }
-                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if !self.running.contains_key(&item.id) || self.preview.failed() {
-                        response.on_hover_text(&item.name);
-                    }
+                    response.on_hover_cursor(egui::CursorIcon::PointingHand);
                 }
 
                 if drop_boundary == catalog.items().len() {
@@ -938,8 +930,7 @@ impl Dock {
     fn open_panel(&mut self, ui: &Ui, panel: Panel, offset_y: f32) {
         self.panel_offset_y = (offset_y - 12.0).max(0.0);
         self.panel = Some(panel);
-        self.panel_focused = false;
-        self.panel_opened_this_frame = true;
+        self.panel_focus = SidePanelFocus::default();
         ui.ctx().request_repaint_of(ViewportId::ROOT);
     }
 
@@ -1054,9 +1045,7 @@ impl Dock {
         if self.update_available && enter_alpha > 0.01 {
             ui.painter().circle_filled(row.right_top() + vec2(-7., 7.), 3.5, MINT.gamma_multiply(enter_alpha));
         }
-        let response = response
-            .on_hover_text(if self.update_available { "有可用更新，前往「关于与更新」查看" } else { "打开 AURIX 设置与工具中心" })
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         (animating, enabled && response.clicked())
     }
 
@@ -1094,8 +1083,6 @@ impl Dock {
     ) -> Option<Action> {
         if !enabled {
             self.panel = None;
-            self.panel_focused = false;
-            self.panel_opened_this_frame = false;
             return None;
         }
         let mut panel = self.panel.take()?;
@@ -1133,27 +1120,8 @@ impl Dock {
             |ctx, _| {
                 let alpha = self.panel_window.prepare();
                 self.panel_window.place(work_area, panel_pos, None);
-                if self.panel_opened_this_frame {
-                    if is_menu {
-                        ctx.send_viewport_cmd(ViewportCommand::Focus);
-                    }
-                    self.panel_opened_this_frame = false;
-                }
-                let focused = ctx.input(|input| input.viewport().focused);
-                if focused == Some(true) {
-                    self.panel_focused = true;
-                } else if is_menu && self.panel_focused && focused == Some(false) {
+                if self.panel_focus.should_close(ctx, is_menu) {
                     keep_open = false;
-                    self.panel_focused = false;
-                    ctx.request_repaint_of(ViewportId::ROOT);
-                    return;
-                }
-                if ctx.input_mut(|input| {
-                    input.viewport().close_requested()
-                        || input.consume_key(Modifiers::NONE, Key::Escape)
-                }) {
-                    keep_open = false;
-                    self.panel_focused = false;
                     ctx.request_repaint_of(ViewportId::ROOT);
                     return;
                 }
@@ -1185,7 +1153,6 @@ impl Dock {
                                 self.set_notice(format!("无法{title}"), error.to_string());
                             }
                             keep_open = false;
-                            self.panel_focused = false;
                         }
                     }
                     Panel::Manage(id) => {
@@ -2035,6 +2002,30 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![0.0, 0.0, 0.0, 0.0]
         );
+    }
+
+    #[test]
+    fn dock_icons_and_settings_have_hover_feedback_without_text_popups() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = Catalog::for_test(dir.path().join("dock.db"));
+        let app = catalog.items()[0].id;
+        let mut dock = Dock { update_available: true, ..Default::default() };
+        let ctx = Context::default();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(76., 424.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                dock.draw(ctx, &mut catalog, 1., true, true, platform::AppDrops::default());
+            })
+        };
+        frame(vec![]);
+        for id in [Id::new(("pinned-app", app)), Id::new(FIXED_APP_ID)] {
+            let pos = ctx.read_response(id).unwrap().rect.center();
+            super::super::assert_silent_hover(&ctx, pos, &mut frame);
+        }
     }
 
     #[test]

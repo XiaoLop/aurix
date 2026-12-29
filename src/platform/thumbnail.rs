@@ -32,9 +32,6 @@ impl DockPreview {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
-    pub fn failed(&self) -> bool {
-        self.failed
-    }
 
     fn change_target(&mut self, now: Instant, target: Option<WindowTarget>) {
         if self.pending.map(|(previous, _)| previous) == target {
