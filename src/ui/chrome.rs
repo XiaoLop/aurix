@@ -32,6 +32,36 @@ pub(crate) fn take_panel_press(ctx: &Context) -> Option<egui::ViewportId> {
     ctx.data_mut(|data| data.remove_temp(egui::Id::new("panel-press")))
 }
 
+// A new native viewport can report `false` before Windows grants it focus.
+// Only a transition away from confirmed focus dismisses a context menu.
+#[derive(Default)]
+pub(super) enum SidePanelFocus {
+    #[default]
+    Opening,
+    Waiting,
+    Focused,
+}
+
+impl SidePanelFocus {
+    pub(super) fn should_close(&mut self, ctx: &Context, is_menu: bool) -> bool {
+        if is_menu && matches!(self, Self::Opening) {
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            *self = Self::Waiting;
+        }
+        ctx.input_mut(|input| {
+            if is_menu {
+                match input.viewport().focused {
+                    Some(true) => *self = Self::Focused,
+                    Some(false) if matches!(self, Self::Focused) => return true,
+                    _ => {}
+                }
+            }
+            input.viewport().close_requested()
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+        })
+    }
+}
+
 pub(super) const CAPSULE_SIZE: Vec2 = vec2((4 * WINDOW_BUTTON_WIDTH) as f32, WINDOW_BUTTON_HEIGHT as f32);
 
 #[derive(Clone, Copy)]
@@ -616,6 +646,24 @@ mod tests {
                     if r.rect == screen && r.fill == ISLAND_BG && r.corner_radius == radius
             )));
         }
+    }
+
+    #[test]
+    fn only_menus_close_after_confirmed_focus_loss() {
+        let ctx = Context::default();
+        let mut focus = SidePanelFocus::default();
+        let mut frame = |focused, is_menu| {
+            let mut input = egui::RawInput::default();
+            input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().focused = focused;
+            let mut close = false;
+            let _ = ctx.run(input, |ctx| close = focus.should_close(ctx, is_menu));
+            close
+        };
+        assert!(!frame(Some(false), true));
+        assert!(!frame(Some(true), true));
+        assert!(!frame(None, true));
+        assert!(!frame(Some(false), false)); // Editor or notice in the same viewport.
+        assert!(frame(Some(false), true));
     }
 
     #[test]

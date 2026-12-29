@@ -41,7 +41,9 @@ const SHELF_TITLE: &str = "AURIX Files";
 const SIDE_RADIUS: u8 = 24;
 const SIDE_INSET: u8 = 2;
 const FOCUS_ATTEMPTS: u8 = 12;
-const INTERACTIVE_REPAINT: Duration = Duration::from_millis(16);
+// Request the next vsynced frame without adding a fixed timer after presentation.
+const INTERACTIVE_REPAINT: Duration = Duration::ZERO;
+const POWER_REPAINT: Duration = Duration::from_millis(16);
 const IDLE_REPAINT: Duration = Duration::from_millis(60);
 const ANIMATION_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -202,6 +204,7 @@ struct Launcher {
     palette_window: platform::LayeredWindow,
     dock_window: platform::SideWindow,
     shelf_window: platform::SideWindow,
+    drag_window: platform::SideWindow,
     standalone_capture: bool,
     ink: Option<ink::Ink>,
     pending_capture: Option<ui::CaptureMode>,
@@ -298,6 +301,7 @@ impl Launcher {
             palette_window,
             dock_window: platform::SideWindow::new(DOCK_TITLE),
             shelf_window: platform::SideWindow::new(SHELF_TITLE),
+            drag_window: platform::SideWindow::floating(ui::drag_card::TITLE, ui::drag_card::RADIUS),
             standalone_capture: false,
             pending_capture: None,
             capture: None,
@@ -343,10 +347,8 @@ impl Launcher {
             if open {
                 self.palette.select_query_on_open();
             }
-            self.motion.advance(now);
-            self.motion.open = open;
-            self.motion.last_activity = now;
             self.motion.reduce_motion = platform::reduce_motion();
+            self.motion.retarget(open, now);
         }
     }
 
@@ -375,7 +377,12 @@ impl Launcher {
 
     fn finish_command(&mut self, ctx: &Context, now: Instant) {
         self.palette.finish_command(&self.plugins.read().unwrap(), ctx);
+        self.dismiss_after_action(now);
+    }
+
+    fn dismiss_after_action(&mut self, now: Instant) {
         self.change_visibility(false, now);
+        self.motion.duration = self.motion.duration.min(ACTION_EXIT);
     }
 
     fn open_ink(&mut self, ctx: &Context, now: Instant, toggle: bool) {
@@ -405,6 +412,8 @@ impl Launcher {
             self.standalone_capture = standalone;
             self.pending_capture = Some(mode);
             self.change_visibility(false, now);
+            // Hide on the next update. start_capture still hides all HWNDs and flushes DWM.
+            self.motion.finish();
             ctx.request_repaint();
         }
     }
@@ -662,7 +671,7 @@ impl Launcher {
         if ctx.input(|input| !input.events.is_empty()) {
             self.motion.last_activity = now;
         }
-        let active = self.motion.open || self.motion.progress > 0.0;
+        let active = self.motion.open || self.motion.pose != Pose::HIDDEN;
         let paint_palette = active || self.windows_visible == Some(true);
         if self.windows_visible != Some(active) {
             let reduce = self.motion.reduce_motion;
@@ -701,8 +710,10 @@ impl Launcher {
             || self.dock.is_dragging()
             || self.shelf.is_dragging()
             || ctx.dragged_id().is_some();
-        if let Some(delay) = self.motion.repaint_delay(active, dragging) {
-            request_repaint_in(ctx, delay);
+        match self.motion.repaint_delay(active, dragging) {
+            Some(Duration::ZERO) => ctx.request_repaint(),
+            Some(delay) => request_repaint_in(ctx, delay),
+            None => {}
         }
         self.dock.sync_drop_preview(
             &self.catalog,
@@ -723,10 +734,15 @@ impl Launcher {
             target.dock_height,
             animation_time,
         );
+        let dock_height = if animation_time == 0. { target.dock_height } else { dock_height };
         let layout = Layout::for_area(area, dock_height.round());
-        let palette_slide = self.motion.slide(0.0);
-        let palette_morph = self.motion.spring(0.0);
-        let palette_opacity = self.motion.opacity(0.0);
+        let Pose {
+            slide: palette_slide,
+            morph: palette_morph,
+            opacity: palette_opacity,
+            dock: dock_slide,
+            shelf: shelf_slide,
+        } = self.motion.pose;
         let palette_position = layout.palette - vec2(0.0, (1.0 - palette_slide) * 56.0);
         let mut focus = false;
         if self.motion.open && self.focus_palette_frames > 0 {
@@ -748,18 +764,25 @@ impl Launcher {
             ctx.request_repaint();
         }
         let slow_refresh = self.motion.idle() && !dragging && !self.palette.window_search_open();
-        if let Some(windows) = self.window_list.update(ctx, self.motion.open, slow_refresh) {
-            self.dock
-                .refresh(&self.catalog, &windows, self.invocation_target);
+        let windows = self.window_list.update(ctx, self.motion.open, slow_refresh);
+        let scanned = windows.is_some();
+        if let Some(windows) = windows {
             self.palette.set_running_windows(windows);
+        }
+        if self.motion.open {
+            self.dock.refresh(
+                ctx, &self.catalog, self.palette.running_windows(), self.invocation_target, scanned,
+            );
         }
         self.palette
             .files
             .update(ctx, &self.shelf_catalog, self.motion.open);
+        let apps = self.app_index.apps();
+        self.palette.sync_app_snapshot(apps);
         let mut action = self.palette.draw(
             ctx,
             &self.plugins.read().unwrap(),
-            self.app_index.apps(),
+            apps,
             palette_opacity,
             palette_morph,
             time,
@@ -778,10 +801,7 @@ impl Launcher {
             self.palette_window.paint(ctx);
         }
 
-        let dock_slide = self.motion.slide(0.04);
         let dock_position = layout.dock - vec2((1.0 - dock_slide) * DOCK_WIDTH, 0.0);
-
-        let shelf_slide = self.motion.slide(0.06);
         let shelf_position = layout.shelf + vec2((1.0 - shelf_slide) * SHELF.x, 0.0);
         let shelf_visible = active && appearance.shelf;
         self.shelf.tools.sync(&self.plugins.read().unwrap());
@@ -830,6 +850,9 @@ impl Launcher {
             })
             .map(|(target, y)| (target, dock_position + vec2(DOCK_WIDTH + 10., y)));
         self.dock.preview.update(ctx, self.work_area, hover);
+        if launcher_press {
+            self.shelf.close_menu(ctx);
+        }
         let shelf_action = ctx.show_viewport_immediate(
             ViewportId::from_hash_of("aurix-shelf"),
             window(SHELF_TITLE, SHELF)
@@ -989,13 +1012,13 @@ impl Launcher {
             }
             Some(ui::Action::OpenApp(id)) => {
                 if self.dock.launch(&self.catalog, id) {
-                    self.change_visibility(false, Instant::now());
+                    self.dismiss_after_action(Instant::now());
                 }
                 ctx.request_repaint();
             }
             Some(ui::Action::OpenShelfItem(id)) => {
                 if self.shelf.launch(&self.shelf_catalog, id) {
-                    self.change_visibility(false, Instant::now());
+                    self.dismiss_after_action(Instant::now());
                 }
                 ctx.request_repaint();
             }
@@ -1248,9 +1271,66 @@ enum AnimationMode {
     Reduced,
 }
 
+const ENTER: Duration = Duration::from_millis(220);
+const EXIT: Duration = Duration::from_millis(140);
+const ACTION_EXIT: Duration = Duration::from_millis(100);
+
+/// Keep the actual transforms, not just a normalized time. Reversing a partial
+/// transition starts at the displayed position, including any spring overshoot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pose {
+    slide: f32,
+    morph: f32,
+    opacity: f32,
+    dock: f32,
+    shelf: f32,
+}
+
+impl Pose {
+    const HIDDEN: Self = Self { slide: 0., morph: 0., opacity: 0., dock: 0., shelf: 0. };
+    const SHOWN: Self = Self { slide: 1., morph: 1., opacity: 1., dock: 1., shelf: 1. };
+
+    fn transition(self, open: bool, t: f32) -> Self {
+        if t <= 0.0 {
+            return self;
+        }
+        if t >= 1.0 {
+            return if open { Self::SHOWN } else { Self::HIDDEN };
+        }
+        if !open {
+            // Move immediately on exit, with no reverse overshoot or stagger.
+            let remaining = (1.0 - t) * (1.0 - 0.5 * t);
+            return Self {
+                slide: self.slide * remaining,
+                morph: self.morph * remaining,
+                opacity: self.opacity * (1.0 - t),
+                dock: self.dock * remaining,
+                shelf: self.shelf * remaining,
+            };
+        }
+        let slide = |start: f32, delay: f32| {
+            let delay = delay * (1.0 - start);
+            let u = ((t - delay) / (1.0 - delay)).max(0.0);
+            1.0 - (1.0 - start) * (1.0 - u).powi(3)
+        };
+        let u = 1.0 - t;
+        let spring = 1.0 + u * u * (0.75 - 1.75 * u);
+        Self {
+            slide: slide(self.slide, 0.0),
+            morph: self.morph + (1.0 - self.morph) * spring,
+            opacity: self.opacity + (1.0 - self.opacity) * (t / 0.32).min(1.0),
+            dock: slide(self.dock, 0.05),
+            shelf: slide(self.shelf, 0.07),
+        }
+    }
+}
+
 struct Motion {
     open: bool,
-    progress: f32,
+    pose: Pose,
+    from: Pose,
+    started: Instant,
+    duration: Duration,
     reduce_motion: bool,
     power_saving: bool,
     last_frame: Instant,
@@ -1261,7 +1341,10 @@ impl Motion {
     fn new(now: Instant, open: bool, power_saving: bool) -> Self {
         Self {
             open,
-            progress: 0.0,
+            pose: Pose::HIDDEN,
+            from: Pose::HIDDEN,
+            started: now,
+            duration: if open { ENTER } else { Duration::ZERO },
             reduce_motion: platform::reduce_motion(),
             power_saving,
             last_frame: now,
@@ -1269,15 +1352,33 @@ impl Motion {
         }
     }
 
-    fn advance(&mut self, now: Instant) {
-        let elapsed = now.saturating_duration_since(self.last_frame).as_secs_f32();
-        self.last_frame = now;
-        if self.reduce_motion {
-            self.progress = f32::from(self.open);
-        } else if self.open {
-            self.progress = (self.progress + elapsed / 0.36).min(1.0);
+    fn retarget(&mut self, open: bool, now: Instant) {
+        self.advance(now);
+        self.open = open;
+        self.from = self.pose;
+        self.started = now;
+        self.last_activity = now;
+        let distance = if open {
+            1.0 - self.from.slide.min(self.from.shelf)
         } else {
-            self.progress = (self.progress - elapsed / 0.24).max(0.0);
+            self.from.morph.max(self.from.opacity).min(1.0)
+        };
+        self.duration = (if open { ENTER } else { EXIT }).mul_f32(distance.sqrt());
+        self.advance(now);
+    }
+
+    fn finish(&mut self) {
+        self.duration = Duration::ZERO;
+        self.pose = if self.open { Pose::SHOWN } else { Pose::HIDDEN };
+    }
+
+    fn advance(&mut self, now: Instant) {
+        self.last_frame = now;
+        let elapsed = now.saturating_duration_since(self.started);
+        if self.reduce_motion || elapsed >= self.duration {
+            self.finish();
+        } else {
+            self.pose = self.from.transition(self.open, elapsed.div_duration_f32(self.duration));
         }
     }
 
@@ -1302,42 +1403,67 @@ impl Motion {
     fn repaint_delay(&self, active: bool, dragging: bool) -> Option<Duration> {
         if !active {
             None
-        } else if self.progress != f32::from(self.open) || dragging {
-            Some(INTERACTIVE_REPAINT)
+        } else if !self.duration.is_zero() || dragging {
+            Some(if self.power_saving {
+                POWER_REPAINT
+            } else {
+                INTERACTIVE_REPAINT
+            })
         } else {
             self.micro_animations().then_some(IDLE_REPAINT)
         }
     }
+}
 
-    fn delayed(&self, delay: f32) -> f32 {
-        ((self.progress - delay) / (1.0 - delay)).clamp(0.0, 1.0)
+#[cfg(test)]
+#[test]
+fn launcher_reverses_from_the_visible_pose_and_exits_without_bouncing() {
+    let start = Instant::now();
+    let mut motion = Motion::new(start, true, false);
+    motion.reduce_motion = false;
+    let turn = start + ENTER * 2 / 3;
+    motion.advance(turn);
+    let opening = motion.pose;
+    assert!(opening.morph > 1.0 && opening.morph < 1.03);
+    motion.retarget(false, turn);
+    assert_eq!(motion.pose, opening);
+    let reverse = turn + EXIT / 2;
+    motion.advance(reverse);
+    let closing = motion.pose;
+    assert!(closing.morph < 0.5 && closing.slide < 0.5 && closing.slide > 0.0);
+    motion.retarget(true, reverse);
+    assert_eq!(motion.pose, closing);
+    motion.advance(reverse + ENTER);
+    assert_eq!(motion.pose, Pose::SHOWN);
+    motion.retarget(false, reverse + ENTER);
+    let mut previous = motion.pose;
+    for ms in 1..=EXIT.as_millis() as u64 {
+        motion.advance(reverse + ENTER + Duration::from_millis(ms));
+        let p = motion.pose;
+        assert!(p.slide < previous.slide && p.morph < previous.morph);
+        assert!(p.dock < previous.dock && p.shelf < previous.shelf);
+        assert!(p.opacity < previous.opacity);
+        previous = p;
     }
+    assert_eq!(motion.pose, Pose::HIDDEN);
+}
 
-    /// Monotonic ease-out quartic curve for screen-edge slides (never overshoots off the bezel).
-    fn slide(&self, delay: f32) -> f32 {
-        let t = self.delayed(delay);
-        1.0 - (1.0 - t).powi(4)
-    }
-
-    /// Dynamic Island spring-overshoot curve for center capsule morphing.
-    fn spring(&self, delay: f32) -> f32 {
-        let t = self.delayed(delay);
-        if t <= 0.0 {
-            return 0.0;
-        }
-        if t >= 1.0 {
-            return 1.0;
-        }
-        let c1 = 1.25_f32;
-        let c3 = c1 + 1.0;
-        1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
-    }
-
-    /// Ramps opacity early so edge windows appear solid while gliding in from outside the screen.
-    fn opacity(&self, delay: f32) -> f32 {
-        let t = (self.delayed(delay) / 0.32).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    }
+#[cfg(test)]
+#[test]
+fn capture_and_reduced_motion_do_not_wait_for_transitions() {
+    let start = Instant::now();
+    let mut motion = Motion::new(start, true, false);
+    motion.reduce_motion = false;
+    motion.retarget(false, start + ENTER / 2);
+    motion.finish();
+    motion.advance(start + ENTER / 2);
+    assert_eq!(motion.pose, Pose::HIDDEN);
+    motion.reduce_motion = true;
+    motion.retarget(true, start + ENTER);
+    assert_eq!(motion.pose, Pose::SHOWN);
+    assert_eq!(motion.repaint_delay(true, false), None);
+    motion.retarget(false, start + ENTER);
+    assert_eq!(motion.pose, Pose::HIDDEN);
 }
 
 #[cfg(test)]
@@ -1346,7 +1472,7 @@ fn repaint_slows_only_while_settled() {
     let mut motion = Motion::new(Instant::now(), true, false);
     motion.reduce_motion = false;
     assert_eq!(motion.repaint_delay(true, false), Some(INTERACTIVE_REPAINT));
-    motion.progress = 1.0;
+    motion.advance(motion.started + ENTER);
     assert_eq!(motion.repaint_delay(true, false), Some(IDLE_REPAINT));
     motion.advance(motion.last_activity + ANIMATION_TIMEOUT);
     assert!(motion.idle());
@@ -1360,9 +1486,9 @@ fn repaint_slows_only_while_settled() {
     motion.power_saving = true;
     assert_eq!(motion.animation_mode(), AnimationMode::PowerSaving);
     assert_eq!(motion.repaint_delay(true, false), None);
-    assert_eq!(motion.repaint_delay(true, true), Some(INTERACTIVE_REPAINT));
-    motion.open = false;
-    assert_eq!(motion.repaint_delay(true, false), Some(INTERACTIVE_REPAINT));
-    motion.progress = 0.0;
+    assert_eq!(motion.repaint_delay(true, true), Some(POWER_REPAINT));
+    motion.retarget(false, motion.last_frame);
+    assert_eq!(motion.repaint_delay(true, false), Some(POWER_REPAINT));
+    motion.advance(motion.started + EXIT);
     assert_eq!(motion.repaint_delay(false, false), None);
 }

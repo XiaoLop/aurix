@@ -6,18 +6,25 @@ use eframe::egui::{
 };
 
 pub(super) fn load_logo(ctx: &Context) -> TextureHandle {
+    // The palette and Dock share a texture manager even across immediate viewports.
+    let id = egui::Id::new("aurix-logo-texture");
+    if let Some(texture) = ctx.data(|data| data.get_temp::<TextureHandle>(id)) {
+        return texture;
+    }
     let image = image::load_from_memory(include_bytes!("../../assets/logo.png"))
         .expect("invalid embedded AURIX logo")
         .thumbnail(112, 112)
         .into_rgba8();
-    ctx.load_texture(
+    let texture = ctx.load_texture(
         "AURIX logo",
         egui::ColorImage::from_rgba_unmultiplied(
             [image.width() as usize, image.height() as usize],
             image.as_raw(),
         ),
         egui::TextureOptions::LINEAR,
-    )
+    );
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    texture
 }
 
 pub(super) fn edge_surface<T>(
@@ -90,6 +97,31 @@ pub(super) fn pill_button(
     selected: bool,
     radius: u8,
 ) -> Response {
+    if selected {
+        pill_selection(ui.painter(), rect, radius);
+    }
+    pill_interact(ui, rect, name, enabled, selected, radius)
+}
+
+pub(super) fn pill_selection(painter: &Painter, rect: Rect, radius: u8) {
+    painter.rect(
+        rect,
+        radius,
+        ISLAND_ACTIVE,
+        Stroke::new(1.0_f32, MINT.gamma_multiply(0.14)),
+        StrokeKind::Inside,
+    );
+}
+
+/// Allow a list to paint its moving highlight below all text without moving hit targets.
+pub(super) fn pill_interact(
+    ui: &mut Ui,
+    rect: Rect,
+    name: &str,
+    enabled: bool,
+    selected: bool,
+    radius: u8,
+) -> Response {
     let id = ui.id().with(name);
     let sense = if enabled {
         Sense::click_and_drag()
@@ -101,15 +133,7 @@ pub(super) fn pill_button(
     let hover_t = ui
         .ctx()
         .animate_bool_responsive(id.with("hover"), response.hovered() && !selected);
-    if selected {
-        ui.painter().rect(
-            rect,
-            radius,
-            ISLAND_ACTIVE,
-            Stroke::new(1.0_f32, MINT.gamma_multiply(0.14)),
-            StrokeKind::Inside,
-        );
-    } else if hover_t > 0.01 {
+    if !selected && hover_t > 0.01 {
         ui.painter()
             .rect_filled(rect, radius, ISLAND_HOVER.gamma_multiply(hover_t));
     }

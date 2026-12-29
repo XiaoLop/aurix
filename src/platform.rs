@@ -56,7 +56,8 @@ mod tray;
 mod windows_entries;
 use app_drop::AppDropTarget;
 pub use app_drop::AppDrops;
-pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget, matching_apps};
+pub use app_index::{AppIndex, IndexedApp, PowerAction, SearchTarget};
+pub(crate) use app_index::ranked_indices;
 pub(super) use capture::{
     Capture, CaptureOutput, PinnedCapture, copy_image, copy_image_async, take_copy_errors,
 };

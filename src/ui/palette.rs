@@ -1,11 +1,14 @@
 mod app_icons;
 mod commands;
 mod feedback;
+mod list_motion;
 mod plugin_panel;
 mod responsive;
 mod search_templates;
 
-use super::widgets::{Icon, icon, label, load_logo, menu_style, pill_button};
+use super::widgets::{
+    Icon, icon, label, load_logo, menu_style, pill_button, pill_interact, pill_selection,
+};
 use super::{
     Action, CORAL, CYAN, CaptureMode, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_SURFACE, ImageAction,
     MINT, MUTED, RIM, RIM_SOFT, TEXT,
@@ -28,7 +31,7 @@ use crate::{
     AnimationMode,
     platform::{
         IndexedApp, LaunchError, PowerAction, RunningWindow, SearchTarget,
-        WindowContext, WindowTarget, matching_apps,
+        WindowContext, WindowTarget, ranked_indices,
     },
     plugins::{Attachment, Command, CommandId, Registry, Trigger},
     storage::search_usage::{SearchUsage, timestamp},
@@ -292,6 +295,49 @@ struct PendingWeb {
     ready: std::sync::mpsc::Receiver<()>,
 }
 
+/// The strong reference makes slice identity unambiguous even if an index refresh
+/// replaces every app with a same-length list while the launcher is hidden.
+struct RankedApps {
+    source: Arc<[IndexedApp]>,
+    query: String,
+    indices: Vec<usize>,
+    ranked_at: u64,
+}
+
+#[derive(Default)]
+struct ListKeys {
+    up: usize,
+    down: usize,
+    enter: bool,
+}
+
+impl ListKeys {
+    fn consume(input: &mut egui::InputState, has_rows: bool) -> Self {
+        // A hotkey, the first characters, navigation and Enter may share one frame.
+        // Leave Tab available to normal focus traversal when the search is empty.
+        let editing = input.events.iter().any(|event| {
+            matches!(event,
+                egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut
+                    | egui::Event::Key { key: Key::Backspace | Key::Delete, pressed: true, .. }
+            )
+        });
+        if !has_rows && !editing {
+            return Self::default();
+        }
+        Self {
+            up: input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp)
+                + input.count_and_consume_key(Modifiers::SHIFT, Key::Tab),
+            down: input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown)
+                + input.count_and_consume_key(Modifiers::NONE, Key::Tab),
+            enter: input.consume_key(Modifiers::NONE, Key::Enter),
+        }
+    }
+
+    fn moved(&self) -> bool {
+        self.up != 0 || self.down != 0
+    }
+}
+
 #[derive(Default)]
 pub struct Palette {
     pending_web: Vec<PendingWeb>,
@@ -306,20 +352,27 @@ pub struct Palette {
     selected_key: Option<ResultKey>,
     first_visible: usize,
     wheel_remainder: f32,
+    list_motion: list_motion::ListMotion,
     composing: bool,
     viewport_height: f32,
     commands: Commands,
     responsive: ResponsiveCommands,
     editing_preview: bool,
     app_icons: AppIcons,
+    ranked_apps: Option<RankedApps>,
     usage: SearchUsage,
     search_templates: SearchTemplates,
-    running_windows: Vec<RunningWindow>,
+    running_windows: Arc<[RunningWindow]>,
     logo: Option<egui::TextureHandle>,
     help_open: bool,
 }
 
 impl Palette {
+    pub(crate) fn drag_icon(&mut self, target: &SearchTarget) -> Option<egui::TextureId> {
+        // The result and its drag viewport share the same asynchronous icon cache.
+        self.app_icons.get(target)
+    }
+
     pub fn sync_plugins(&mut self, registry: &Registry, ctx: &Context) {
         self.commands.sync_plugins(registry, ctx);
     }
@@ -384,6 +437,7 @@ impl Palette {
     }
 
     pub fn load_usage(&mut self, path: &Path) {
+        self.ranked_apps = None;
         match SearchUsage::open(path) {
             Ok(usage) => self.usage = usage,
             Err(error) => eprintln!("[搜索] {error}"),
@@ -393,19 +447,21 @@ impl Palette {
     pub fn search_settings(&mut self, ui: &mut egui::Ui, apps: &[crate::platform::IndexedApp]) {
         ui.collapsing("应用搜索学习", |ui| {
             ui.label("重置将清除应用选择次数与关键词偏好，保留插件记录。");
-            if ui.button("清空应用搜索学习").clicked()
-                && let Err(e) = self.usage.reset_apps(None)
-            {
-                self.commands.set_notice(e.to_string());
+            if ui.button("清空应用搜索学习").clicked() {
+                self.ranked_apps = None;
+                if let Err(e) = self.usage.reset_apps(None) {
+                    self.commands.set_notice(e.to_string());
+                }
             }
             for a in apps {
                 let k = a.target.usage_key();
                 if self.usage.learned(&k) {
                     ui.horizontal(|ui| {
-                        if ui.button("重置").clicked()
-                            && let Err(e) = self.usage.reset_apps(Some(&k))
-                        {
-                            self.commands.set_notice(e.to_string());
+                        if ui.button("重置").clicked() {
+                            self.ranked_apps = None;
+                            if let Err(e) = self.usage.reset_apps(Some(&k)) {
+                                self.commands.set_notice(e.to_string());
+                            }
                         }
                         ui.label(&a.name);
                     });
@@ -415,6 +471,7 @@ impl Palette {
     }
 
     pub fn record_app_launch(&mut self, target: &SearchTarget) {
+        self.ranked_apps = None;
         if !matches!(target, SearchTarget::Power(_))
             && let Err(e) = self
                 .usage
@@ -449,13 +506,18 @@ impl Palette {
     }
 
     pub fn set_running_windows(&mut self, windows: Vec<RunningWindow>) {
-        self.running_windows = windows;
+        self.running_windows = windows.into();
+    }
+
+    pub fn running_windows(&self) -> &[RunningWindow] {
+        &self.running_windows
     }
 
     pub fn finish_command(&mut self, registry: &Registry, ctx: &Context) {
         self.draft = None;
         self.commands.finish(registry, ctx);
         self.query.clear();
+        self.ranked_apps = None;
         self.select_query = false;
         self.selected = 0;
         self.selected_key = None;
@@ -780,6 +842,86 @@ impl Palette {
         );
     }
 
+    fn candidates<'a>(
+        &self,
+        registry: &'a Registry,
+        apps: &'a [IndexedApp],
+        windows: &'a [RunningWindow],
+    ) -> Vec<Candidate<'a>> {
+        if self.commands.has_panel() {
+            return Vec::new();
+        }
+        if let Some(query) = self.active_window_query() {
+            let query = query.to_lowercase();
+            let matches: Vec<_> = windows
+                .iter()
+                .filter(|window| window.matches(&query))
+                .map(Candidate::Window)
+                .collect();
+            if matches.is_empty() {
+                return vec![Candidate::EmptyWindows];
+            }
+            return matches;
+        }
+        self.results(registry, apps)
+    }
+
+    fn keyboard_choice<'a>(
+        &mut self,
+        keys: &ListKeys,
+        candidates: &'a [Candidate<'a>],
+        edited: bool,
+    ) -> Option<&'a Candidate<'a>> {
+        let count = candidates.len();
+        if count == 0 {
+            return None;
+        }
+        let selected = if edited {
+            self.selected_key.as_ref()
+                .and_then(|key| candidates.iter().position(|item| item.has_key(key)))
+                .unwrap_or(0)
+        } else {
+            self.selected
+        };
+        let index = (selected + count + keys.down % count - keys.up % count) % count;
+        if keys.moved() {
+            self.selected_key = Some(candidates[index].key());
+            self.editing_preview = false;
+        }
+        if !edited {
+            // The previous results are still painted this pass; don't index them with
+            // a selection belonging to the edited query.
+            self.selected = index;
+        }
+        if !keys.enter || self.editing_preview || (edited && self.responsive.pending()) {
+            return None;
+        }
+        Some(&candidates[index])
+    }
+
+    fn fill_prefix(&mut self, ctx: &Context, prefix: &str) {
+        self.query = format!("{prefix} ");
+        self.commands.invalidate_result();
+        self.selected = 0;
+        self.selected_key = None;
+        self.first_visible = 0;
+        self.wheel_remainder = 0.0;
+        let input_id = Id::new(SEARCH_INPUT_ID);
+        ctx.memory_mut(|memory| memory.request_focus(input_id));
+        if let Some(mut state) = egui::TextEdit::load_state(ctx, input_id) {
+            let end = egui::text::CCursor::new(self.query.chars().count());
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+            state.store(ctx, input_id);
+        }
+        ctx.request_repaint();
+    }
+
+    fn preview_enabled(&self, enabled: bool) -> bool {
+        enabled && !self.composing && !self.commands.has_panel()
+            && self.active_window_query().is_none()
+            && !(self.commands.attachments().is_empty() && slash_guide_query(&self.query).is_some())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -816,17 +958,10 @@ impl Palette {
         let ime_blocks_navigation = self.ime_blocks_navigation(ctx, enabled);
         let query_editor = self.commands.query_editor();
         let showing_panel = self.commands.has_panel();
-        let window_query = self.active_window_query().map(str::to_lowercase);
-        let slash_guide = !showing_panel
-            && self.commands.attachments().is_empty()
-            && slash_guide_query(&self.query).is_some();
+        let window_search = self.active_window_query().is_some();
+        let preview = self.preview_enabled(enabled);
         self.responsive.update(
-            (enabled
-                && !self.composing
-                && !showing_panel
-                && window_query.is_none()
-                && !slash_guide)
-                .then_some(self.query.as_str()),
+            preview.then_some(self.query.as_str()),
             &self.commands,
             registry,
             ctx,
@@ -853,6 +988,8 @@ impl Palette {
             self.query = self.draft.take().unwrap();
         }
         let enabled = enabled && self.pending_file.is_none();
+        let windows = Arc::clone(&self.running_windows);
+        let mut prefill_prefix = None;
         let mut action = None;
         let action = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -860,23 +997,7 @@ impl Palette {
                 ui.set_opacity(opacity);
                 let bounds = ui.max_rect();
 
-                let results = if showing_panel {
-                    Vec::new()
-                } else if let Some(query) = &window_query {
-                    let matches: Vec<_> = self
-                        .running_windows
-                        .iter()
-                        .filter(|window| window.matches(query))
-                        .map(Candidate::Window)
-                        .collect();
-                    if matches.is_empty() {
-                        vec![Candidate::EmptyWindows]
-                    } else {
-                        matches
-                    }
-                } else {
-                    self.results(registry, apps)
-                };
+                let results = self.candidates(registry, apps, &windows);
                 let show_list = !results.is_empty();
                 let selected = self
                     .selected_key
@@ -897,7 +1018,11 @@ impl Palette {
                     0.0
                 };
                 let help_height = if self.help_open { HELP_HEIGHT } else { 0.0 };
-                let base_height = Self::target_height(results.len()) + help_height + feedback_height;
+                let animate_list = enabled && !showing_panel && animation_mode != AnimationMode::Reduced;
+                let reserved_rows = self.list_motion.rows(
+                    ctx, results.len(), animate_list && !self.query.is_empty() && banner.is_none(),
+                );
+                let base_height = Self::target_height(reserved_rows) + help_height + feedback_height;
 
                 let anim_time = if animation_mode == AnimationMode::Reduced {
                     0.
@@ -905,8 +1030,8 @@ impl Palette {
                     aurix_plugin_sdk::theme::PANEL_MS as f32 / 1000.
                 };
                 let target_h = base_height + task_height + task_padding;
-                let panel_h =
-                    ctx.animate_value_with_time(Id::new("palette-height"), target_h, anim_time);
+                let animated_h = ctx.animate_value_with_time(Id::new("palette-height"), target_h, anim_time);
+                let panel_h = if anim_time == 0. { target_h } else { animated_h };
                 // Keep transparent space outside the island from covering windows behind it.
                 self.viewport_height = (target_h.max(panel_h) + 20.0).ceil();
                 let list_alpha =
@@ -940,7 +1065,9 @@ impl Palette {
                 );
 
                 let input_id = Id::new(SEARCH_INPUT_ID);
-                if enabled && let Some(Candidate::File(f, Op::Result)) = results.get(self.selected) {
+                if enabled && !ime_blocks_navigation
+                    && let Some(Candidate::File(f, Op::Result)) = results.get(self.selected)
+                {
                     let selection = egui::TextEdit::load_state(ctx, input_id)
                         .and_then(|s| s.cursor.char_range())
                         .is_some_and(|r| !r.is_empty());
@@ -1036,7 +1163,7 @@ impl Palette {
                             let input_right_inset = if has_query { 38.0 } else { 12.0 };
 
                             let mut inputs_changed = false;
-                            if enabled && has_attachments && self.query.is_empty() {
+                            if enabled && !ime_blocks_navigation && has_attachments && self.query.is_empty() {
                                 let backspace = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace));
                                 if backspace {
                                     inputs_changed |= self.commands.pop_attachment();
@@ -1046,8 +1173,21 @@ impl Palette {
 
                             let mut chips_w = 0.0_f32;
                             let mut chip_rm = None;
-                            let mut help_has_focus = false;
                             let mut help_clicked = false;
+                            let search_focused = focus || self.select_query || ctx.memory(|memory| {
+                                memory.focused().is_none() || memory.has_focus(input_id)
+                            });
+                            let navigate = enabled && !showing_panel && !ime_blocks_navigation && search_focused;
+                            let keys = if navigate {
+                                ctx.input_mut(|input| ListKeys::consume(input, show_list))
+                            } else {
+                                ListKeys::default()
+                            };
+                            if keys.moved() {
+                                // egui queues focus traversal at begin_pass, before we can consume Tab.
+                                // Cancel it only when the results have claimed the navigation key.
+                                body_ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+                            }
 
                             if visible_body {
                                 let bp = body_ui.painter().clone();
@@ -1071,7 +1211,6 @@ impl Palette {
                                     12.0,
                                     if self.help_open { MINT } else { MUTED },
                                 );
-                                help_has_focus = help.has_focus();
                                 help_clicked = help.clicked();
                                 if help_clicked {
                                     self.help_open = !self.help_open;
@@ -1153,24 +1292,6 @@ impl Palette {
                                 chips_w = 26.0 + galley_w + 22.0;
                             }
 
-                            let keys = if enabled
-                                && show_list
-                                && !ime_blocks_navigation
-                                && !help_has_focus
-                            {
-                                ctx.input_mut(|input| {
-                                    (
-                                        input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp)
-                                            + input.count_and_consume_key(Modifiers::SHIFT, Key::Tab),
-                                        input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown)
-                                            + input.count_and_consume_key(Modifiers::NONE, Key::Tab),
-                                        input.consume_key(Modifiers::NONE, Key::Enter),
-                                    )
-                                })
-                            } else {
-                                (0, 0, false)
-                            };
-
                             if let Some(index) = chip_rm {
                                 inputs_changed |= self.commands.remove_attachment(index);
                                 ctx.request_repaint();
@@ -1186,7 +1307,7 @@ impl Palette {
 
                             let hint_text = if let Some(editor) = query_editor {
                                 egui::RichText::new(editor.hint).color(DIM)
-                            } else if window_query.is_some() {
+                            } else if window_search {
                                 egui::RichText::new("搜索运行窗口…").color(DIM)
                             } else if has_attachments {
                                 egui::RichText::new("搜索").color(DIM)
@@ -1194,6 +1315,9 @@ impl Palette {
                                 egui::RichText::new("搜索应用、文件或命令…").color(DIM)
                             };
 
+                            if enabled && (focus || help_clicked) {
+                                body_ui.memory_mut(|memory| memory.request_focus(input_id));
+                            }
                             if enabled && std::mem::take(&mut self.select_query) {
                                 let mut state = egui::TextEdit::load_state(ctx, input_id).unwrap_or_default();
                                 state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
@@ -1225,10 +1349,7 @@ impl Palette {
                                     .text_color(TEXT)
                                     .hint_text(hint_text),
                             );
-                            if (focus || help_clicked) && enabled {
-                                input.request_focus();
-                            }
-                            if enabled && show_list && !ime_blocks_navigation && !help_has_focus {
+                            if navigate && show_list {
                                 body_ui.memory_mut(|memory| {
                                     memory.set_focus_lock_filter(
                                         input_id,
@@ -1300,6 +1421,32 @@ impl Palette {
                                 ctx.request_repaint();
                             }
 
+                            // Keyboard actions must work before either the island or the rows are visible.
+                            if inputs_changed {
+                                action = None;
+                            }
+                            if (keys.moved() || keys.enter) && (!inputs_changed || input.changed()) {
+                                let fresh;
+                                let candidates = if inputs_changed {
+                                    // TextEdit can accept the final character and Enter in the same frame.
+                                    // Invalidate old previews before looking up the new query; never queue Enter.
+                                    let preview = self.preview_enabled(enabled);
+                                    self.responsive.update(
+                                        preview.then_some(self.query.as_str()), &self.commands, registry, ctx,
+                                    );
+                                    fresh = self.candidates(registry, apps, &windows);
+                                    &fresh
+                                } else {
+                                    &results
+                                };
+                                if let Some(choice) = self.keyboard_choice(&keys, candidates, inputs_changed) {
+                                    prefill_prefix = choice.prefill_prefix().map(str::to_owned);
+                                    if prefill_prefix.is_none() {
+                                        action = choice.action(&self.query);
+                                    }
+                                }
+                            }
+
                             if visible_body && show_list && list_alpha > 0.02 {
                                 let footer_y =
                                     island.top() + base_height - FOOTER_HEIGHT;
@@ -1320,10 +1467,7 @@ impl Palette {
                                                 let rp = rows_ui.painter().clone();
                                                 let count = results.len();
                                                 let previous_selection = self.selected;
-                                                self.selected =
-                                                    (self.selected + count + keys.1 % count
-                                                        - keys.0 % count)
-                                                        % count;
+                                                let previous_page = self.first_visible;
                                                 let rows = Rect::from_min_size(
                                                     pos2(
                                                         island.left() + 16.0,
@@ -1341,19 +1485,9 @@ impl Palette {
                                                     rows_ui, rows, count, enabled && !inputs_changed,
                                                     &mut self.selected, &mut self.first_visible, &mut self.wheel_remainder,
                                                 );
-                                                let mut prefill_prefix = None;
-                                                if !inputs_changed {
-                                                    if self.selected != previous_selection || keys.0 != 0 || keys.1 != 0 {
-                                                        self.selected_key = Some(results[self.selected].key());
-                                                        self.editing_preview = false;
-                                                    }
-                                                    if keys.2 && !self.editing_preview {
-                                                        if let Some(prefix) = results[self.selected].prefill_prefix() {
-                                                            prefill_prefix = Some(prefix);
-                                                        } else {
-                                                            action = results[self.selected].action(&self.query);
-                                                        }
-                                                    }
+                                                if !inputs_changed && self.selected != previous_selection {
+                                                    self.selected_key = Some(results[self.selected].key());
+                                                    self.editing_preview = false;
                                                 }
                                                 let first_visible = self.first_visible;
                                                 let row_width = if count > VISIBLE_RESULTS {
@@ -1361,6 +1495,16 @@ impl Palette {
                                                 } else {
                                                     rows.width()
                                                 };
+                                                let offset = self.list_motion.highlight_y(
+                                                    ctx, self.selected - first_visible,
+                                                    animate_list && !inputs_changed && previous_page == first_visible,
+                                                );
+                                                if !matches!(results[self.selected], Candidate::Responsive(_, Err(_))) {
+                                                    let highlight = Rect::from_min_size(
+                                                        rows.min + vec2(0., offset), vec2(row_width, ROW_HEIGHT),
+                                                    );
+                                                    pill_selection(&rp, highlight, 10);
+                                                }
                                                 for (row_index, result) in results
                                                     .iter()
                                                     .skip(first_visible)
@@ -1388,15 +1532,19 @@ impl Palette {
                                                     let selected = self.selected == index;
                                                     let response = rows_ui
                                                         .push_id(result.key(), |ui| {
-                                                            pill_button(
+                                                            let response = pill_interact(
                                                                 ui,
                                                                 row,
                                                                 &name,
                                                                 enabled && !inputs_changed,
                                                                 selected && !preview_error,
                                                                 10,
-                                                            )
-                                                            .on_hover_text(description.as_ref())
+                                                            );
+                                                            if response.dragged() {
+                                                                response
+                                                            } else {
+                                                                response.on_hover_text(description.as_ref())
+                                                            }
                                                         })
                                                         .inner;
                                                     if preview_error {
@@ -1424,7 +1572,7 @@ impl Palette {
                                                             input.request_focus();
                                                         }
                                                         if let Some(prefix) = result.prefill_prefix() {
-                                                            prefill_prefix = Some(prefix);
+                                                            prefill_prefix = Some(prefix.to_owned());
                                                         } else {
                                                             action = result.action(&self.query);
                                                         }
@@ -1483,30 +1631,6 @@ impl Palette {
                                                         result,
                                                     );
                                                 }
-                                                if let Some(prefix) = prefill_prefix {
-                                                    self.query = format!("{prefix} ");
-                                                    self.commands.invalidate_result();
-                                                    self.selected = 0;
-                                                    self.selected_key = None;
-                                                    self.first_visible = 0;
-                                                    self.wheel_remainder = 0.0;
-                                                    inputs_changed = true;
-                                                    rows_ui.memory_mut(|memory| {
-                                                        memory.request_focus(input_id);
-                                                    });
-                                                    if let Some(mut state) =
-                                                        egui::TextEdit::load_state(ctx, input_id)
-                                                    {
-                                                        let end = egui::text::CCursor::new(
-                                                            self.query.chars().count(),
-                                                        );
-                                                        state.cursor.set_char_range(Some(
-                                                            egui::text::CCursorRange::one(end),
-                                                        ));
-                                                        state.store(ctx, input_id);
-                                                    }
-                                                    ctx.request_repaint();
-                                                }
                                             },
                                         );
 
@@ -1517,8 +1641,11 @@ impl Palette {
                                             footer_y,
                                             Stroke::new(1.0_f32, RIM_SOFT),
                                         );
-                                        let action = match &results[self.selected] {
+                                        let selected = &results[self.selected];
+                                        let action = match selected {
                                             _ if self.editing_preview => None,
+                                            Candidate::App(_) => Some("启动"),
+                                            Candidate::File(_, op) => Some(op.title()),
                                             Candidate::Responsive(_, Ok(_)) => Some("复制结果"),
                                             item if item.prefill_prefix().is_some() => Some("填入命令"),
                                             Candidate::Responsive(_, Err(_))
@@ -1532,17 +1659,26 @@ impl Palette {
                                         } else {
                                             format!("{} / {}", self.selected + 1, results.len())
                                         };
-                                        label(&lp, center, Align2::LEFT_CENTER, &status, 12.0, MUTED);
+                                        let status_rect = lp.text(center, Align2::LEFT_CENTER, &status, FontId::proportional(12.), MUTED);
                                         let mut right = island.right() - 20.0;
-                                        for (key, hint) in [("Esc", Some("隐藏")), ("Enter", action), ("↑ ↓ / Tab", Some("切换"))] {
+                                        let hints = if matches!(selected, Candidate::File(_, Op::Result)) {
+                                            [("Enter", action), ("Ctrl+Enter", Some("定位")), ("Ctrl+C", Some("复制路径"))]
+                                        } else {
+                                            let escape = if self.draft.is_some() { "返回搜索" } else { "隐藏" };
+                                            [("Esc", Some(escape)), ("Enter", action), ("↑ ↓ / Tab", Some("切换"))]
+                                        };
+                                        for (key, hint) in hints {
                                             if let Some(hint) = hint {
-                                                right = footer_hint(&lp, pos2(right, center.y), key, hint);
+                                                let Some(next) = footer_hint(
+                                                    &lp, pos2(right, center.y), status_rect.right() + 8., key, hint,
+                                                ) else { break };
+                                                right = next;
                                             }
                                         }
                                     },
                                 );
                             }
-                            if visible_body && task_height > 0.0 {
+                            if (visible_body || copy_enter) && task_height > 0.0 {
                                 let rect = Rect::from_min_size(
                                     pos2(
                                         island.left() + 16.0,
@@ -1554,7 +1690,7 @@ impl Palette {
                                     .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
                                         ui.set_clip_rect(rect.intersect(body_rect));
                                         self.commands.draw_task(ui, registry, FrameInput {
-                                            enabled: enabled && body_alpha > 0.6,
+                                            enabled: enabled && (body_alpha > 0.6 || copy_enter),
                                             committed,
                                             enter: copy_enter && !inputs_changed,
                                         })
@@ -1579,6 +1715,9 @@ impl Palette {
                 hide_clicked.then_some(Action::Hide).or(action)
             })
             .inner;
+        if let Some(prefix) = prefill_prefix {
+            self.fill_prefix(ctx, &prefix);
+        }
         self.app_icons.load_requested(ctx);
         // Apply edits first so a completion received in this frame cannot erase new input.
         if self.commands.poll(registry, ctx) && enabled && action.is_none() {
@@ -1630,6 +1769,37 @@ impl Palette {
             ui.close();
         });
     }
+    fn rank_apps(&self, apps: &[IndexedApp], now: u64) -> Vec<usize> {
+        let preference = self.usage.preferences(&SearchUsage::query_key(&self.query), now);
+        ranked_indices(apps, &self.query, |target| {
+            let key = target.usage_key();
+            self.usage.boost(&key, now) + preference(&key)
+        })
+    }
+
+    pub fn sync_app_snapshot(&mut self, apps: &Arc<[IndexedApp]>) {
+        if self.query.trim().is_empty() || self.commands.has_panel()
+            || !self.commands.attachments().is_empty() || self.active_window_query().is_some()
+            || slash_guide_query(&self.query).is_some()
+        {
+            self.ranked_apps = None;
+            return;
+        }
+        let now = timestamp();
+        if self.ranked_apps.as_ref().is_some_and(|cached| {
+            Arc::ptr_eq(&cached.source, apps) && cached.query == self.query
+                && now.saturating_sub(cached.ranked_at) < 60
+        }) {
+            return;
+        }
+        self.ranked_apps = Some(RankedApps {
+            source: apps.clone(),
+            query: self.query.clone(),
+            indices: self.rank_apps(apps, now),
+            ranked_at: now,
+        });
+    }
+
     fn results<'a>(&self, registry: &'a Registry, apps: &'a [IndexedApp]) -> Vec<Candidate<'a>> {
         let attachments = self.commands.attachments();
         if attachments.is_empty()
@@ -1639,7 +1809,6 @@ impl Palette {
         }
         let mut commands =
             registry.matching(&self.query, &attachments, self.commands.window_context());
-        let now = timestamp();
         let normalized_query = self.query.trim().to_lowercase();
         commands.sort_by_cached_key(|c| {
             let key = c.id.usage_key();
@@ -1649,17 +1818,6 @@ impl Palette {
                 Reverse(self.usage.command_score(&key, c.keyword)),
             )
         });
-        let apps = if attachments.is_empty() {
-            let preference = self
-                .usage
-                .preferences(&SearchUsage::query_key(&self.query), now);
-            matching_apps(apps, &self.query, |target| {
-                let key = target.usage_key();
-                self.usage.boost(&key, now) + preference(&key)
-            })
-        } else {
-            Vec::new()
-        };
         let mut results = Vec::new();
         if attachments.is_empty() {
             let settings_query: String =
@@ -1730,7 +1888,18 @@ impl Palette {
             && !commands
                 .iter()
                 .any(|c| c.trigger == Trigger::Responsive || c.keyword.is_some());
-        results.extend(apps.into_iter().map(Candidate::App));
+        if attachments.is_empty() && !normalized_query.is_empty() {
+            let fresh;
+            let indices = match &self.ranked_apps {
+                Some(c) if c.query == self.query && std::ptr::eq(c.source.as_ref(), apps) => &c.indices,
+                _ => {
+                    // Same-frame typing + Enter must use the just-edited text.
+                    fresh = self.rank_apps(apps, timestamp());
+                    &fresh
+                }
+            };
+            results.extend(indices.iter().map(|&i| Candidate::App(&apps[i])));
+        }
         if show_files {
             results.extend(
                 self.files
@@ -1855,16 +2024,21 @@ fn draw_result_text(
     }
 }
 
-fn footer_hint(painter: &Painter, right: Pos2, key: &str, hint: &str) -> f32 {
+fn footer_hint(painter: &Painter, right: Pos2, min_x: f32, key: &str, hint: &str) -> Option<f32> {
     let font = FontId::proportional(12.0);
-    let text = painter.text(right, Align2::RIGHT_CENTER, hint, font.clone(), MUTED);
+    let text = painter.layout_no_wrap(hint.to_owned(), font.clone(), MUTED);
+    let text_rect = Align2::RIGHT_CENTER.anchor_size(right, text.size());
     let galley = painter.layout_no_wrap(key.to_owned(), font, TEXT);
     let rect = Align2::RIGHT_CENTER.anchor_size(
-        text.left_center() - vec2(6.0, 0.0), vec2(galley.size().x + 12.0, 20.0),
+        text_rect.left_center() - vec2(6.0, 0.0), vec2(galley.size().x + 12.0, 20.0),
     );
+    if rect.left() < min_x {
+        return None;
+    }
+    painter.galley(text_rect.min, text, MUTED);
     painter.rect(rect, 5, ISLAND_SURFACE, Stroke::new(1.0_f32, RIM), StrokeKind::Inside);
     painter.galley(rect.center() - galley.size() * 0.5, galley, TEXT);
-    rect.left() - 16.0
+    Some(rect.left() - 16.0)
 }
 
 fn window_query(query: &str) -> Option<&str> {
@@ -2437,6 +2611,62 @@ mod tests {
         assert!(palette.query.is_empty());
         assert!(palette.commands.attachments().is_empty());
         assert!(!palette.select_query);
+    }
+
+    #[test]
+    fn navigation_and_prefix_completion_work_before_the_first_visible_row() {
+        let registry = Registry::default();
+        let apps = ["Code A", "Code B"].map(|name| {
+            IndexedApp::new(name.to_owned(), format!("{name}.lnk").into())
+        });
+        for (query, events, expected) in [
+            ("Code", vec![key(Key::ArrowDown), key(Key::Enter)], Some(&apps[1].target)),
+            ("", vec![egui::Event::Text("Code".into()), key(Key::ArrowDown), key(Key::Enter)], Some(&apps[1].target)),
+            ("", vec![egui::Event::Text("Code".into()), key(Key::Tab), key(Key::Enter)], Some(&apps[1].target)),
+            ("/search", vec![key(Key::Enter)], None),
+        ] {
+            let ctx = Context::default();
+            let mut palette = Palette { query: query.into(), ..Default::default() };
+            let mut action = None;
+            let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
+                action = palette.draw(ctx, &registry, &apps, 0., 0., 0., true, true, AnimationMode::Normal);
+            });
+            assert!(palette.is_focused(&ctx), "lost focus for {:?}", palette.query);
+            if let Some(target) = expected {
+                assert!(matches!(action, Some(Action::OpenIndexedApp(ref app, _)) if app == target),
+                    "expected {target:?} for {:?}", palette.query);
+            } else {
+                assert!(action.is_none());
+                assert_eq!(palette.query, "/search ");
+            }
+        }
+    }
+
+    #[test]
+    fn enter_in_the_last_typing_frame_never_dispatches_the_previous_match() {
+        let registry = Registry::default();
+        let apps = ["Code", "Code Editor"].map(|name| {
+            IndexedApp::new(name.to_owned(), format!("{name}.lnk").into())
+        });
+        for (before, text, expected) in [
+            ("", "Code", Some(&apps[0].target)),
+            ("Code", " Editor", Some(&apps[1].target)),
+            ("Code", "zzz", None),
+        ] {
+            let ctx = Context::default();
+            let mut palette = Palette { query: before.into(), ..Default::default() };
+            // No warm-up frame: a hotkey and the first characters can arrive together.
+            let input = egui::RawInput {
+                events: vec![egui::Event::Text(text.into()), key(Key::Enter)],
+                ..Default::default()
+            };
+            let action = app_frame(&ctx, &mut palette, &registry, &apps, input);
+            assert_eq!(palette.query, format!("{before}{text}"));
+            match expected {
+                Some(target) => assert!(matches!(action, Some(Action::OpenIndexedApp(ref app, _)) if app == target)),
+                None => assert!(action.is_none()),
+            }
+        }
     }
 
     #[test]
@@ -3397,6 +3627,24 @@ mod tests {
 
         std::fs::remove_file(config).unwrap();
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn ranked_apps_are_reused_only_for_the_current_index_and_query() {
+        let registry = Registry::default();
+        let mut p = Palette { query: "Code".into(), ..Default::default() };
+        let original: Arc<[_]> = Arc::from([IndexedApp::new("Code".into(), "one.lnk".into())]);
+        let replacement: Arc<[_]> = Arc::from([IndexedApp::new("Notes".into(), "two.lnk".into())]);
+        p.sync_app_snapshot(&original);
+        assert_eq!(p.results(&registry, &original)[0].row().0, "Code");
+        assert!(p.results(&registry, &replacement).is_empty());
+        p.sync_app_snapshot(&replacement);
+        assert!(p.ranked_apps.as_ref().unwrap().indices.is_empty());
+        p.query = "Notes".into();
+        assert_eq!(p.results(&registry, &replacement)[0].row().0, "Notes");
+        p.sync_app_snapshot(&replacement);
+        p.record_app_launch(&replacement[0].target);
+        assert!(p.ranked_apps.is_none());
     }
 
     #[test]

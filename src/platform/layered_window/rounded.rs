@@ -198,8 +198,8 @@ mod tests {
             *surface = Surface::Layered(LayeredFrame::default());
             surface.paint(window, 16, [159, 100], |_| panic!("stale frame"));
             let present = |frame: &mut LayeredFrame| {
-                let bitmap = frame.0.insert(Bitmap::new(160, 100)?);
-                bitmap.present(window)
+                let bitmap = frame.0.insert(Bitmap::new(160, 128)?);
+                bitmap.present(window, size[1])
             };
             surface.paint(window, 16, size, present);
             assert!(layered());

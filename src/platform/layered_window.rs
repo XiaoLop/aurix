@@ -1,3 +1,6 @@
+mod side_frames;
+
+use side_frames::SideSurface;
 use std::{
     ffi::c_void,
     io, ptr, slice,
@@ -41,16 +44,21 @@ impl LayeredFrame {
         [width, height]: [u32; 2],
         gl: &glow::Context,
     ) -> io::Result<()> {
-        if self.0.as_ref().is_none_or(|b| b.size != [width, height]) {
-            self.0 = Some(Bitmap::new(width, height)?);
+        if self.0.as_ref().is_none_or(|b| b.size[0] != width || b.size[1] < height) {
+            // Keep the stride exact but grow in blocks to reuse the bitmap during resize.
+            let capacity = height.checked_next_multiple_of(64).unwrap_or(height);
+            self.0 = Some(Bitmap::new(width, capacity)?);
         }
         let bitmap = self.0.as_mut().unwrap();
-        bitmap.read(gl);
-        bitmap.present(window)
+        bitmap.read(gl, height);
+        bitmap.present(window, height)
     }
 }
 
-pub(crate) struct LayeredWindow(Arc<CallbackFn>);
+pub(crate) struct LayeredWindow {
+    callback: Arc<CallbackFn>,
+    side: Option<Arc<SideSurface>>,
+}
 
 impl LayeredWindow {
     pub fn new(window: HWND, preserve_style: bool) -> Self {
@@ -59,7 +67,11 @@ impl LayeredWindow {
         let frame = Mutex::new(LayeredFrame::default());
         let last_error = Mutex::new(None);
         let installed = Once::new();
-        Self(Arc::new(CallbackFn::new(move |info, painter| {
+        // Dock and Shelf use independent immediate viewports. The palette and ink
+        // toolbar must always submit their final (possibly transparent) frame.
+        let side = (!preserve_style).then(|| Arc::new(SideSurface::new(window)));
+        let surface = side.clone();
+        let callback = Arc::new(CallbackFn::new(move |info, painter| {
             let [width, height] = info.screen_size_px;
             if width == 0 || height == 0 {
                 return;
@@ -75,6 +87,9 @@ impl LayeredWindow {
                 *last_error = Some(message);
             } else {
                 *last_error = None;
+                if let Some(surface) = &surface {
+                    surface.presented([width, height]);
+                }
                 if preserve_style {
                     installed.call_once(|| {
                         // winit rewrites GWL_EXSTYLE after painting when it shows or hides
@@ -93,14 +108,18 @@ impl LayeredWindow {
                     });
                 }
             }
-        })))
+        }));
+        Self { callback, side }
     }
 
     pub fn paint(&self, ctx: &egui::Context) {
+        if let Some(side) = &self.side {
+            side.register(ctx);
+        }
         // The debug layer paints after the panel, tooltips and other UI layers.
         ctx.debug_painter().add(egui::PaintCallback {
             rect: ctx.viewport_rect(),
-            callback: self.0.clone(),
+            callback: self.callback.clone(),
         });
     }
 }
@@ -201,11 +220,19 @@ impl Bitmap {
         unsafe { slice::from_raw_parts_mut(self.pixels, self.byte_len) }
     }
 
-    fn read(&mut self, gl: &glow::Context) {
-        let [width, height] = self.size;
+    fn top_rows_mut(&mut self, height: u32) -> &mut [u8] {
+        // Positive-height DIBs start at the bottom. UpdateLayeredWindow reads from
+        // (0, 0) at the top, so only the tail of the allocation is the active frame.
+        let [width, capacity] = self.size;
+        let start = (capacity - height) as usize * width as usize * 4;
+        &mut self.pixels_mut()[start..]
+    }
+
+    fn read(&mut self, gl: &glow::Context, height: u32) {
+        let width = self.size[0];
         let embedded = gl.version().is_embedded;
+        let pixels = self.top_rows_mut(height);
         unsafe {
-            let pixels = slice::from_raw_parts_mut(self.pixels, self.byte_len);
             gl.read_pixels(
                 0,
                 0,
@@ -216,17 +243,16 @@ impl Bitmap {
                 glow::PixelPackData::Slice(Some(pixels)),
             );
             if embedded {
-                for pixel in pixels.chunks_exact_mut(4) {
+                for pixel in pixels.as_chunks_mut::<4>().0 {
                     pixel.swap(0, 2);
                 }
             }
         }
     }
 
-    fn present(&self, window: HWND) -> io::Result<()> {
-        let [width, height] = self.size;
+    fn present(&self, window: HWND, height: u32) -> io::Result<()> {
         let size = SIZE {
-            cx: width as i32,
+            cx: self.size[0] as i32,
             cy: height as i32,
         };
         let origin = POINT::default();
@@ -284,6 +310,21 @@ impl Drop for Bitmap {
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+
+    #[test]
+    fn smaller_frames_reuse_the_top_of_the_bottom_up_dib() {
+        use windows_sys::Win32::Graphics::Gdi::GetPixel;
+
+        let mut bitmap = Bitmap::new(5, 64).unwrap();
+        bitmap.pixels_mut().fill(255);
+        let frame = bitmap.top_rows_mut(3);
+        assert_eq!(frame.len(), 5 * 3 * 4);
+        frame.fill(0);
+        frame[0..4].copy_from_slice(&[0, 0, 255, 255]);
+        assert_eq!(unsafe { GetPixel(bitmap.dc(), 0, 0) }, 0);
+        assert_eq!(unsafe { GetPixel(bitmap.dc(), 0, 2) }, 0x0000ff);
+        assert_eq!(unsafe { GetPixel(bitmap.dc(), 0, 3) }, 0xffffff);
+    }
 
     #[test]
     fn native_style_rewrite_keeps_the_layered_flag() {

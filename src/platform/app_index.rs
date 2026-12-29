@@ -217,7 +217,7 @@ impl IndexedApp {
 
 #[derive(Default)]
 pub struct AppIndex {
-    apps: Vec<IndexedApp>,
+    apps: std::sync::Arc<[IndexedApp]>,
     worker: Option<IndexWorker>,
     last_refresh: Option<Instant>,
 }
@@ -266,7 +266,7 @@ impl AppIndex {
         }
     }
 
-    pub fn apps(&mut self) -> &[IndexedApp] {
+    pub fn apps(&mut self) -> &std::sync::Arc<[IndexedApp]> {
         self.collect();
         &self.apps
     }
@@ -274,7 +274,7 @@ impl AppIndex {
     fn collect(&mut self) {
         while let Some(worker) = &self.worker {
             match worker.updates.try_recv() {
-                Ok(apps) => self.apps = apps,
+                Ok(apps) => self.apps = apps.into(),
                 Err(TryRecvError::Disconnected) => {
                     self.worker = None;
                     self.last_refresh = None;
@@ -316,11 +316,20 @@ fn watch_app_sources(
     }
 }
 
-pub fn matching_apps<'a>(
+#[cfg(test)]
+fn matching_apps<'a>(
     apps: &'a [IndexedApp],
     query: &str,
     boost: impl Fn(&SearchTarget) -> usize,
 ) -> Vec<&'a IndexedApp> {
+    ranked_indices(apps, query, boost).into_iter().map(|i| &apps[i]).collect()
+}
+
+pub(crate) fn ranked_indices(
+    apps: &[IndexedApp],
+    query: &str,
+    boost: impl Fn(&SearchTarget) -> usize,
+) -> Vec<usize> {
     let query = query
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -336,7 +345,8 @@ pub fn matching_apps<'a>(
         .then_some(romanized.as_str());
     let mut matches = apps
         .iter()
-        .filter_map(|app| {
+        .enumerate()
+        .filter_map(|(index, app)| {
             let (rank, position) = match_rank(&app.search_name, &query, 0)
                 .or_else(|| {
                     app.aliases
@@ -371,10 +381,11 @@ pub fn matching_apps<'a>(
                 boost(&app.target)
             };
             let score = 4 * i32::from(rank) + position.min(12) as i32 - bonus.min(52) as i32;
-            Some(((app.search_name != query, score, rank), position, app))
+            Some(((app.search_name != query, score, rank), position, index))
         })
         .collect::<Vec<_>>();
-    matches.sort_unstable_by(|(rank_a, pos_a, a), (rank_b, pos_b, b)| {
+    matches.sort_unstable_by(|(rank_a, pos_a, i), (rank_b, pos_b, j)| {
+        let (a, b) = (&apps[*i], &apps[*j]);
         (rank_a, pos_a, &a.search_name, !a.is_system, &a.target).cmp(&(
             rank_b,
             pos_b,
@@ -386,8 +397,9 @@ pub fn matching_apps<'a>(
     let mut names = HashSet::new();
     matches
         .into_iter()
-        .map(|(_, _, app)| app)
-        .filter(|app| {
+        .map(|(_, _, index)| index)
+        .filter(|&index| {
+            let app = &apps[index];
             matches!(
                 app.target,
                 SearchTarget::Shortcut(_) | SearchTarget::AppProtocol { .. }

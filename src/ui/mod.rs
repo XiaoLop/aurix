@@ -9,6 +9,7 @@ mod capture_result;
 mod chrome;
 pub(crate) use chrome::{minimize_panel, take_panel_press};
 mod dock;
+pub(crate) mod drag_card;
 mod pinned_editor;
 mod palette;
 mod preview;
@@ -143,4 +144,20 @@ pub fn window_keys(ctx: &Context) -> Option<Action> {
 fn child_window_keys(ctx: &Context) -> Option<Action> {
     window_keys(ctx)
         .or_else(|| ctx.input(|input| input.viewport().close_requested().then_some(Action::Hide)))
+}
+
+#[cfg(test)]
+fn assert_silent_hover(
+    ctx: &Context,
+    pos: egui::Pos2,
+    mut frame: impl FnMut(Vec<egui::Event>) -> egui::FullOutput,
+) {
+    ctx.style_mut(|style| {
+        style.interaction.tooltip_delay = 0.;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    frame(vec![egui::Event::PointerMoved(pos)]);
+    let output = frame(vec![]);
+    assert_eq!(output.platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+    assert!(egui::Tooltip::seconds_since_last_tooltip(ctx).is_infinite());
 }

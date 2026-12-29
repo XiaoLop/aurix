@@ -16,11 +16,15 @@ use windows_sys::{
 
 const SS_BLACKRECT: u32 = 4;
 const DELAY: Duration = Duration::from_millis(300);
+const SWITCH_DELAY: Duration = Duration::from_millis(80);
+const CROSSING_GRACE: Duration = Duration::from_millis(180);
 
 #[derive(Default)]
 pub(crate) struct DockPreview {
     pending: Option<(WindowTarget, Instant)>,
     live: Option<Thumbnail>,
+    // Carry preview intent across the gap between icons, not the previous window's pixels.
+    warm_until: Option<Instant>,
     failed: bool,
 }
 
@@ -28,23 +32,30 @@ impl DockPreview {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
-    pub fn failed(&self) -> bool {
-        self.failed
+
+    fn change_target(&mut self, now: Instant, target: Option<WindowTarget>) {
+        if self.pending.map(|(previous, _)| previous) == target {
+            return;
+        }
+        if self.live.take().is_some() {
+            self.warm_until = Some(now + CROSSING_GRACE);
+        }
+        self.failed = false;
+        let delay = if self.warm_until.is_some_and(|until| now < until) {
+            SWITCH_DELAY
+        } else {
+            DELAY
+        };
+        self.pending = target.map(|target| (target, now + delay));
     }
 
     pub fn update(&mut self, ctx: &Context, area: WorkArea, hover: Option<(WindowTarget, Pos2)>) {
-        let Some((target, anchor)) = hover else {
-            self.clear();
-            return;
-        };
         let now = Instant::now();
-        if self.pending.is_none_or(|(previous, _)| previous != target) {
-            self.clear();
-            self.pending = Some((target, now + DELAY));
-        }
+        self.change_target(now, hover.map(|(target, _)| target));
+        let Some((target, anchor)) = hover else { return };
         let (_, due) = self.pending.unwrap();
         if now < due {
-            ctx.request_repaint_after(due - now);
+            crate::request_repaint_in(ctx, due - now);
             return;
         }
         if self.failed {
@@ -241,6 +252,27 @@ mod tests {
         }
         assert!(fitted(area, pos2(90., 40.), Vec2::ZERO).is_none());
     }
+    #[test]
+    fn preview_switch_only_accelerates_after_a_live_preview() {
+        let mut preview = DockPreview::default();
+        let now = Instant::now();
+        let a = WindowTarget::for_test(1);
+        let b = WindowTarget::for_test(2);
+        preview.change_target(now, Some(a));
+        preview.change_target(now, Some(b));
+        assert_eq!(preview.pending, Some((b, now + DELAY)));
+        preview.warm_until = Some(now + CROSSING_GRACE);
+        preview.change_target(now, None);
+        preview.change_target(now, Some(a));
+        assert_eq!(preview.pending, Some((a, now + SWITCH_DELAY)));
+        preview.change_target(now + SWITCH_DELAY, Some(a));
+        assert_eq!(preview.pending, Some((a, now + SWITCH_DELAY)));
+        preview.change_target(now + CROSSING_GRACE, Some(b));
+        assert_eq!(preview.pending, Some((b, now + CROSSING_GRACE + DELAY)));
+        preview.clear();
+        assert!(preview.warm_until.is_none());
+    }
+
     #[test]
     fn hover_is_delayed_and_cancelled_on_leave() {
         let mut preview = DockPreview::default();
