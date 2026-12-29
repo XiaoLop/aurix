@@ -9,6 +9,7 @@ mod capture_result;
 mod chrome;
 pub(crate) use chrome::{minimize_panel, take_panel_press};
 mod dock;
+pub(crate) mod drag_card;
 mod pinned_editor;
 mod palette;
 mod preview;

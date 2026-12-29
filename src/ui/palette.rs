@@ -368,6 +368,11 @@ pub struct Palette {
 }
 
 impl Palette {
+    pub(crate) fn drag_icon(&mut self, target: &SearchTarget) -> Option<egui::TextureId> {
+        // The result and its drag viewport share the same asynchronous icon cache.
+        self.app_icons.get(target)
+    }
+
     pub fn sync_plugins(&mut self, registry: &Registry, ctx: &Context) {
         self.commands.sync_plugins(registry, ctx);
     }
@@ -1527,15 +1532,19 @@ impl Palette {
                                                     let selected = self.selected == index;
                                                     let response = rows_ui
                                                         .push_id(result.key(), |ui| {
-                                                            pill_interact(
+                                                            let response = pill_interact(
                                                                 ui,
                                                                 row,
                                                                 &name,
                                                                 enabled && !inputs_changed,
                                                                 selected && !preview_error,
                                                                 10,
-                                                            )
-                                                            .on_hover_text(description.as_ref())
+                                                            );
+                                                            if response.dragged() {
+                                                                response
+                                                            } else {
+                                                                response.on_hover_text(description.as_ref())
+                                                            }
                                                         })
                                                         .inner;
                                                     if preview_error {

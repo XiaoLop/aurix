@@ -1,9 +1,7 @@
 use super::*;
-use aurix_plugin_sdk::theme::{MINT, MUTED};
-use std::path::PathBuf;
+use std::{borrow::Cow, path::PathBuf};
+use ui::drag_card::{self, SIZE as PREVIEW_SIZE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON};
-
-const PREVIEW_SIZE: Vec2 = vec2(188., 54.);
 
 fn preview_position(area: Rect, pointer: Pos2) -> Pos2 {
     // Flip each axis independently so the cursor and the drop target stay visible.
@@ -49,22 +47,21 @@ impl Targets<'_> {
         dock: Rect,
         palette: Rect,
         shelf: Option<Rect>,
-    ) -> (Option<Target>, String) {
-        let mut hint = match source {
+    ) -> (Option<Target>, Cow<'static, str>) {
+        let mut hint = Cow::Borrowed(match source {
             Payload::App(..) => "拖到左侧 Dock 固定",
             Payload::File(..) | Payload::Plugin(..) if shelf.is_none() => "右侧功能面板已隐藏",
             Payload::File(_, true) => "拖到右侧固定文件夹",
             Payload::File(_, false) => "拖到右侧固定文件",
             Payload::Plugin(..) => "拖到右侧快捷工具格",
             Payload::Shelf(_) => "拖到应用或命令面板",
-        }
-        .to_owned();
+        });
         let target = match source {
             Payload::App(_, _) if dock.contains(p) => {
                 let y = p.y - dock.top();
                 let i = self.apps.boundary(y);
                 self.apps.insert = Some((i, y));
-                hint = "固定到 Dock 栏".into();
+                hint = "松开固定到 Dock".into();
                 Some(Target::AddApp(i))
             }
             Payload::File(_, folder) if shelf.is_some_and(|s| s.contains(p)) => {
@@ -113,7 +110,7 @@ impl Targets<'_> {
                         return None;
                     }
                     self.apps.target = Some(app.id);
-                    hint = format!("使用 {} 打开", app.name);
+                    hint = format!("使用 {} 打开", app.name).into();
                     Some(Target::OpenWith(path.to_owned()))
                 }),
             _ => None,
@@ -173,18 +170,19 @@ impl Launcher {
         ctx.request_repaint();
         if unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0 {
             if !matches!(source, Payload::Shelf(_)) || !shelf.is_some_and(|s| s.contains(p)) {
-                let name = match source {
-                    Payload::App(_, n) | Payload::Plugin(_, n) => n.clone(),
-                    Payload::File(f, _) | Payload::Shelf(f) => f
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
+                let app_icon = match source {
+                    Payload::App(app, _) => self.palette.drag_icon(app),
+                    _ => None,
                 };
                 let valid = target.is_some();
-                let title = "AURIX Drag";
                 let area = self.work_area;
-                let position = preview_position(area.logical(), p);
+                // Keep the insertion slot clear without changing the actual hit position.
+                let anchor = if matches!(target, Some(Target::AddApp(_))) {
+                    pos2(dock.right(), p.y)
+                } else {
+                    p
+                };
+                let position = preview_position(area.logical(), anchor);
                 ctx.set_cursor_icon(if valid {
                     egui::CursorIcon::Copy
                 } else {
@@ -192,20 +190,14 @@ impl Launcher {
                 });
                 ctx.show_viewport_immediate(
                     ViewportId::from_hash_of("drag-preview"),
-                    window(title, PREVIEW_SIZE)
+                    window(drag_card::TITLE, PREVIEW_SIZE)
+                        .with_transparent(true)
                         .with_mouse_passthrough(true)
                         .with_active(false),
                     |ctx, _| {
-                        area.place_named(
-                            &title.encode_utf16().chain([0]).collect::<Vec<_>>(),
-                            position,
-                        );
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            ui.add(egui::Label::new(format!("◇  {name}")).truncate());
-                            let hint =
-                                egui::RichText::new(&hint).color(if valid { MINT } else { MUTED });
-                            ui.add(egui::Label::new(hint).truncate());
-                        });
+                        let alpha = self.drag_window.prepare();
+                        self.drag_window.place(area, position, Some(PREVIEW_SIZE));
+                        drag_card::draw(ctx, alpha, source, app_icon, &hint, valid);
                     },
                 );
             }
