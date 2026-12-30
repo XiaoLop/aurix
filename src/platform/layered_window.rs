@@ -31,6 +31,30 @@ use windows_sys::Win32::{
 
 const PALETTE_SUBCLASS_ID: usize = 1;
 
+mod rounded;
+pub(crate) use rounded::round_viewport;
+
+#[derive(Default)]
+struct LayeredFrame(Option<Bitmap>);
+
+impl LayeredFrame {
+    fn present(
+        &mut self,
+        window: HWND,
+        [width, height]: [u32; 2],
+        gl: &glow::Context,
+    ) -> io::Result<()> {
+        if self.0.as_ref().is_none_or(|b| b.size[0] != width || b.size[1] < height) {
+            // Keep the stride exact but grow in blocks to reuse the bitmap during resize.
+            let capacity = height.checked_next_multiple_of(64).unwrap_or(height);
+            self.0 = Some(Bitmap::new(width, capacity)?);
+        }
+        let bitmap = self.0.as_mut().unwrap();
+        bitmap.read(gl, height);
+        bitmap.present(window, height)
+    }
+}
+
 pub(crate) struct LayeredWindow {
     callback: Arc<CallbackFn>,
     side: Option<Arc<SideSurface>>,
@@ -40,7 +64,7 @@ impl LayeredWindow {
     pub fn new(window: HWND, preserve_style: bool) -> Self {
         // eframe runs the paint callback on the thread that owns the window.
         let window = window.addr();
-        let frame = Mutex::new(None);
+        let frame = Mutex::new(LayeredFrame::default());
         let last_error = Mutex::new(None);
         let installed = Once::new();
         // Dock and Shelf use independent immediate viewports. The palette and ink
@@ -53,20 +77,7 @@ impl LayeredWindow {
                 return;
             }
             let mut frame = frame.lock().unwrap();
-            let result = (|| -> io::Result<()> {
-                if frame
-                    .as_ref()
-                    .is_none_or(|bitmap: &Bitmap| bitmap.size[0] != width || bitmap.size[1] < height)
-                {
-                    // Keep the stride exact but grow in blocks. Shrinking the result list
-                    // no longer creates a new GDI bitmap on every animation frame.
-                    let capacity = height.checked_next_multiple_of(64).unwrap_or(height);
-                    *frame = Some(Bitmap::new(width, capacity)?);
-                }
-                let bitmap = frame.as_mut().unwrap();
-                bitmap.read(painter.gl(), height);
-                bitmap.present(window as HWND, height)
-            })();
+            let result = frame.present(window as HWND, [width, height], painter.gl());
             let mut last_error = last_error.lock().unwrap();
             if let Err(error) = result {
                 let message = error.to_string();

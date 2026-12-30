@@ -62,7 +62,7 @@ pub(super) use capture::{
     Capture, CaptureOutput, PinnedCapture, copy_image, copy_image_async, take_copy_errors,
 };
 pub(crate) use foreground::{RunningWindow, WindowContext, WindowList, WindowTarget};
-pub(super) use layered_window::LayeredWindow;
+pub(super) use layered_window::{LayeredWindow, round_viewport};
 pub use monitor::WorkArea;
 pub(super) use ocr::Ocr;
 pub use shell::{
@@ -559,7 +559,7 @@ impl SideWindow {
         if !self.alpha
             && let Some(radius) = self.popup_radius
         {
-            self.apply_popup_region(radius);
+            apply_popup_region(self.window, radius, &mut self.region_size);
         }
         self.alpha
     }
@@ -598,31 +598,31 @@ impl SideWindow {
             Err(error) => error.take().map_or_else(|| Ok(AppDrops::default()), Err),
         }
     }
+}
 
-    fn apply_popup_region(&mut self, radius: u8) {
-        let mut bounds = RECT::default();
-        if unsafe { GetWindowRect(self.window, &mut bounds) } == 0 {
-            return;
-        }
-        let width = bounds.right - bounds.left;
-        let height = bounds.bottom - bounds.top;
-        let dpi = unsafe { GetDpiForWindow(self.window) }.max(96);
-        let size = (width, height, dpi);
-        if width <= 0 || height <= 0 || self.region_size == Some(size) {
-            return;
-        }
+fn apply_popup_region(window: HWND, radius: u8, region_size: &mut Option<(i32, i32, u32)>) {
+    let mut bounds = RECT::default();
+    if unsafe { GetWindowRect(window, &mut bounds) } == 0 {
+        return;
+    }
+    let width = bounds.right - bounds.left;
+    let height = bounds.bottom - bounds.top;
+    let dpi = unsafe { GetDpiForWindow(window) }.max(96);
+    let size = (width, height, dpi);
+    if width <= 0 || height <= 0 || *region_size == Some(size) {
+        return;
+    }
 
-        let radius = (f32::from(radius) * dpi as f32 / 96.0).round() as i32;
-        let radius = radius.min(width / 2).min(height / 2);
-        let rounded = unsafe { CreateRoundRectRgn(0, 0, width, height, 2 * radius, 2 * radius) };
-        if rounded.is_null() {
-            return;
-        }
-        if unsafe { SetWindowRgn(self.window, rounded, 1) } == 0 {
-            unsafe { DeleteObject(rounded) };
-        } else {
-            self.region_size = Some(size);
-        }
+    let radius = (f32::from(radius) * dpi as f32 / 96.0).round() as i32;
+    let radius = radius.min(width / 2).min(height / 2);
+    let rounded = unsafe { CreateRoundRectRgn(0, 0, width, height, 2 * radius, 2 * radius) };
+    if rounded.is_null() {
+        return;
+    }
+    if unsafe { SetWindowRgn(window, rounded, 1) } == 0 {
+        unsafe { DeleteObject(rounded) };
+    } else {
+        *region_size = Some(size);
     }
 }
 
