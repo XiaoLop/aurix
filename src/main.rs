@@ -542,7 +542,6 @@ impl Launcher {
             return;
         }
         let now = Instant::now();
-        let perf_gap = platform::perf::begin_update(now, !self.motion.duration.is_zero(), self.motion.open);
         let appearance = self.appearance_settings.appearance;
         let tray_action = self.hotkey.take_tray_action();
         self.dock.update_available = self.updater.as_ref().is_some_and(updater::Updater::notify);
@@ -780,7 +779,6 @@ impl Launcher {
             .update(ctx, &self.shelf_catalog, self.motion.open);
         let apps = self.app_index.apps();
         self.palette.sync_app_snapshot(apps);
-        let perf_pal_start = Instant::now();
         let mut action = self.palette.draw(
             ctx,
             &self.plugins.read().unwrap(),
@@ -792,7 +790,6 @@ impl Launcher {
             focus,
             self.motion.animation_mode(),
         );
-        let perf_pal_ms = perf_pal_start.elapsed().as_secs_f32() * 1000.0;
         let palette_height = self.palette.viewport_height();
         // Submit the fully transparent last frame before hiding the native window.
         if paint_palette {
@@ -811,7 +808,6 @@ impl Launcher {
 
         // Keep both native viewports available so the next wake can reuse their GL surfaces.
         let mut launcher_press = ctx.input(|i| i.pointer.any_pressed());
-        let perf_dock_start = Instant::now();
         let dock_action = ctx.show_viewport_immediate(
             ViewportId::from_hash_of("aurix-dock"),
             window(DOCK_TITLE, vec2(DOCK_WIDTH, layout.dock_height))
@@ -843,7 +839,6 @@ impl Launcher {
                 )
             },
         );
-        let perf_dock_ms = perf_dock_start.elapsed().as_secs_f32() * 1000.0;
         let hover = self
             .dock
             .hovered_window
@@ -858,7 +853,6 @@ impl Launcher {
         if launcher_press {
             self.shelf.close_menu(ctx);
         }
-        let perf_shelf_start = Instant::now();
         let shelf_action = ctx.show_viewport_immediate(
             ViewportId::from_hash_of("aurix-shelf"),
             window(SHELF_TITLE, SHELF)
@@ -895,7 +889,6 @@ impl Launcher {
                 )
             },
         );
-        let perf_shelf_ms = perf_shelf_start.elapsed().as_secs_f32() * 1000.0;
         let dragged = self.update_drag(
             ctx,
             Rect::from_min_size(dock_position, vec2(DOCK_WIDTH, dock_height)),
@@ -1100,30 +1093,6 @@ impl Launcher {
                 Err(error) => platform::show_error(&format!("无法启动截图：{error}")),
             }
         }
-        let perf_end = Instant::now();
-        let (perf_vp, perf_s_min) = ctx.input(|input| {
-            let sid = ui::SettingsCenter::viewport_id();
-            let s_min = input
-                .raw
-                .viewports
-                .get(&sid)
-                .and_then(|v| v.minimized)
-                .unwrap_or(false);
-            (input.raw.viewports.len(), s_min)
-        });
-        platform::perf::end_update(
-            perf_end,
-            self.motion.open,
-            !self.motion.duration.is_zero(),
-            perf_vp,
-            self.settings_center.is_open(),
-            perf_s_min,
-            perf_gap,
-            perf_end.saturating_duration_since(now).as_secs_f32() * 1000.0,
-            perf_pal_ms,
-            perf_dock_ms,
-            perf_shelf_ms,
-        );
     }
 
     fn minimize_panels(&self, ctx: &Context, keep: Option<ViewportId>, hit: isize) {
@@ -1145,7 +1114,6 @@ impl Launcher {
     }
 
     fn draw_settings(&mut self, ctx: &Context) {
-        let perf_start = Instant::now();
         let mut shortcuts_visible = false;
         let appearance = self.appearance_settings.appearance;
         let revision = self.plugins.read().unwrap().revision();
@@ -1251,12 +1219,6 @@ impl Launcher {
             ctx.request_repaint();
             self.hotkey.repaint_callback(ctx)();
         }
-        let perf_min = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        platform::perf::record_settings_draw(
-            perf_start.elapsed().as_secs_f32() * 1000.0,
-            perf_min,
-            self.settings_center.is_open(),
-        );
     }
 }
 

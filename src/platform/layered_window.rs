@@ -64,14 +64,8 @@ impl LayeredWindow {
                     *frame = Some(Bitmap::new(width, capacity)?);
                 }
                 let bitmap = frame.as_mut().unwrap();
-                let read_start = std::time::Instant::now();
                 bitmap.read(painter.gl(), height);
-                let read_ms = read_start.elapsed().as_secs_f32() * 1000.0;
-                let pres_start = std::time::Instant::now();
-                let res = bitmap.present(window as HWND, height);
-                let pres_ms = pres_start.elapsed().as_secs_f32() * 1000.0;
-                super::perf::record_layer(preserve_style, read_ms, pres_ms);
-                res
+                bitmap.present(window as HWND, height)
             })();
             let mut last_error = last_error.lock().unwrap();
             if let Err(error) = result {

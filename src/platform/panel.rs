@@ -33,44 +33,6 @@ const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
 const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
 const FRAMELESS_SUBCLASS_ID: usize = 2;
 
-fn trace_panel(h: HWND, tag: &str, msg: u32, w: WPARAM, l: LPARAM) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static COUNT: AtomicUsize = AtomicUsize::new(0);
-    if COUNT.fetch_add(1, Ordering::Relaxed) >= 300 {
-        return;
-    }
-    let (style, ex_style, zoomed, iconic, visible, wr, cr) = unsafe {
-        let mut wr = RECT::default();
-        let mut cr = RECT::default();
-        GetWindowRect(h, &mut wr);
-        GetClientRect(h, &mut cr);
-        (
-            GetWindowLongPtrW(h, GWL_STYLE) as u32,
-            GetWindowLongPtrW(h, GWL_EXSTYLE) as u32,
-            IsZoomed(h),
-            IsIconic(h),
-            IsWindowVisible(h),
-            wr,
-            cr,
-        )
-    };
-    let line = format!(
-        "{tag} h={h:?} msg=0x{msg:04x} w=0x{w:x} l=0x{l:x} st=0x{style:08x} ex=0x{ex_style:08x} z={zoomed} i={iconic} v={visible} wr={}x{} cr={}x{}\n",
-        wr.right - wr.left,
-        wr.bottom - wr.top,
-        cr.right - cr.left,
-        cr.bottom - cr.top,
-    );
-    if let Some(dir) = crate::platform::data_dir() {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("panel-trace.log"))
-            .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
-    }
-}
-
 pub(crate) fn install(h: HWND, background: Color32) {
     unsafe {
         for (attribute, value) in [
@@ -88,7 +50,6 @@ pub(crate) fn install(h: HWND, background: Color32) {
         SetPropW(h, w!("NonRudeHWND"), 1usize as _);
     }
     set_background(h, background);
-    trace_panel(h, "install", 0, 0, 0);
 }
 
 /// For egui borderless panels: strip WS_CAPTION / WS_EX_WINDOWEDGE so Windows 11
@@ -122,7 +83,6 @@ pub(crate) fn install_frameless(h: HWND, background: Color32) {
             eprintln!("无法安装无边框样式处理程序");
         }
     }
-    trace_panel(h, "frameless", 0, 0, 0);
 }
 
 unsafe extern "system" fn frameless_proc(
@@ -147,10 +107,6 @@ unsafe extern "system" fn frameless_proc(
             }
             DefSubclassProc(h, msg, w, l)
         },
-        WM_NCLBUTTONDOWN => {
-            trace_panel(h, "nclbtn", msg, w, l);
-            unsafe { DefSubclassProc(h, msg, w, l) }
-        }
         _ => unsafe { DefSubclassProc(h, msg, w, l) },
     }
 }
@@ -229,24 +185,6 @@ unsafe extern "system" fn panel_proc(
     id: usize,
     color: usize,
 ) -> LRESULT {
-    if matches!(
-        msg,
-        WM_NCCALCSIZE
-            | WM_NCPAINT
-            | WM_NCACTIVATE
-            | WM_NCUAHDRAWCAPTION
-            | WM_NCUAHDRAWFRAME
-            | WM_STYLECHANGING
-            | WM_STYLECHANGED
-            | WM_SHOWWINDOW
-            | WM_ACTIVATE
-            | WM_SYSCOMMAND
-            | 0x0088 // WM_SYNCPAINT
-            | 0x031A // WM_THEMECHANGED
-            | 0x031E // WM_DWMCOMPOSITIONCHANGED
-    ) {
-        trace_panel(h, "msg", msg, w, l);
-    }
     if msg == WM_NCDESTROY {
         unsafe {
             RemoveWindowSubclass(h, Some(panel_proc), id);

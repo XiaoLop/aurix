@@ -76,7 +76,6 @@ impl egui::Plugin for SideFrames {
     fn output_hook(&mut self, output: &mut egui::FullOutput) {
         // Textures (including the font atlas) are shared by all egui viewports.
         if !output.textures_delta.is_empty() {
-            super::super::perf::record_tex_invalidation();
             for frame in self.frames.values_mut() {
                 frame.shapes.clear();
             }
