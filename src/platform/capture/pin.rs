@@ -1130,17 +1130,18 @@ mod tests {
     }
 
     #[test]
-    fn tools_stay_above_launcher_windows_without_reversing_either_group() {
-        let settings = TestWindow::open();
-        let dock = TestWindow::open();
-        let plugin = TestWindow::open();
-        let shelf = TestWindow::open();
+    fn waking_launcher_raises_all_visible_windows_above_tools() {
         let palette = TestWindow::open();
-        for _ in 0..2 {
-            crate::platform::keep_tools_above_launcher([palette.0, dock.0, shelf.0]);
-            let order = [plugin.0, settings.0, palette.0, shelf.0, dock.0];
-            assert_order(&order);
-        }
+        let dock = TestWindow::open();
+        let shelf = TestWindow::open();
+        let plugin = TestWindow::open();
+        let windows = [palette.0, dock.0, shelf.0];
+        assert!(crate::platform::raise_launcher(windows, false));
+        assert_order(&[palette.0, dock.0, plugin.0, shelf.0]);
+        let settings = TestWindow::open();
+        assert_order(&[settings.0, palette.0, dock.0, plugin.0, shelf.0]);
+        assert!(crate::platform::raise_launcher(windows, true));
+        assert_order(&[palette.0, dock.0, shelf.0, settings.0, plugin.0]);
     }
 
     #[test]

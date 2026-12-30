@@ -199,6 +199,7 @@ struct Launcher {
     dock: ui::Dock,
     shelf: ui::Shelf,
     windows_visible: Option<bool>,
+    raise_frames: u8,
     focus_palette_frames: u8,
     quitting: bool,
     palette_window: platform::LayeredWindow,
@@ -296,6 +297,7 @@ impl Launcher {
             dock,
             shelf,
             windows_visible: open_at_start.then_some(true),
+            raise_frames: if open_at_start { FOCUS_ATTEMPTS } else { 0 },
             focus_palette_frames: if open_at_start { FOCUS_ATTEMPTS } else { 0 },
             quitting: false,
             palette_window,
@@ -332,6 +334,7 @@ impl Launcher {
     }
 
     fn change_visibility(&mut self, open: bool, now: Instant) {
+        self.raise_frames = if open { FOCUS_ATTEMPTS } else { 0 };
         if open {
             self.work_area = self.hotkey.work_area();
             self.focus_palette_frames = FOCUS_ATTEMPTS;
@@ -1045,26 +1048,19 @@ impl Launcher {
             panel.refresh_plugins(ctx);
         }
         if active {
-            let settings_open = self.settings_center.is_open();
-            let has_other_tools =
-                ctx.input(|input| input.raw.viewports.len() > 3 + usize::from(settings_open));
-            let exclude_settings = if has_other_tools && settings_open {
-                let title = ui::SettingsCenter::title()
-                    .encode_utf16()
-                    .chain([0])
-                    .collect::<Vec<_>>();
-                let hwnd = platform::find_process_window(&title);
-                (!hwnd.is_null()).then_some(hwnd)
-            } else {
-                None
-            };
-            self.hotkey.maintain_window_order(
-                has_other_tools,
-                exclude_settings,
+            if self.hotkey.maintain_window_order(
+                self.raise_frames > 0,
+                shelf_visible,
                 &self.dock_window,
                 &self.shelf_window,
                 &self.pinned_captures,
-            );
+            ) {
+                self.raise_frames = 0;
+            } else {
+                // Visibility commands may only take effect after this frame.
+                self.raise_frames -= 1;
+                ctx.request_repaint();
+            }
         }
         if let Some(ink) = &self.ink
             && !ink.show(ctx, &self.hotkey)
