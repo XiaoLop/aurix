@@ -26,6 +26,12 @@ use windows_sys::{
 // entry and exit. Keep the entire native window and paint its last two rows
 // as non-client chrome, even when the auto-hidden taskbar reserves no space.
 const FRAME_HEIGHT: i32 = 2;
+// Undocumented Win32 messages used by uxtheme/user32 to paint the classic caption
+// and frame when DWM non-client rendering is disabled, bypassing WM_NCPAINT and
+// WM_NCACTIVATE(lParam = -1).
+const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
+const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
+const FRAMELESS_SUBCLASS_ID: usize = 2;
 
 pub(crate) fn install(h: HWND, background: Color32) {
     unsafe {
@@ -44,6 +50,65 @@ pub(crate) fn install(h: HWND, background: Color32) {
         SetPropW(h, w!("NonRudeHWND"), 1usize as _);
     }
     set_background(h, background);
+}
+
+/// For egui borderless panels: strip WS_CAPTION / WS_EX_WINDOWEDGE so Windows 11
+/// cannot flash a classic frame on focus transitions, while still letting
+/// WM_NCACTIVATE reach winit (via panel_proc with lParam = -1) so winit tracks
+/// active focus and allows drag_window().
+pub(crate) fn install_frameless(h: HWND, background: Color32) {
+    install(h, background);
+    let bgra = u32::from_le_bytes([background.b(), background.g(), background.r(), 255]);
+    unsafe {
+        let style = GetWindowLongPtrW(h, GWL_STYLE);
+        let new_style = style & !(WS_CAPTION as isize);
+        if new_style != style {
+            SetWindowLongPtrW(h, GWL_STYLE, new_style);
+        }
+        let ex_style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let new_ex_style = ex_style & !(WS_EX_WINDOWEDGE as isize);
+        if new_ex_style != ex_style {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, new_ex_style);
+        }
+        SetWindowPos(
+            h,
+            ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        if SetWindowSubclass(h, Some(frameless_proc), FRAMELESS_SUBCLASS_ID, bgra as usize) == 0 {
+            eprintln!("无法安装无边框样式处理程序");
+        }
+    }
+}
+
+unsafe extern "system" fn frameless_proc(
+    h: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _color: usize,
+) -> LRESULT {
+    match msg {
+        WM_NCDESTROY => unsafe {
+            RemoveWindowSubclass(h, Some(frameless_proc), id);
+            DefSubclassProc(h, msg, w, l)
+        },
+        WM_STYLECHANGING if l != 0 => unsafe {
+            let styles = &mut *(l as *mut STYLESTRUCT);
+            if w == GWL_STYLE as usize {
+                styles.styleNew &= !WS_CAPTION;
+            } else if w == GWL_EXSTYLE as usize {
+                styles.styleNew &= !WS_EX_WINDOWEDGE;
+            }
+            DefSubclassProc(h, msg, w, l)
+        },
+        _ => unsafe { DefSubclassProc(h, msg, w, l) },
+    }
 }
 
 pub(crate) fn set_background(h: HWND, background: Color32) {
@@ -127,11 +192,30 @@ unsafe extern "system" fn panel_proc(
             return DefSubclassProc(h, msg, w, l);
         }
     }
+    // winit keeps WS_CAPTION | WS_BORDER | WS_SYSMENU on borderless windows for snap
+    // and maximize. Passing lParam = -1 on WM_NCACTIVATE lets winit track active state
+    // without asking DefWindowProc to repaint the native caption or borders.
+    if msg == WM_NCACTIVATE {
+        let result = unsafe { DefSubclassProc(h, msg, w, -1) };
+        if unsafe { IsZoomed(h) != 0 && IsIconic(h) == 0 } {
+            paint_frame(h, color as u32);
+        }
+        return result;
+    }
+    if matches!(msg, WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME) {
+        if unsafe { IsZoomed(h) != 0 && IsIconic(h) == 0 } {
+            paint_frame(h, color as u32);
+        }
+        return 0;
+    }
+    if msg == WM_ERASEBKGND {
+        return 1;
+    }
     // Let Windows/winit handle maximize, restore, snapping and monitor selection.
     let result = unsafe { DefSubclassProc(h, msg, w, l) };
     if !matches!(
         msg,
-        WM_NCCALCSIZE | WM_NCPAINT | WM_NCACTIVATE | WM_SIZE | WM_WINDOWPOSCHANGED
+        WM_NCCALCSIZE | WM_SIZE | WM_WINDOWPOSCHANGED
     ) || unsafe { IsZoomed(h) == 0 || IsIconic(h) != 0 }
     {
         return result;
@@ -156,7 +240,7 @@ unsafe extern "system" fn panel_proc(
             reserve_frame(client);
             return 0;
         }
-        WM_NCPAINT | WM_NCACTIVATE | WM_SIZE | WM_WINDOWPOSCHANGED => paint_frame(h, color as u32),
+        WM_SIZE | WM_WINDOWPOSCHANGED => paint_frame(h, color as u32),
         _ => {}
     }
     result

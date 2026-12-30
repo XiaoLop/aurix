@@ -349,6 +349,7 @@ pub(super) fn borderless_viewport(title: &str, size: Vec2, min_size: Vec2) -> Vi
         .with_always_on_top()
         .with_decorations(false)
         .with_transparent(true)
+        .with_visible(false)
         .with_drag_and_drop(false)
 }
 
@@ -692,7 +693,8 @@ mod tests {
             }
         }
         let options = eframe::NativeOptions {
-            viewport: borderless_viewport(TITLE, vec2(480., 320.), vec2(320., 240.)),
+            viewport: borderless_viewport(TITLE, vec2(480., 320.), vec2(320., 240.))
+                .with_visible(true),
             event_loop_builder: Some(Box::new(|builder| { builder.with_any_thread(true); })),
             ..Default::default()
         };

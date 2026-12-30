@@ -689,7 +689,7 @@ pub(crate) fn configure_named_panel(title: &str) -> Option<HWND> {
     if window.is_null() {
         return None;
     }
-    panel::install(window, aurix_plugin_sdk::theme::ISLAND_BG);
+    panel::install_frameless(window, aurix_plugin_sdk::theme::ISLAND_BG);
     Some(window)
 }
 

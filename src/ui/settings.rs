@@ -165,14 +165,14 @@ impl SettingsCenter {
             area.place(window, area.logical().center() - size / 2.0, None);
             self.placement = None;
         }
-        if std::mem::take(&mut self.restore_visible) {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-        }
         if !self.themed {
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(egui::SystemTheme::Dark));
             self.themed = true;
         }
-        if std::mem::take(&mut self.focus) {
+        if self.placement.is_none() && std::mem::take(&mut self.restore_visible) {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        }
+        if self.placement.is_none() && std::mem::take(&mut self.focus) {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
