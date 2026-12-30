@@ -1045,8 +1045,22 @@ impl Launcher {
             panel.refresh_plugins(ctx);
         }
         if active {
+            let settings_open = self.settings_center.is_open();
+            let has_other_tools =
+                ctx.input(|input| input.raw.viewports.len() > 3 + usize::from(settings_open));
+            let exclude_settings = if has_other_tools && settings_open {
+                let title = ui::SettingsCenter::title()
+                    .encode_utf16()
+                    .chain([0])
+                    .collect::<Vec<_>>();
+                let hwnd = platform::find_process_window(&title);
+                (!hwnd.is_null()).then_some(hwnd)
+            } else {
+                None
+            };
             self.hotkey.maintain_window_order(
-                ctx.input(|input| input.raw.viewports.len() > 3),
+                has_other_tools,
+                exclude_settings,
                 &self.dock_window,
                 &self.shelf_window,
                 &self.pinned_captures,

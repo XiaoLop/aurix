@@ -354,13 +354,14 @@ impl Hotkey {
     pub(super) fn maintain_window_order(
         &self,
         has_extra_viewports: bool,
+        exclude: Option<HWND>,
         dock: &SideWindow,
         shelf: &SideWindow,
         pins: &[PinnedCapture],
     ) {
         let windows = [self.window, dock.window, shelf.window];
         if has_extra_viewports {
-            keep_tools_above_launcher(windows);
+            keep_tools_above_launcher_except(windows, exclude);
         }
         for pin in pins {
             pin.keep_below(windows);
@@ -627,7 +628,12 @@ impl SideWindow {
 
 // Only reorder our visible winit windows. Native pins and other processes
 // have their own stacking rules. Never activate a window while repairing order.
+#[cfg_attr(not(test), allow(dead_code))]
 fn keep_tools_above_launcher(launcher: [HWND; 3]) {
+    keep_tools_above_launcher_except(launcher, None);
+}
+
+fn keep_tools_above_launcher_except(launcher: [HWND; 3], exclude: Option<HWND>) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GCW_ATOM, GW_HWNDNEXT, GWL_EXSTYLE, GetClassLongW, GetTopWindow, GetWindow,
         GetWindowLongPtrW, IsIconic, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
@@ -652,6 +658,7 @@ fn keep_tools_above_launcher(launcher: [HWND; 3]) {
                 && GetClassLongW(window, GCW_ATOM) == class
                 && IsWindowVisible(window) != 0
                 && IsIconic(window) == 0
+                && exclude != Some(window)
             {
                 if launcher.contains(&window) {
                     above.push(window);

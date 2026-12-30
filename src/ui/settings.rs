@@ -121,6 +121,10 @@ impl SettingsCenter {
         self.focus = true;
     }
 
+    pub(crate) fn title() -> &'static str {
+        TITLE
+    }
+
     pub fn viewport_id() -> ViewportId {
         ViewportId::from_hash_of("aurix-settings")
     }
