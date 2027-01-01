@@ -704,6 +704,40 @@ fn draw_aa_segment(
     }
 }
 
+pub(crate) fn copy_excerpt(text: &str) -> Option<String> {
+    let mut compact = String::new();
+    let mut truncated = false;
+    let mut count = 0usize;
+    for part in text.split_whitespace() {
+        if !compact.is_empty() {
+            if count >= 32 {
+                truncated = true;
+                break;
+            }
+            compact.push(' ');
+            count += 1;
+        }
+        for ch in part.chars() {
+            if count >= 32 {
+                truncated = true;
+                break;
+            }
+            compact.push(ch);
+            count += 1;
+        }
+        if truncated {
+            break;
+        }
+    }
+    if compact.is_empty() {
+        return None;
+    }
+    if truncated {
+        compact.push('…');
+    }
+    Some(compact)
+}
+
 pub(crate) fn parse_color(text: &str) -> Option<Color32> {
     let trimmed = text.trim();
     if let Some(hex) = trimmed.strip_prefix('#')
@@ -812,6 +846,17 @@ mod tests {
         assert_eq!(parse_color("#fff"), None);
         assert_eq!(parse_color("rgb(300, 0, 0)"), None);
         assert_eq!(parse_color("not a color"), None);
+    }
+
+    #[test]
+    fn copy_excerpt_compacts_whitespace_and_truncates_long_text() {
+        assert_eq!(copy_excerpt("   \n\t  "), None);
+        assert_eq!(copy_excerpt("3"), Some("3".into()));
+        assert_eq!(copy_excerpt("hello\n  world\t!"), Some("hello world !".into()));
+        let long = "a".repeat(60);
+        let excerpt = copy_excerpt(&long).unwrap();
+        assert!(excerpt.ends_with('…'));
+        assert_eq!(excerpt.chars().count(), 33);
     }
 
     #[test]

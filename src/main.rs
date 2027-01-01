@@ -994,7 +994,28 @@ impl Launcher {
                     self.focus_palette_frames = FOCUS_ATTEMPTS;
                 } else {
                     match files::execute(&path, op) {
-                        Ok(()) => self.finish_command(ctx, now),
+                        Ok(()) => {
+                            self.finish_command(ctx, now);
+                            let name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .or_else(|| Some(path.display().to_string()));
+                            match op {
+                                files::Op::Path => self.toast.success(
+                                    self.work_area,
+                                    self.motion.animation_mode(),
+                                    "已复制路径",
+                                    name,
+                                ),
+                                files::Op::Copy => self.toast.success(
+                                    self.work_area,
+                                    self.motion.animation_mode(),
+                                    "已复制文件",
+                                    name,
+                                ),
+                                _ => {}
+                            }
+                        }
                         Err(e) => self.palette.notice(format!("文件操作失败：{e}")),
                     }
                 }
@@ -1013,12 +1034,19 @@ impl Launcher {
             }
             Some(ui::Action::CompleteCommand) => self.finish_command(ctx, now),
             Some(ui::Action::CopyCommandResult(id, text)) => {
+                let excerpt = ui::toast::copy_excerpt(&text);
                 if self.palette.copied(
                     &self.plugins.read().unwrap(),
                     id,
                     platform::copy_command_result(text),
                 ) {
                     self.finish_command(ctx, now);
+                    self.toast.success(
+                        self.work_area,
+                        self.motion.animation_mode(),
+                        "已复制到剪贴板",
+                        excerpt,
+                    );
                 } else {
                     ctx.request_repaint();
                 }
