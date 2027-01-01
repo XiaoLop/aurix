@@ -428,6 +428,16 @@ impl TopDownSurface {
     }
 
     pub fn present(&self, window: HWND, position: POINT) -> io::Result<()> {
+        self.present_alpha(window, position, 255, true)
+    }
+
+    pub fn present_alpha(
+        &self,
+        window: HWND,
+        position: POINT,
+        source_alpha: u8,
+        no_resize: bool,
+    ) -> io::Result<()> {
         let size = SIZE {
             cx: self.width as i32,
             cy: self.height as i32,
@@ -435,7 +445,7 @@ impl TopDownSurface {
         let src = POINT::default();
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: source_alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
             ..Default::default()
         };
@@ -446,7 +456,11 @@ impl TopDownSurface {
             hdcSrc: self.dc,
             pptSrc: &src,
             pblend: &blend,
-            dwFlags: ULW_ALPHA | ULW_EX_NORESIZE,
+            dwFlags: if no_resize {
+                ULW_ALPHA | ULW_EX_NORESIZE
+            } else {
+                ULW_ALPHA
+            },
             ..Default::default()
         };
         if unsafe { UpdateLayeredWindowIndirect(window, &update) } == 0 {
