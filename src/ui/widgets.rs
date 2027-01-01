@@ -1,4 +1,4 @@
-use super::{ISLAND_ACTIVE, ISLAND_BG, ISLAND_HOVER, MINT, RIM};
+use super::{ISLAND_ACTIVE, ISLAND_BG, ISLAND_FIELD, ISLAND_HOVER, MINT, RIM, tactile};
 use crate::{Edge, SIDE_INSET, SIDE_RADIUS};
 use eframe::egui::{
     self, Align2, Color32, Context, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense,
@@ -133,13 +133,31 @@ pub(super) fn pill_interact(
     let hover_t = ui
         .ctx()
         .animate_bool_responsive(id.with("hover"), response.hovered() && !selected);
+    let press_t = tactile::press_t(
+        ui.ctx(),
+        id,
+        enabled && response.is_pointer_button_down_on(),
+    );
+    let visual_rect = rect.shrink(press_t * 1.0);
     if !selected && hover_t > 0.01 {
         ui.painter()
-            .rect_filled(rect, radius, ISLAND_HOVER.gamma_multiply(hover_t));
+            .rect_filled(visual_rect, radius, ISLAND_HOVER.gamma_multiply(hover_t));
     }
+    if press_t > 0.01 {
+        ui.painter().rect_filled(
+            visual_rect,
+            radius,
+            ISLAND_FIELD.gamma_multiply(0.35 * press_t),
+        );
+    }
+    if enabled && response.clicked() {
+        let origin = response.interact_pointer_pos().unwrap_or(rect.center());
+        tactile::trigger_bloom(ui.ctx(), id, origin, MINT);
+    }
+    tactile::paint_bloom(ui, id, visual_rect, f32::from(radius));
     if response.has_focus() {
         ui.painter()
-            .rect_stroke(rect, radius, Stroke::new(1.0_f32, MINT), StrokeKind::Inside);
+            .rect_stroke(visual_rect, radius, Stroke::new(1.0_f32, MINT), StrokeKind::Inside);
     }
     response
 }

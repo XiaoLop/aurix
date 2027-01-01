@@ -185,6 +185,7 @@ struct Launcher {
     drag: Option<drag::Payload>,
     hotkey: platform::Hotkey,
     motion: Motion,
+    pending_dismiss: Option<Instant>,
     work_area: platform::WorkArea,
     palette: ui::Palette,
     invocation_target: Option<platform::WindowTarget>,
@@ -282,6 +283,7 @@ impl Launcher {
                 open_at_start,
                 appearance_settings.appearance.power_saving,
             ),
+            pending_dismiss: None,
             work_area,
             palette,
             invocation_target,
@@ -340,8 +342,11 @@ impl Launcher {
             self.set_invocation_target(None);
         }
         if !open {
+            self.pending_dismiss = None;
             self.dock.preview.clear();
             self.cancel_drag();
+        } else {
+            self.pending_dismiss = None;
         }
         if open != self.motion.open {
             if open {
@@ -667,7 +672,15 @@ impl Launcher {
             _ => {}
         }
 
+        if self.pending_dismiss.is_some_and(|due| now >= due) {
+            self.pending_dismiss = None;
+            self.dismiss_after_action(now);
+        }
         self.motion.advance(now);
+        ui::tactile::set_power_saving(
+            ctx,
+            self.motion.animation_mode() == AnimationMode::PowerSaving,
+        );
         if ctx.input(|input| !input.events.is_empty()) {
             self.motion.last_activity = now;
         }
@@ -705,6 +718,7 @@ impl Launcher {
         let (drop_hovering, hovered_paths, has_dropped_paths) = self.dock_window.peek_app_drops();
         let (shelf_drop_hovering, _, _) = self.shelf_window.peek_app_drops();
         let dragging = self.drag.is_some()
+            || self.pending_dismiss.is_some()
             || drop_hovering
             || shelf_drop_hovering
             || self.dock.is_dragging()
@@ -1012,7 +1026,14 @@ impl Launcher {
             }
             Some(ui::Action::OpenApp(id)) => {
                 if self.dock.launch(&self.catalog, id) {
-                    self.dismiss_after_action(Instant::now());
+                    if self.motion.animation_mode() == AnimationMode::Normal
+                        && self.dock.is_hopping(id)
+                    {
+                        self.pending_dismiss =
+                            Some(Instant::now() + ui::tactile::HOP_DISMISS_DELAY);
+                    } else {
+                        self.dismiss_after_action(Instant::now());
+                    }
                 }
                 ctx.request_repaint();
             }

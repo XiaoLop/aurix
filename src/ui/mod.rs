@@ -15,6 +15,7 @@ mod palette;
 mod preview;
 pub(crate) mod settings;
 mod shelf;
+pub(crate) mod tactile;
 mod widgets;
 
 pub use capture::{CaptureMode, ImageAction};
