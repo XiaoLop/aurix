@@ -211,6 +211,7 @@ struct Launcher {
     pending_capture: Option<ui::CaptureMode>,
     capture: Option<platform::Capture>,
     capture_result: Option<ui::CaptureResult>,
+    toast: ui::Toast,
     pinned_captures: Vec<platform::PinnedCapture>,
     started_at: Instant,
     settings: std::io::Result<storage::Settings>,
@@ -309,6 +310,7 @@ impl Launcher {
             capture: None,
             ink: None,
             capture_result: None,
+            toast: ui::Toast::default(),
             pinned_captures: Vec::new(),
             started_at: now,
             settings,
@@ -414,6 +416,7 @@ impl Launcher {
         ctx: &Context,
     ) {
         if self.capture.is_none() {
+            self.toast.dismiss();
             self.standalone_capture = standalone;
             self.pending_capture = Some(mode);
             self.change_visibility(false, now);
@@ -431,13 +434,24 @@ impl Launcher {
         let selection = match result {
             Ok(Some(platform::CaptureOutput::Image(selection))) => Some(selection),
             Ok(Some(platform::CaptureOutput::Color(text))) => {
-                match platform::copy_command_result(text) {
+                match platform::copy_command_result(text.clone()) {
                     Ok(()) => {
                         if !self.standalone_capture {
                             self.finish_command(ctx, now);
                         }
+                        self.toast.color(
+                            self.hotkey.work_area(),
+                            self.motion.animation_mode(),
+                            "已复制色值",
+                            &text,
+                        );
                     }
-                    Err(error) => platform::show_error(&format!("无法复制颜色：{error}")),
+                    Err(error) => self.toast.error(
+                        self.hotkey.work_area(),
+                        self.motion.animation_mode(),
+                        "无法复制颜色",
+                        Some(error.to_string()),
+                    ),
                 }
                 return;
             }
@@ -464,6 +478,7 @@ impl Launcher {
                 ));
                 return;
             }
+            let dimensions = format!("{} × {}", image.width(), image.height());
             self.hotkey.copy_capture_async(ctx, Arc::clone(&image));
             if selection.mode == ui::CaptureMode::Pin {
                 match self
@@ -475,6 +490,12 @@ impl Launcher {
                         if !self.standalone_capture {
                             self.finish_command(ctx, now);
                         };
+                        self.toast.success(
+                            self.hotkey.work_area(),
+                            self.motion.animation_mode(),
+                            "已贴图并复制到剪贴板",
+                            Some(dimensions),
+                        );
                     }
                     Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
                 }
@@ -484,6 +505,13 @@ impl Launcher {
                 self.palette
                     .set_attachment(ctx, plugins::Attachment::Image(image));
                 self.change_visibility(true, now);
+            } else {
+                self.toast.success(
+                    self.hotkey.work_area(),
+                    self.motion.animation_mode(),
+                    "截图已复制到剪贴板",
+                    Some(dimensions),
+                );
             }
         }
     }
@@ -493,13 +521,22 @@ impl Launcher {
             return;
         };
         match action {
-            ui::ImageAction::Pin => match self.hotkey.pin_capture(ctx, image, None) {
-                Ok(pin) => {
-                    self.pinned_captures.push(pin);
-                    self.finish_command(ctx, now);
+            ui::ImageAction::Pin => {
+                let dimensions = format!("{} × {}", image.width(), image.height());
+                match self.hotkey.pin_capture(ctx, image, None) {
+                    Ok(pin) => {
+                        self.pinned_captures.push(pin);
+                        self.finish_command(ctx, now);
+                        self.toast.success(
+                            self.hotkey.work_area(),
+                            self.motion.animation_mode(),
+                            "已创建悬浮贴图",
+                            Some(dimensions),
+                        );
+                    }
+                    Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
                 }
-                Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
-            },
+            }
             ui::ImageAction::Ocr => {
                 self.capture_result = Some(ui::CaptureResult::new(
                     ctx,
@@ -601,7 +638,13 @@ impl Launcher {
         self.pinned_captures
             .retain(platform::PinnedCapture::is_open);
         for error in platform::take_copy_errors() {
-            platform::show_error(&error);
+            let detail = error.strip_prefix("无法复制截图：").unwrap_or(&error).to_owned();
+            self.toast.error(
+                self.hotkey.work_area(),
+                self.motion.animation_mode(),
+                "无法复制截图",
+                Some(detail),
+            );
         }
         self.finish_capture(ctx, now);
         if let Some((image, mode)) = pin_request {
