@@ -836,7 +836,7 @@ impl Registry {
                 let attached =
                     !attachments.is_empty() || c.rules.attachments.kinds.contains(&Kind::Window);
                 let hit = if selected.is_some() {
-                    (!normalized.is_empty() || attached).then_some((Tier::PinnedExact, false))
+                    (!normalized.is_empty() || attached).then_some((Tier::Pinned, false))
                 } else {
                     c.rank(&m.name, query, &normalized, feature, attached)
                 };
@@ -1304,7 +1304,7 @@ impl Declaration {
                     .as_ref()
                     .is_some_and(|(full, abbr)| q == full || q == abbr)
             {
-                return Some((Tier::PinnedExact, true));
+                return Some((Tier::Exact, true));
             }
             // A number embedded in a name (e.g. 64 in Base64) is a poor signal.
             name_match |= text.starts_with(q)

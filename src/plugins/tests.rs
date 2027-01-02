@@ -753,7 +753,7 @@ fn external_content_matches_are_capped_and_require_selection_for_preview() {
         assert!(selected[0].auto_preview);
     }
     let exact = registry.matching("Format JSON", &[], None);
-    assert_eq!(exact[0].tier, Tier::PinnedExact);
+    assert_eq!(exact[0].tier, Tier::Exact);
     assert!(exact[0].matched_name && !exact[0].auto_preview);
 }
 
@@ -790,7 +790,7 @@ fn bare_numbers_do_not_match_digits_inside_a_command_name() {
     }
     let hits = registry.matching("t64", &[], None);
     assert_eq!(hits[0].id.command(), "tool64");
-    assert_eq!(hits[0].tier, Tier::PinnedExact);
+    assert_eq!(hits[0].tier, Tier::Exact);
 }
 
 #[test]
@@ -830,7 +830,7 @@ fn a1_discovery_and_reload_preserve_trusted_identity() {
     assert_eq!(hits.len(), 2);
     assert!(
         hits.iter()
-            .all(|c| c.tier == Tier::PinnedExact && c.conflict)
+            .all(|c| c.tier == Tier::Exact && c.conflict)
     );
     r.set_enabled("user", false);
     assert!(!r.matching("common", &[], None)[0].conflict);

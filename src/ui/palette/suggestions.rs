@@ -125,25 +125,31 @@ impl Palette {
         );
         let now = timestamp();
         let mut hits = Vec::new();
-        let mut push = |tier: Tier, score: u32, item| hits.push((tier, score, item));
+        let mut push = |tier: Tier, bucket: u8, score: u32, item| {
+            hits.push((tier, bucket, score, item));
+        };
+        const EXACT_APP: u8 = 0;
+        const EXACT_COMMAND: u8 = 1;
+        const EXACT_ENTRY: u8 = 2;
+        const REGULAR_APP: u8 = 0;
+        const REGULAR_COMMAND: u8 = 1;
+        const REGULAR_ITEM: u8 = 2;
+        const REGULAR_EXTERNAL_CONTENT: u8 = 3;
         if plain && scoped.is_none() {
             let settings_query: String = q.split_whitespace().collect();
             if ["设置aurix", "aurix设置", "shezhi"].contains(&settings_query.as_str()) {
-                push(Tier::PinnedExact, 0, Candidate::Settings);
+                push(Tier::Exact, EXACT_ENTRY, 0, Candidate::Settings);
             }
             for mode in CaptureMode::matching(&self.query) {
                 let exact = mode.title() == q
                     || crate::search::pinyin_forms(mode.title())
                         .is_some_and(|(full, initials)| full == q || initials == q);
-                push(
-                    if exact {
-                        Tier::PinnedExact
-                    } else {
-                        Tier::Regular
-                    },
-                    0,
-                    Candidate::Capture(mode),
-                );
+                let (tier, bucket) = if exact {
+                    (Tier::Exact, EXACT_ENTRY)
+                } else {
+                    (Tier::Regular, REGULAR_ITEM)
+                };
+                push(tier, bucket, 0, Candidate::Capture(mode));
             }
             let fresh;
             let indices = match &self.ranked_apps {
@@ -156,20 +162,17 @@ impl Palette {
                 }
             };
             for &(i, exact) in indices {
-                push(
-                    if exact {
-                        Tier::PinnedExact
-                    } else {
-                        Tier::Regular
-                    },
-                    0,
-                    Candidate::App(&apps[i]),
-                );
+                let (tier, bucket) = if exact {
+                    (Tier::Exact, EXACT_APP)
+                } else {
+                    (Tier::Regular, REGULAR_APP)
+                };
+                push(tier, bucket, 0, Candidate::App(&apps[i]));
             }
             if feature == Feature::Url
                 && let Some(url) = crate::files::web_url(&self.query)
             {
-                push(Tier::Strong, 0, Candidate::OpenUrl(url));
+                push(Tier::Strong, 0, 0, Candidate::OpenUrl(url));
             }
             if feature != Feature::Url
                 && !commands
@@ -177,7 +180,12 @@ impl Palette {
                     .any(|c| c.tier == Tier::Strong && c.auto_preview)
             {
                 for file in self.files.search(&q) {
-                    push(Tier::Regular, 0, Candidate::File(file, Op::Result));
+                    push(
+                        Tier::Regular,
+                        REGULAR_ITEM,
+                        0,
+                        Candidate::File(file, Op::Result),
+                    );
                 }
             }
             for (key, label, _) in self.search_templates.entries() {
@@ -186,7 +194,8 @@ impl Palette {
                     || (key == "search" && matches!(q.as_str(), "搜索" | "网页搜索"))
                 {
                     push(
-                        Tier::PinnedExact,
+                        Tier::Exact,
+                        EXACT_ENTRY,
                         0,
                         Candidate::Choice(Choice::Search(key.into(), label.into())),
                     );
@@ -200,7 +209,7 @@ impl Palette {
                 .into_iter()
                 .filter(|op| op.title().contains(self.query.trim()))
             {
-                push(Tier::Regular, 0, Candidate::Image(op));
+                push(Tier::Regular, REGULAR_ITEM, 0, Candidate::Image(op));
             }
         } else if self.draft.is_some()
             && let [Attachment::File(path)] = attachments.as_slice()
@@ -211,6 +220,7 @@ impl Palette {
             {
                 push(
                     Tier::Regular,
+                    REGULAR_ITEM,
                     0,
                     Candidate::File(Entry::new(path.clone(), false, false), op),
                 );
@@ -229,11 +239,13 @@ impl Palette {
             if !plain || feature == Feature::Url {
                 c.title = c.short_title.unwrap_or(c.title);
             }
-            let score = if pinned {
-                u32::MAX
-            } else {
-                self.usage.command_score(&key, feature, now)
+            let bucket = match tier {
+                Tier::Exact => EXACT_COMMAND,
+                Tier::Regular if c.matched_name || c.builtin => REGULAR_COMMAND,
+                Tier::Regular => REGULAR_EXTERNAL_CONTENT,
+                _ => 0,
             };
+            let score = self.usage.command_score(&key, feature, now);
             let candidate = if c.auto_preview {
                 match self.responsive.result(&c.id) {
                     Some(result) => Candidate::Responsive(c, result.clone()),
@@ -246,24 +258,24 @@ impl Palette {
             } else {
                 Candidate::Command(c)
             };
-            push(tier, score, candidate);
+            push(tier, bucket, score, candidate);
         }
         if plain && scoped.is_none() && !q.is_empty() {
             for (key, _, _) in self.search_templates.entries() {
                 if let Some(result) = self.search_templates.build(key, &self.query) {
-                    push(Tier::Fallback, 0, Candidate::SearchTemplate(result));
+                    push(Tier::Fallback, 0, 0, Candidate::SearchTemplate(result));
                 }
             }
         }
-        hits.sort_by_key(|(tier, score, _)| tier.sort_key(*score));
+        hits.sort_by_key(|(tier, bucket, score, _)| tier.sort_key(*bucket, *score));
         let mut external = HashSet::new();
         let mut rows = vec![];
-        for (tier, _, candidate) in hits {
+        for (tier, _, _, candidate) in hits {
             // Keep the best automatic content match per external plugin. Explicit
             // searches and pins still give access to the full command list.
             if plain
                 && scoped.is_none()
-                && tier != Tier::PinnedExact
+                && tier != Tier::Pinned
                 && let Candidate::Command(c) = &candidate
                 && !c.builtin
                 && !c.matched_name

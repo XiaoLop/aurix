@@ -409,3 +409,101 @@ fn editing_and_confirming_together_does_not_open_a_generic_action() {
         matches!(frame(&ctx, &mut p, &r, enter()), Some(Action::RunCommand(id, content)) if id.command()=="generate" && content=="report")
     );
 }
+
+#[test]
+fn exact_collision_prefers_app_until_command_is_pinned() {
+    let r = registry();
+    let mut p = Palette {
+        query: "翻译".into(),
+        ..Default::default()
+    };
+    let translate = r.command_id("translation", "translate");
+    p.record_command_use(&translate, features::classify(&p.query));
+    let apps = [IndexedApp::new("翻译".into(), "translate.lnk".into())];
+    let rows = p.results(&r, &apps);
+    assert!(matches!(rows[0], Candidate::App(_)));
+    assert!(matches!(&rows[1], Candidate::Command(c) if c.id == translate && c.tier == Tier::Exact));
+    p.usage.toggle_pin(&translate.usage_key()).unwrap();
+    let rows = p.results(&r, &apps);
+    assert_eq!(first_tool(&rows), "translate");
+    assert!(matches!(rows[1], Candidate::App(_)));
+}
+
+#[test]
+fn regular_capped_external_content_match_never_jumps_ahead_of_apps_or_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = dir.path().join("clock");
+    std::fs::create_dir(&plugin).unwrap();
+    std::fs::write(plugin.join("main.py"), "").unwrap();
+    let manifest = serde_json::json!({
+        "name": "Clock", "id": "clock", "version": "1.0.0",
+        "backend": {"runtime": "python", "entry": "main.py"},
+        "commands": [{
+            "id": "parse",
+            "title": "Parse Date",
+            "trigger": "responsive",
+            "match": {"features": ["timestamp"]}
+        }]
+    });
+    std::fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
+    let r = Registry::scan_fixture(dir.path());
+    let ext = r.command_id("clock", "parse");
+    let mut p = Palette {
+        query: "2026-01-01".into(),
+        files: crate::files::Index::with_names(&["2026-01-01.log"]),
+        ..Default::default()
+    };
+    let feature = features::classify(&p.query);
+    assert_eq!(feature, Feature::Timestamp);
+    for _ in 0..5 {
+        p.record_command_use(&ext, feature);
+    }
+    assert!(p.usage.command_score(&ext.usage_key(), feature, timestamp()) > 0);
+    let apps = [IndexedApp::new("2026-01-01 Notes".into(), "notes.lnk".into())];
+    let rows = p.results(&r, &apps);
+    assert!(matches!(rows[0], Candidate::App(_)));
+    assert!(matches!(&rows[1], Candidate::File(f, Op::Result) if f.name == "2026-01-01.log"));
+    assert!(matches!(
+        &rows[2],
+        Candidate::Command(c) if c.id == ext && c.tier == Tier::Regular && !c.matched_name && !c.builtin
+    ));
+}
+
+#[test]
+fn name_prefix_stays_ahead_of_files_and_weak_numeric_learning_still_applies() {
+    let dir = tempfile::tempdir().unwrap();
+    for (id, title) in [("alpha", "Clock Alpha"), ("beta", "Clock Beta")] {
+        let plugin = dir.path().join(id);
+        std::fs::create_dir(&plugin).unwrap();
+        std::fs::write(plugin.join("main.py"), "").unwrap();
+        let manifest = serde_json::json!({
+            "name": title, "id": id, "version": "1.0.0",
+            "backend": {"runtime": "python", "entry": "main.py"},
+            "commands": [{
+                "id": id,
+                "title": title,
+                "trigger": "responsive",
+                "match": {"features": ["number"]}
+            }]
+        });
+        std::fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
+    }
+    let r = Registry::scan_fixture(dir.path());
+    let mut p = Palette {
+        query: "cloc".into(),
+        files: crate::files::Index::with_names(&["clock.txt"]),
+        ..Default::default()
+    };
+    let rows = p.results(&r, &[]);
+    assert!(matches!(&rows[0], Candidate::Command(c) if c.matched_name && c.tier == Tier::Regular));
+    assert!(matches!(&rows[1], Candidate::Command(c) if c.matched_name && c.tier == Tier::Regular));
+    assert!(matches!(&rows[2], Candidate::File(f, Op::Result) if f.name == "clock.txt"));
+
+    p.query = "1000".into();
+    let rows = p.results(&r, &[]);
+    assert_eq!(first_tool(&rows), "alpha");
+    let beta = r.command_id("beta", "beta");
+    p.record_command_use(&beta, Feature::Number);
+    p.query = "2000".into();
+    assert_eq!(first_tool(&p.results(&r, &[])), "beta");
+}
