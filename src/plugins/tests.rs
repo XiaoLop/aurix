@@ -299,7 +299,7 @@ fn reload_applies_valid_manifest_changes_and_keeps_unrelated_commands() {
     let (mut registry, diagnostics) = Registry::load(root.path());
     assert!(diagnostics.is_empty());
     let keep = registry
-        .matching("", &[], None)
+        .matching("value", &[], None)
         .into_iter()
         .find(|command| command.title == "Stable")
         .unwrap()
@@ -331,7 +331,7 @@ fn reload_applies_valid_manifest_changes_and_keeps_unrelated_commands() {
     assert_eq!(report.diagnostics.len(), 1);
     assert!(report.diagnostics[0].contains("broken"));
     assert_eq!(registry.worker_revision(&keep), 0);
-    let commands = registry.matching("", &[], None);
+    let commands = registry.matching("value", &[], None);
     assert_eq!(
         commands
             .iter()
@@ -345,7 +345,7 @@ fn reload_applies_valid_manifest_changes_and_keeps_unrelated_commands() {
     registry.root = root.path().join("missing");
     let failed = registry.reload();
     assert!(!failed.applied);
-    assert_eq!(registry.matching("", &[], None).len(), 3);
+    assert_eq!(registry.matching("value", &[], None).len(), 3);
 }
 fn manifest(id: &str, entry: &str, commands: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
@@ -546,6 +546,7 @@ fn batch_matching_and_execution_validate_the_same_count_limits() {
     let error = registry.start(
         matches(2)[0].id.clone(),
         String::new(),
+        serde_json::json!({}),
         files,
         None,
         eframe::egui::Context::default(),
@@ -564,7 +565,7 @@ fn batch_plugin_receives_every_file_in_drop_order() {
         root.path().join("batch/main.py"),
         r#"from pathlib import Path
 
-def run(command_id, attachments, query, progress):
+def run(command_id, attachments, query, params, progress):
     assert command_id == "all"
     assert all(item["kind"] == "file" for item in attachments)
     return "|".join(Path(item["path"]).read_text(encoding="utf-8") for item in attachments)
@@ -586,6 +587,7 @@ def run(command_id, attachments, query, progress):
         .start(
             id,
             String::new(),
+            serde_json::json!({}),
             attachments,
             None,
             eframe::egui::Context::default(),
@@ -669,6 +671,90 @@ fn a1_shared_schema_cases_and_registered_examples() {
 }
 
 #[test]
+fn external_content_matches_are_capped_and_require_selection_for_preview() {
+    use serde_json::json;
+    let builtins = TaskFiles::for_test();
+    let external = TaskFiles::for_test();
+    let plugin = |id: &str| {
+        json!({
+            "id": id, "name": "Formatter", "version": "1.0.0",
+            "backend": {"runtime":"python","entry":"main.py"},
+            "commands": [
+                {"id":"object", "title":"Format JSON", "trigger":"responsive", "match":{"features":["json"]}},
+                {"id":"pattern", "title":"Pattern", "trigger":"responsive", "match":{"query":".*"}},
+                {"id":"any", "title":"Any text", "trigger":"responsive", "match":{"features":["text"]}}
+            ]
+        })
+    };
+    fixture(external.path(), "external", plugin("external"));
+    fixture(builtins.path(), "extra", plugin("extra"));
+    let (registry, errors) = Registry::load_sources(
+        builtins.path(),
+        UiRegistry::built_in(),
+        vec![(Source::Installed, external.path().join("external"))],
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    let query = r#"{"a":1}"#;
+    let matches = registry.matching(query, &[], None);
+    assert_eq!(matches.len(), 6);
+    for hit in matches {
+        assert!(!hit.builtin && !hit.matched_name && !hit.auto_preview);
+        let expected = match hit.id.command() {
+            "object" => Tier::Regular,
+            "pattern" => Tier::Weak,
+            "any" => Tier::Fallback,
+            _ => unreachable!(),
+        };
+        assert_eq!(hit.tier, expected);
+        let selected = registry.matching_for(query, Feature::Json, &[], None, Some(&hit.id));
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, hit.id);
+        assert!(selected[0].auto_preview);
+    }
+    let exact = registry.matching("Format JSON", &[], None);
+    assert_eq!(exact[0].tier, Tier::PinnedExact);
+    assert!(exact[0].matched_name && !exact[0].auto_preview);
+}
+
+#[test]
+fn bundled_id_cannot_be_claimed_by_an_unrelated_plugin() {
+    let builtins = TaskFiles::for_test();
+    let external = TaskFiles::for_test();
+    let fake = manifest(
+        "utilities",
+        "main.py",
+        serde_json::json!([{"id":"run","title":"Run"}]),
+    );
+    fixture(builtins.path(), "fake", fake.clone());
+    fixture(external.path(), "utilities", fake);
+    let (registry, errors) = Registry::load_sources(
+        builtins.path(),
+        UiRegistry::built_in(),
+        vec![(Source::Installed, external.path().join("utilities"))],
+    );
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().all(|message| message.contains("id:")));
+    assert!(registry.plugins.is_empty());
+}
+
+#[test]
+fn bare_numbers_do_not_match_digits_inside_a_command_name() {
+    let (registry, errors) = Registry::load(&resource_root().unwrap().join("plugins"));
+    assert!(errors.is_empty(), "{errors:?}");
+    for number in ["6", "64"] {
+        let hits = registry.matching(number, &[], None);
+        assert_eq!(hits[0].tier, Tier::Weak);
+        assert!(
+            hits.iter()
+                .all(|c| !c.matched_name && c.id.command() != "base64")
+        );
+    }
+    let hits = registry.matching("b64", &[], None);
+    assert_eq!(hits[0].id.command(), "base64");
+    assert_eq!(hits[0].tier, Tier::PinnedExact);
+}
+
+#[test]
 fn a1_discovery_and_reload_preserve_trusted_identity() {
     use serde_json::json;
     let builtins = TaskFiles::for_test();
@@ -705,7 +791,7 @@ fn a1_discovery_and_reload_preserve_trusted_identity() {
     assert_eq!(hits.len(), 2);
     assert!(
         hits.iter()
-            .all(|c| c.tier == MatchTier::Exact && c.conflict)
+            .all(|c| c.tier == Tier::PinnedExact && c.conflict)
     );
     r.set_enabled("user", false);
     assert!(!r.matching("common", &[], None)[0].conflict);
@@ -802,7 +888,7 @@ fn a2_helper_reload_crash_retry_disable_and_shutdown() {
             root.join(name).join("main.py"),
             r#"
 import helper,os,time
-def run(command_id,attachments,query,progress):
+def run(command_id,attachments,query,params,progress):
     if query=="crash":os._exit(7)
     if query=="slow":
         progress("ready")
@@ -818,6 +904,7 @@ def run(command_id,attachments,query,progress):
         r.start(
             r.command_id(name, "run"),
             q.into(),
+            serde_json::json!({}),
             vec![],
             None,
             Default::default(),

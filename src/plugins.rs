@@ -37,7 +37,11 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::{platform::WindowContext, search::pinyin_forms};
+use crate::{
+    platform::WindowContext,
+    search::{features::Feature, pinyin_forms, ranking::Tier},
+};
+use serde_json::Value;
 
 use aurix_plugin_sdk::RpcTask;
 pub use aurix_plugin_sdk::{PanelTask as Task, TaskEvent};
@@ -93,18 +97,13 @@ impl CommandId {
         &self.plugin
     }
 
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+
     pub fn usage_key(&self) -> String {
         format!("command:{}/{}", self.plugin, self.command)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum MatchTier {
-    Exact,
-    Regex,
-    Prefix,
-    Contains,
-    Attachment,
 }
 
 pub struct Command<'a> {
@@ -114,21 +113,12 @@ pub struct Command<'a> {
     pub title: &'a str,
     pub description: &'a str,
     pub trigger: Trigger,
-    pub tier: MatchTier,
-    pub keyword: Option<&'a str>,
-    pub prefill_prefix: Option<&'a str>,
+    pub tier: Tier,
+    pub matched_name: bool,
+    pub builtin: bool,
     pub auto_preview: bool,
     pub conflict: bool,
     pub preview: Option<PreviewKind>,
-}
-
-pub struct SlashCommand<'a> {
-    pub id: CommandId,
-    pub title: &'a str,
-    pub description: &'a str,
-    pub primary: &'a str,
-    pub keywords: &'a [String],
-    pub conflict: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -357,6 +347,10 @@ struct Rules {
     #[serde(default)]
     attachments: AttachmentRule,
     query: Option<Pattern>,
+    #[serde(default)]
+    features: Vec<Feature>,
+    #[serde(default)]
+    fallback: bool,
 }
 
 #[derive(Default, Deserialize, PartialEq, Eq)]
@@ -389,34 +383,6 @@ impl<'de> Deserialize<'de> for Pattern {
         regex::Regex::new(&s)
             .map(Self)
             .map_err(serde::de::Error::custom)
-    }
-}
-
-enum QueryLanguage {
-    Zh,
-    En,
-}
-
-pub fn english_text(text: &str) -> bool {
-    matches!(QueryLanguage::detect(text), Some(QueryLanguage::En))
-}
-impl QueryLanguage {
-    fn detect(query: &str) -> Option<Self> {
-        let mut has_latin = false;
-        for ch in query.chars() {
-            if matches!(
-                ch,
-                '\u{3400}'..='\u{4DBF}'
-                    | '\u{4E00}'..='\u{9FFF}'
-                    | '\u{F900}'..='\u{FAFF}'
-                    | '\u{20000}'..='\u{2FA1F}'
-                    | '\u{30000}'..='\u{323AF}'
-            ) {
-                return Some(Self::Zh);
-            }
-            has_latin |= ch.is_ascii_alphabetic() || matches!(ch, 'Ａ'..='Ｚ' | 'ａ'..='ｚ');
-        }
-        has_latin.then_some(Self::En)
     }
 }
 
@@ -601,6 +567,12 @@ impl Registry {
 
                     if source != Source::BuiltIn && reserved.contains(id) || ids.contains(id) {
                         return Err(format!("id: 插件 ID 重复 ({id})"));
+                    }
+                    if source == Source::BuiltIn
+                        && BUNDLED.iter().any(|item| item.id == *id)
+                        && directory.file_name().and_then(|s| s.to_str()) != Some(id.as_str())
+                    {
+                        return Err(format!("id: 内置插件目录必须与 ID 一致 ({id})"));
                     }
                     if source != Source::BuiltIn
                         && matches!(plugin.manifest.frontend, Frontend::NativeRust { .. })
@@ -817,53 +789,64 @@ impl Registry {
             })
             .collect()
     }
-    pub fn slash_commands(&self) -> Vec<SlashCommand<'_>> {
-        self.enabled_plugins()
-            .flat_map(|plugin| {
-                plugin.manifest.commands.iter().filter_map(move |command| {
-                    if !command.rules.accepts(&[], None) {
-                        return None;
-                    }
-                    let primary = command.slash_keyword()?;
-                    Some(SlashCommand {
-                        id: CommandId {
-                            plugin: plugin.manifest.id.clone(),
-                            command: command.id.clone(),
-                        },
-                        title: &command.title,
-                        description: &command.description,
-                        primary,
-                        keywords: &command.keywords,
-                        conflict: command.conflict,
-                    })
-                })
-            })
-            .collect()
-    }
-
+    #[cfg(test)]
     pub fn matching(
         &self,
         query: &str,
         attachments: &[&Attachment],
         window: Option<&WindowContext>,
     ) -> Vec<Command<'_>> {
+        let feature = crate::search::features::classify(query);
+        self.matching_for(query, feature, attachments, window, None)
+    }
+
+    /// A selected tool owns its input until the user leaves that scope.
+    pub fn matching_for(
+        &self,
+        query: &str,
+        feature: Feature,
+        attachments: &[&Attachment],
+        window: Option<&WindowContext>,
+        selected: Option<&CommandId>,
+    ) -> Vec<Command<'_>> {
         let normalized = query.trim().to_lowercase();
         let mut matches = Vec::new();
         for plugin in self.enabled_plugins() {
             let m = &plugin.manifest;
+            // A local plugin copied into the distribution directory is not bundled.
+            let builtin =
+                plugin.prefs.origin() == "builtin" && BUNDLED.iter().any(|item| item.id == m.id);
             for c in &m.commands {
-                if !c.rules.accepts(attachments, window) {
+                if selected.is_some_and(|id| id.plugin != m.id || id.command != c.id)
+                    || !c.rules.accepts(attachments, window)
+                {
                     continue;
                 }
-                let Some((tier, regex)) = c.rank(
-                    &m.name,
-                    query,
-                    &normalized,
-                    !attachments.is_empty() || c.rules.attachments.kinds.contains(&Kind::Window),
-                ) else {
+                let attached =
+                    !attachments.is_empty() || c.rules.attachments.kinds.contains(&Kind::Window);
+                let hit = if selected.is_some() {
+                    (!normalized.is_empty() || attached).then_some((Tier::PinnedExact, false))
+                } else {
+                    c.rank(&m.name, query, &normalized, feature, attached)
+                };
+                let Some((tier, matched_name)) = hit else {
                     continue;
                 };
-                let accepts_query = c.rules.query.is_none() || regex;
+                if selected.is_none()
+                    && m.id == "utilities"
+                    && c.id == "base"
+                    && feature == Feature::Number
+                    && !normalized
+                        .trim_start_matches(['+', '-'])
+                        .bytes()
+                        .all(|n| n.is_ascii_digit())
+                {
+                    continue;
+                }
+                let auto_preview = c.trigger == Trigger::Responsive
+                    && !matched_name
+                    && (selected.is_some() || (builtin && tier != Tier::Fallback))
+                    && plugin.prefs.ready(m).is_ok();
                 matches.push(Command {
                     icon: c.icon.as_ref().or(m.icon.as_ref()).and_then(|v| v.to_str()),
                     short_title: c.short_title.as_deref(),
@@ -872,25 +855,24 @@ impl Registry {
                     description: &c.description,
                     trigger: c.trigger,
                     preview: c.preview,
-                    tier,
-                    keyword: c.keyword(query),
-                    prefill_prefix: if attachments.is_empty()
-                        && c.trigger == Trigger::Responsive
-                        && !accepts_query
-                    {
-                        c.slash_keyword()
-                    } else {
-                        None
-                    },
-                    auto_preview: plugin.prefs.ready(m).is_ok()
-                        && c.trigger == Trigger::Responsive
-                        && accepts_query,
+                    tier: tier.for_plugin(builtin),
+                    matched_name,
+                    builtin,
+                    auto_preview,
                     conflict: c.conflict,
                 });
             }
         }
         matches.sort_by(|a, b| {
-            (a.tier, &a.id.plugin, &a.id.command).cmp(&(b.tier, &b.id.plugin, &b.id.command))
+            (a.tier, &a.id.plugin)
+                .cmp(&(b.tier, &b.id.plugin))
+                .then_with(|| {
+                    if normalized.is_empty() {
+                        a.id.command.cmp(&b.id.command)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
         });
         matches
     }
@@ -903,21 +885,19 @@ impl Registry {
         self.command(id)
             .is_ok_and(|(_, c)| c.rules.accepts(attachments, window))
     }
-    pub fn keyword(&self, id: &CommandId, query: &str) -> Option<&str> {
-        self.command(id).ok()?.1.keyword(query)
-    }
-
     pub fn start(
         &self,
         id: CommandId,
-        query: String,
+        input: String,
+        params: Value,
         attachments: Vec<Attachment>,
         window: Option<&WindowContext>,
         ctx: eframe::egui::Context,
     ) -> Result<Task, String> {
         self.submit(
             id,
-            query,
+            input,
+            params,
             attachments,
             window,
             python::RequestKind::Invoke,
@@ -928,14 +908,16 @@ impl Registry {
     pub fn preview(
         &self,
         id: CommandId,
-        query: String,
+        input: String,
+        params: Value,
         attachments: Vec<Attachment>,
         window: Option<&WindowContext>,
         ctx: eframe::egui::Context,
     ) -> Result<Task, String> {
         self.submit(
             id,
-            query,
+            input,
+            params,
             attachments,
             window,
             python::RequestKind::Preview,
@@ -943,10 +925,12 @@ impl Registry {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn act(
         &self,
         id: CommandId,
-        query: String,
+        input: String,
+        params: Value,
         attachments: Vec<Attachment>,
         window: Option<&WindowContext>,
         action: PanelAction,
@@ -961,7 +945,8 @@ impl Registry {
         }
         self.submit(
             id,
-            query,
+            input,
+            params,
             attachments,
             window,
             python::RequestKind::Action { action },
@@ -969,10 +954,12 @@ impl Registry {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn submit(
         &self,
         id: CommandId,
-        query: String,
+        input: String,
+        params: Value,
         mut attachments: Vec<Attachment>,
         window: Option<&WindowContext>,
         kind: python::RequestKind,
@@ -990,15 +977,12 @@ impl Registry {
             return Err("插件缺少文件读取或窗口上下文授权。".into());
         }
         let inputs: Vec<_> = attachments.iter().collect();
-        if !command.rules.accepts(&inputs, window)
-            || command
-                .rank(
-                    &plugin.manifest.name,
-                    &query,
-                    &query.trim().to_lowercase(),
-                    !inputs.is_empty() || command.rules.attachments.kinds.contains(&Kind::Window),
-                )
-                .is_none()
+        // A selected tool may receive a partial value while editing. Feature
+        // detection ranks suggestions. Authority and context are rechecked here.
+        if !params.is_object()
+            || !command.rules.accepts(&inputs, window)
+            || (matches!(kind, python::RequestKind::Preview)
+                && command.trigger != Trigger::Responsive)
         {
             return Err("当前附件或输入已不符合命令条件。".into());
         }
@@ -1016,7 +1000,8 @@ impl Registry {
                         &self.root,
                         python::Invocation {
                             command_id: id.command,
-                            query,
+                            input,
+                            params,
                             attachments,
                             kind,
                         },
@@ -1276,53 +1261,71 @@ impl Rules {
 }
 
 impl Declaration {
-    fn slash_keyword(&self) -> Option<&str> {
-        self.keywords
-            .iter()
-            .map(String::as_str)
-            .find(|k| k.starts_with('/'))
-    }
-
-    fn keyword(&self, query: &str) -> Option<&str> {
-        let q = query.trim().to_lowercase();
-        self.keywords
-            .iter()
-            .filter(|k| {
-                q.strip_prefix(&k.to_lowercase())
-                    .is_some_and(|tail| tail.is_empty() || tail.starts_with(char::is_whitespace))
-            })
-            .max_by_key(|k| k.len())
-            .map(String::as_str)
-    }
-    fn rank(&self, name: &str, raw: &str, q: &str, attached: bool) -> Option<(MatchTier, bool)> {
-        let regex = self.rules.query.as_ref().is_some_and(|p| p.0.is_match(raw));
-        let mut tier = regex.then_some(MatchTier::Regex);
-        if !q.is_empty() {
-            for value in [name, self.title.as_str()]
-                .into_iter()
-                .chain(self.keywords.iter().map(String::as_str))
-            {
-                let text = value.to_lowercase();
-                if text == q
-                    || pinyin_forms(value)
-                        .is_some_and(|(full, initials)| q == full || q == initials)
-                {
-                    tier = Some(MatchTier::Exact);
-                    break;
-                }
-                if text.starts_with(q) {
-                    tier = Some(MatchTier::Prefix.min(tier.unwrap_or(MatchTier::Prefix)));
-                } else if text.contains(q) {
-                    tier.get_or_insert(MatchTier::Contains);
-                }
+    fn rank(
+        &self,
+        name: &str,
+        raw: &str,
+        q: &str,
+        feature: Feature,
+        attached: bool,
+    ) -> Option<(Tier, bool)> {
+        let fallback = self.rules.fallback || self.rules.features.contains(&Feature::Text);
+        if q.is_empty() {
+            if self.rules.query.as_ref().is_some_and(|p| p.0.is_match(raw)) {
+                return Some((if fallback { Tier::Fallback } else { Tier::Weak }, false));
             }
-        } else if self.rules.query.is_none()
-            && attached
-            && self.rules.attachments != AttachmentRule::default()
-        {
-            tier = Some(MatchTier::Attachment);
+            return (attached
+                && self.rules.query.is_none()
+                && self.rules.features.is_empty()
+                && self.rules.attachments != AttachmentRule::default())
+            .then_some((
+                if self.rules.fallback {
+                    Tier::Fallback
+                } else {
+                    Tier::Regular
+                },
+                false,
+            ));
         }
-        tier.map(|t| (t, regex))
+        let mut name_match = false;
+        for value in [name, self.title.as_str()]
+            .into_iter()
+            .chain(self.keywords.iter().map(String::as_str))
+        {
+            let text = value.to_lowercase();
+            let forms = q.is_ascii().then(|| pinyin_forms(value)).flatten();
+            if text == q
+                || forms
+                    .as_ref()
+                    .is_some_and(|(full, abbr)| q == full || q == abbr)
+            {
+                return Some((Tier::PinnedExact, true));
+            }
+            // A number embedded in a name (e.g. 64 in Base64) is a poor signal.
+            name_match |= text.starts_with(q)
+                || (!fallback && feature != Feature::Number && text.contains(q))
+                || forms.is_some_and(|(full, abbr)| {
+                    q.len() >= 2 && (full.starts_with(q) || abbr.starts_with(q))
+                });
+        }
+        let matches_feature = self.rules.features.iter().any(|&f| feature.matches(f));
+        let content = if fallback {
+            Tier::Fallback
+        } else if matches_feature {
+            match feature {
+                Feature::Number | Feature::Base64 => Tier::Weak,
+                Feature::English | Feature::Chinese | Feature::Text => Tier::Fallback,
+                _ => Tier::Strong,
+            }
+        } else {
+            Tier::Weak
+        };
+        let matched =
+            matches_feature || self.rules.query.as_ref().is_some_and(|p| p.0.is_match(raw));
+        if name_match && (!matched || content >= Tier::Regular) {
+            return Some((Tier::Regular, true));
+        }
+        matched.then_some((content, false))
     }
 }
 

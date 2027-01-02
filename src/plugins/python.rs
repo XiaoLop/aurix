@@ -47,7 +47,7 @@ use super::{
     preferences::Payload,
 };
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const TIMEOUT: Duration = Duration::from_secs(60);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MAX_LINE: u64 = 8 * 1024 * 1024;
@@ -88,7 +88,8 @@ struct Request {
     request_id: String,
     command_id: String,
     attachments: Vec<Input>,
-    query: String,
+    input: String,
+    params: Value,
     #[serde(flatten)]
     kind: RequestKind,
 }
@@ -104,7 +105,6 @@ pub(super) enum RequestKind {
     },
     Rpc {
         method: String,
-        params: Value,
     },
 }
 
@@ -189,9 +189,10 @@ impl WorkerPool {
             plugin_root,
             Invocation {
                 command_id,
-                query: String::new(),
+                input: String::new(),
+                params,
                 attachments: Vec::new(),
-                kind: RequestKind::Rpc { method, params },
+                kind: RequestKind::Rpc { method },
             },
             ctx,
             WorkerEvent::rpc,
@@ -502,7 +503,8 @@ struct Execution {
 
 pub(super) struct Invocation {
     pub command_id: String,
-    pub query: String,
+    pub input: String,
+    pub params: Value,
     pub attachments: Vec<Attachment>,
     pub kind: RequestKind,
 }
@@ -702,7 +704,8 @@ fn execute(
         request_id: request_id.clone(),
         command_id: invocation.command_id,
         attachments: inputs,
-        query: invocation.query,
+        input: invocation.input,
+        params: invocation.params,
         kind: match invocation.kind {
             RequestKind::Preview => RequestKind::Invoke,
             kind => kind,

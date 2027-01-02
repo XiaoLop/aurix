@@ -5,19 +5,46 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+use crate::search::features::Feature;
 
 #[derive(Default)]
 pub struct SearchUsage {
     database: Option<(PathBuf, Connection)>,
     queries: HashMap<String, HashMap<String, Entry>>,
     entries: HashMap<String, Entry>,
+    commands: HashMap<String, HashMap<String, CommandPreference>>,
 }
 
 #[derive(Clone, Copy)]
 struct Entry {
     launch_count: u64,
     last_used: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct CommandPreference {
+    weight: f64,
+    last_used: u64,
+}
+
+impl CommandPreference {
+    const HALF_LIFE: f64 = 30.0 * 86_400.0;
+    const LIMIT: f64 = 8.0;
+
+    fn weight_at(self, now: u64) -> f64 {
+        let age = now.saturating_sub(self.last_used) as f64;
+        self.weight * (-age / Self::HALF_LIFE).exp2()
+    }
+
+    // Decay on writes too, so one new choice cannot revive years of old clicks.
+    fn selected(self, now: u64) -> Self {
+        Self {
+            weight: (self.weight_at(now) + 1.0).min(Self::LIMIT),
+            last_used: now.max(self.last_used),
+        }
+    }
 }
 
 impl SearchUsage {
@@ -38,6 +65,12 @@ impl SearchUsage {
                    query_key TEXT NOT NULL, target_key TEXT NOT NULL,
                    launch_count INTEGER NOT NULL, last_used INTEGER NOT NULL,
                    PRIMARY KEY(query_key,target_key)
+                 ) STRICT;
+                 CREATE TABLE IF NOT EXISTS command_feature_usage (
+                     feature TEXT NOT NULL, target_key TEXT NOT NULL,
+                     weight REAL NOT NULL CHECK (weight > 0),
+                     last_used INTEGER NOT NULL CHECK (last_used >= 0),
+                     PRIMARY KEY (feature, target_key)
                  ) STRICT;",
             )?;
             let mut statement = connection
@@ -55,10 +88,32 @@ impl SearchUsage {
                 .collect::<rusqlite::Result<_>>()?;
             drop(statement);
             let queries = Self::load_queries(&connection)?;
+            // Legacy command counts have no input category. Keep pins, but start
+            // each feature with its own history instead of seeding it from totals.
+            let mut commands = HashMap::new();
+            {
+                let mut stmt = connection.prepare(
+                    "SELECT feature, target_key, weight, last_used FROM command_feature_usage",
+                )?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    commands
+                        .entry(row.get(0)?)
+                        .or_insert_with(HashMap::new)
+                        .insert(
+                            row.get(1)?,
+                            CommandPreference {
+                                weight: row.get(2)?,
+                                last_used: row.get(3)?,
+                            },
+                        );
+                }
+            }
             Ok(Self {
                 database: Some((path.to_owned(), connection)),
                 entries,
                 queries,
+                commands,
             })
         };
         open().map_err(|error| super::database_error("读取搜索使用记录", path, error))
@@ -138,23 +193,46 @@ impl SearchUsage {
         Ok(())
     }
     pub fn record(&mut self, key: String, now: u64) -> io::Result<()> {
-        self.record_keys(vec![key], now)
+        self.record_with_query(vec![key], now, None)
     }
-    pub fn record_command(
-        &mut self,
-        key: String,
-        keyword: Option<&str>,
-        now: u64,
-    ) -> io::Result<()> {
-        let mut keys = vec![];
-        if let Some(k) = keyword {
-            keys.push(format!("keyword:{key}:{}", k.to_lowercase()));
-        }
-        keys.push(key);
-        self.record_keys(keys, now)
-    }
-    fn record_keys(&mut self, keys: Vec<String>, now: u64) -> io::Result<()> {
-        self.record_with_query(keys, now, None)
+    pub fn record_command(&mut self, key: String, feature: Feature, now: u64) -> io::Result<()> {
+        let bucket = feature.key();
+        let next = if let Some((path, db)) = &mut self.database {
+            let err = |e| super::database_error("保存命令偏好", path, e);
+            // Acquire the write lock before reading, allowing multiple launchers
+            // to update the same bucket without overwriting each other's choices.
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(err)?;
+            let previous = tx.query_row(
+                "SELECT weight, last_used FROM command_feature_usage WHERE feature=?1 AND target_key=?2",
+                params![bucket, key],
+                |row| Ok(CommandPreference { weight: row.get(0)?, last_used: row.get(1)? }),
+            ).optional().map_err(err)?.unwrap_or_default();
+            let next = previous.selected(now);
+            tx.execute(
+                "INSERT INTO command_feature_usage(feature, target_key, weight, last_used)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(feature, target_key) DO UPDATE SET
+                 weight=excluded.weight, last_used=excluded.last_used",
+                params![bucket, key, next.weight, next.last_used],
+            )
+            .map_err(err)?;
+            tx.commit().map_err(err)?;
+            next
+        } else {
+            self.commands
+                .get(bucket)
+                .and_then(|m| m.get(&key))
+                .copied()
+                .unwrap_or_default()
+                .selected(now)
+        };
+        self.commands
+            .entry(bucket.to_owned())
+            .or_default()
+            .insert(key, next);
+        Ok(())
     }
     fn record_with_query(
         &mut self,
@@ -230,26 +308,27 @@ impl SearchUsage {
         Ok(())
     }
     pub fn clear_commands(&mut self) -> io::Result<()> {
-        if let Some((path, conn)) = &self.database {
-            conn.execute("DELETE FROM search_usage WHERE target_key GLOB 'command:*' OR target_key GLOB 'keyword:command:*'",[]).map_err(|e|super::database_error("清空命令历史",path,e))?;
+        if let Some((path, conn)) = &mut self.database {
+            let err = |e| super::database_error("清空命令历史", path, e);
+            let tx = conn.transaction().map_err(err)?;
+            tx.execute("DELETE FROM command_feature_usage", [])
+                .map_err(err)?;
+            tx.execute(
+                "DELETE FROM search_usage WHERE target_key GLOB 'command:*' OR target_key GLOB 'keyword:command:*'",
+                [],
+            ).map_err(err)?;
+            tx.commit().map_err(err)?;
         }
+        self.commands.clear();
         self.entries
             .retain(|k, _| !k.starts_with("command:") && !k.starts_with("keyword:command:"));
         Ok(())
     }
-    pub fn command_score(&self, key: &str, keyword: Option<&str>) -> (u64, u64, u64) {
-        let total = self.entries.get(key);
-        let count = keyword
-            .and_then(|k| {
-                self.entries
-                    .get(&format!("keyword:{key}:{}", k.to_lowercase()))
-            })
-            .map_or(0, |e| e.launch_count);
-        (
-            count,
-            total.map_or(0, |e| e.launch_count),
-            total.map_or(0, |e| e.last_used),
-        )
+    pub fn command_score(&self, key: &str, feature: Feature, now: u64) -> u32 {
+        self.commands
+            .get(feature.key())
+            .and_then(|m| m.get(key))
+            .map_or(0, |pref| (1_000.0 * pref.weight_at(now)).round() as u32)
     }
 
     pub fn boost(&self, key: &str, now: u64) -> usize {
@@ -279,6 +358,75 @@ pub fn timestamp() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_scores_generalize_within_one_bucket_and_cap_old_clicks() {
+        use crate::search::features::classify;
+
+        let mut u = SearchUsage::default();
+        let key = "command:utilities/base";
+        let now = 100;
+        let month = 30 * 86_400;
+        for _ in 0..100 {
+            u.record_command(key.into(), classify("1000"), now).unwrap();
+        }
+        assert_eq!(u.command_score(key, classify("2000"), now), 8000);
+        assert_eq!(u.command_score(key, classify("1700000000"), now), 0);
+        assert_eq!(u.command_score(key, classify("report"), now), 0);
+        assert_eq!(u.command_score(key, Feature::Number, now + month), 4000);
+        let later = now + 4 * month;
+        u.record_command(key.into(), Feature::Number, later)
+            .unwrap();
+        assert_eq!(u.command_score(key, Feature::Number, later), 1500);
+        assert_eq!(u.command_score(key, Feature::Number, now), 1500);
+        assert_eq!(u.command_score(key, Feature::Number, later + 24 * month), 0);
+    }
+
+    #[test]
+    fn feature_history_is_private_atomic_and_independent_of_legacy_counts_and_pins() {
+        use crate::search::features::classify;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::storage::DATABASE_FILE);
+        let key = "command:utilities/json";
+        let input = r#"{"secret":"private-value"}"#;
+        let mut a = SearchUsage::open(&path).unwrap();
+        a.record(key.into(), 10).unwrap();
+        a.record(format!("keyword:{key}:/json"), 11).unwrap();
+        a.learn("app:editor".into(), "edit", 12).unwrap();
+        a.toggle_pin(key).unwrap();
+        let mut b = SearchUsage::open(&path).unwrap();
+        assert_eq!(b.command_score(key, Feature::Json, 13), 0);
+        a.record_command(key.into(), classify(input), 13).unwrap();
+        b.record_command(key.into(), classify(input), 13).unwrap();
+        drop((a, b));
+
+        let mut reopened = SearchUsage::open(&path).unwrap();
+        assert_eq!(reopened.command_score(key, Feature::Json, 13), 2000);
+        let conn = &reopened.database.as_ref().unwrap().1;
+        let stored: (String, String) = conn
+            .query_row(
+                "SELECT feature, target_key FROM command_feature_usage",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, ("json".to_owned(), key.to_owned()));
+        assert!(
+            !fs::read(&path)
+                .unwrap()
+                .windows(13)
+                .any(|s| s == b"private-value")
+        );
+
+        reopened.clear_commands().unwrap();
+        assert_eq!(reopened.command_score(key, Feature::Json, 13), 0);
+        let reopened = SearchUsage::open(&path).unwrap();
+        assert_eq!(reopened.command_score(key, Feature::Json, 13), 0);
+        assert!(!reopened.learned(key));
+        assert!(reopened.pinned(key));
+        assert_eq!(reopened.preference("edit", "app:editor", 13), 12);
+    }
 
     #[test]
     fn usage_persists_and_updates_atomically_when_two_connections_record_launches() {

@@ -250,33 +250,15 @@ impl QrPanel {
 
 impl PluginUi for QrPanel {
     fn on_open(&mut self, launch: LaunchContext, host: &mut HostContext<'_>) {
-        let attached = launch
+        let input = launch
             .attachments
             .into_iter()
             .find_map(|attachment| match attachment {
                 Attachment::Text(text) => Some(text),
                 _ => None,
-            });
-        if let Some(text) = attached {
-            self.set_input(&text, host.ctx);
-            return;
-        }
-        let trimmed = launch.query.trim();
-        let initial = if trimmed.eq_ignore_ascii_case("/qr") {
-            ""
-        } else if let Some((prefix, rest)) = trimmed.split_once(char::is_whitespace)
-            && prefix.eq_ignore_ascii_case("/qr")
-        {
-            rest.trim_start()
-        } else if trimmed.eq_ignore_ascii_case("生成二维码")
-            || trimmed == "二维码"
-            || trimmed.eq_ignore_ascii_case("qrcode")
-        {
-            ""
-        } else {
-            trimmed
-        };
-        self.set_input(initial, host.ctx);
+            })
+            .unwrap_or(launch.input);
+        self.set_input(&input, host.ctx);
     }
 
     fn on_input_changed(&mut self, query: &str, _: &[Attachment], host: &mut HostContext<'_>) {
@@ -497,7 +479,8 @@ mod tests {
 
         panel.on_open(
             LaunchContext {
-                query: String::new(),
+                input: String::new(),
+                params: serde_json::json!({}),
                 attachments: vec![Attachment::Text("https://example.com".into())],
                 window: None,
             },

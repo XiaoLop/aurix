@@ -137,7 +137,7 @@ fn a2_disabled_state_is_atomic_and_survives_restart() {
     assert!(r.frontend(&id).is_none());
     assert!(!r.tools().iter().any(|t| t.0.starts_with("translation/")));
     assert!(
-        !r.slash_commands()
+        !r.matching("翻译", &[], None)
             .iter()
             .any(|c| c.id.plugin() == "translation")
     );

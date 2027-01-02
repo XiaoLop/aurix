@@ -138,6 +138,7 @@ fn b2_update_rollback_preserves_data_and_runs_previous_code() {
             .start(
                 r.command_id(ID, "run"),
                 "text".into(),
+                serde_json::json!({}),
                 vec![],
                 None,
                 Default::default(),
@@ -203,7 +204,8 @@ fn b2_packaged_import() {
     let task = r
         .start(
             r.command_id(id, "run"),
-            "/hello-world hello".into(),
+            "hello".into(),
+            serde_json::json!({}),
             vec![],
             None,
             Default::default(),
@@ -247,6 +249,7 @@ fn b3_offline_workers() {
                     .start(
                         registry.command_id(id, "run"),
                         "text".into(),
+                        serde_json::json!({}),
                         vec![],
                         None,
                         Default::default(),

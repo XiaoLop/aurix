@@ -322,14 +322,17 @@ fn matching_apps<'a>(
     query: &str,
     boost: impl Fn(&SearchTarget) -> usize,
 ) -> Vec<&'a IndexedApp> {
-    ranked_indices(apps, query, boost).into_iter().map(|i| &apps[i]).collect()
+    ranked_indices(apps, query, boost)
+        .into_iter()
+        .map(|(i, _)| &apps[i])
+        .collect()
 }
 
 pub(crate) fn ranked_indices(
     apps: &[IndexedApp],
     query: &str,
     boost: impl Fn(&SearchTarget) -> usize,
-) -> Vec<usize> {
+) -> Vec<(usize, bool)> {
     let query = query
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -375,13 +378,31 @@ pub(crate) fn ranked_indices(
                         })
                         .min()
                 })?;
+            // A literal substring can match before an exact alias or spelling.
+            // Preserve that evidence for the palette's cross-type ordering.
+            let exact = app.search_name == query
+                || app.aliases.contains(&query.as_str())
+                || romanized.is_some_and(|q| {
+                    app.pinyin
+                        .as_ref()
+                        .is_some_and(|(full, initials)| q == full || q == initials)
+                        || (q.len() >= 2
+                            && app
+                                .abbreviations
+                                .last()
+                                .is_some_and(|initials| q == initials))
+                });
             let bonus = if matches!(app.target, SearchTarget::Power(_)) {
                 0
             } else {
                 boost(&app.target)
             };
             let score = 4 * i32::from(rank) + position.min(12) as i32 - bonus.min(52) as i32;
-            Some(((app.search_name != query, score, rank), position, index))
+            Some((
+                (!exact, app.search_name != query, score, rank),
+                position,
+                index,
+            ))
         })
         .collect::<Vec<_>>();
     matches.sort_unstable_by(|(rank_a, pos_a, i), (rank_b, pos_b, j)| {
@@ -397,8 +418,8 @@ pub(crate) fn ranked_indices(
     let mut names = HashSet::new();
     matches
         .into_iter()
-        .map(|(_, _, index)| index)
-        .filter(|&index| {
+        .map(|((non_exact, ..), _, index)| (index, !non_exact))
+        .filter(|&(index, _)| {
             let app = &apps[index];
             matches!(
                 app.target,
@@ -792,11 +813,34 @@ mod tests {
         for query in ["计算", "JISUANQI", "ji suan qi", "jisuan", "suanqi"] {
             assert_eq!(names(query), ["计算器"], "{query}");
         }
-        assert_eq!(names("jsq"), ["JSQ Tool", "计算器"]);
+        assert_eq!(names("jsq"), ["计算器", "JSQ Tool"]);
         assert_eq!(names("qqpy"), ["QQ 拼音"]);
         assert_eq!(names("qq pin yin"), ["QQ 拼音"]);
         assert!(names(" ").is_empty());
         assert!(names("jsq!").is_empty());
+    }
+
+    #[test]
+    fn exact_spelling_and_aliases_stay_above_popular_partial_matches() {
+        let apps = [
+            IndexedApp::entry(
+                "微信".into(),
+                SearchTarget::Shortcut("wechat.lnk".into()),
+                false,
+                &["wechat"],
+            ),
+            IndexedApp::new("微信 weixin wx wechat helper".into(), "helper.lnk".into()),
+        ];
+        for query in ["微信", "wei xin", "wx", "wechat"] {
+            let ranked = ranked_indices(&apps, query, |target| {
+                if target == &apps[1].target {
+                    usize::MAX
+                } else {
+                    0
+                }
+            });
+            assert_eq!(ranked, [(0, true), (1, false)], "{query}");
+        }
     }
 
     fn save_shortcut(path: &Path, target: &Path, working_directory: &Path, args: &str) {

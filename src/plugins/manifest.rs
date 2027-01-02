@@ -242,6 +242,16 @@ fn validate_structure(v: &serde_json::Value, path: &str) -> Result<(), String> {
             if matches!(key.as_str(), "schemaVersion" | "priority") {
                 return Err(format!("{field}: 已移除，请迁移清单"));
             }
+            if key == "features"
+                && let Some(items) = val.as_array()
+                && (items.is_empty()
+                    || items
+                        .iter()
+                        .enumerate()
+                        .any(|(i, f)| items[..i].contains(f)))
+            {
+                return Err(format!("{field}: 特征列表不能为空或重复"));
+            }
             if key == "keywords" && val.as_array().is_some_and(Vec::is_empty) {
                 return Err(format!("{field}: 关键词列表不能为空"));
             }

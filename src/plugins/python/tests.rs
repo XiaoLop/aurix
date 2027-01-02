@@ -98,7 +98,8 @@ fn execution(entry: PathBuf, command_id: &str, attachments: Vec<Attachment>) -> 
         },
         invocation: Invocation {
             command_id: command_id.into(),
-            query: "  中文要求  ".into(),
+            input: "  中文要求  ".into(),
+            params: serde_json::json!({}),
             attachments,
             kind: RequestKind::Invoke,
         },
@@ -151,7 +152,7 @@ fn saved_translation_key_reaches_next_worker_and_failure_is_visible_in_diagnosti
 import os
 from xl_tools_runtime.protocol import PluginError
 
-def run(command_id, attachments, query, progress):
+def run(command_id, attachments, input, params, progress):
     key = os.environ.get("AURIX_VOLCENGINE_API_KEY")
     if key == "synthetic-rejected":
         raise PluginError(f"合成鉴权失败 {key}")
@@ -223,7 +224,7 @@ fn python_round_trip_accepts_window_context() {
     fs::write(
         &entry,
         r#"
-def run(command_id, attachments, query, progress):
+def run(command_id, attachments, input, params, progress):
     assert attachments == [{"kind": "window", "title": "合成窗口", "appId": "Editor.exe"}]
     return attachments[0]["title"]
 "#,
@@ -245,41 +246,41 @@ fn python_round_trip_dispatches_two_commands_and_cleans_temporary_images() {
     fs::write(
         &entry,
         r#"
-def first(attachments, query):
-    return query + "|" + attachments[0]["text"] + "|" + attachments[1]["path"]
+def first(attachments, input, params):
+    assert params == {"format": "full", "options": [True, 10]}
+    return input + "|" + attachments[0]["text"] + "|" + attachments[1]["path"]
 
-def second(attachments, query):
+def second(attachments, input, params):
+    assert params == {}
     from pathlib import Path
     image = Path(attachments[0]["path"])
     assert image.read_bytes().startswith(b"\x89PNG")
     return str(image)
 
-def run(command_id, attachments, query, progress):
+def run(command_id, attachments, input, params, progress):
     print("hello from the plugin log")
     progress("正在处理")
-    return {"first": first, "second": second}[command_id](attachments, query)
+    return {"first": first, "second": second}[command_id](attachments, input, params)
 "#,
     )
     .unwrap();
     let pdf = fixture.path().join("一 中文.PDF");
     let progress_seen = AtomicBool::new(false);
     let mut process = None;
-    let first = run(
-        &mut process,
-        execution(
-            entry.clone(),
-            "first",
-            vec![
-                Attachment::Text("第一行\r\n第二行 ".into()),
-                Attachment::File(pdf.clone()),
-            ],
-        ),
-        |event| {
-            if matches!(event, TaskEvent::Progress(message) if message == "正在处理") {
-                progress_seen.store(true, Ordering::Relaxed);
-            }
-        },
+    let mut request = execution(
+        entry.clone(),
+        "first",
+        vec![
+            Attachment::Text("第一行\r\n第二行 ".into()),
+            Attachment::File(pdf.clone()),
+        ],
     );
+    request.invocation.params = serde_json::json!({"format":"full", "options":[true, 10]});
+    let first = run(&mut process, request, |event| {
+        if matches!(event, TaskEvent::Progress(message) if message == "正在处理") {
+            progress_seen.store(true, Ordering::Relaxed);
+        }
+    });
     assert!(
         matches!(first, TaskEvent::Result(text) if text == format!("  中文要求  |第一行\r\n第二行 |{}", pdf.display()))
     );
@@ -312,13 +313,13 @@ fn python_task_reports_cancel_timeout_invalid_output_and_early_exit() {
     fs::write(
         &entry,
         r#"
-def run(command_id, attachments, query, progress):
+def run(command_id, attachments, input, params, progress):
     import os
     import sys
     import time
 
     if command_id == "next":
-        return query
+        return input
     if command_id == "invalid":
         sys.__stdout__.write("invalid protocol\n")
     elif command_id == "wrong-id":
@@ -413,8 +414,8 @@ fn calculator_reuses_worker_across_debounce_and_reclaims_it_when_idle() {
 import os
 import calculator
 
-def run(command_id, attachments, query, progress):
-    return f"{os.getpid()}:{calculator.run(command_id, attachments, query, progress)}"
+def run(command_id, attachments, input, params, progress):
+    return f"{os.getpid()}:{calculator.run(command_id, attachments, input, params, progress)}"
 "#,
     )
     .unwrap();
@@ -422,7 +423,7 @@ def run(command_id, attachments, query, progress):
     let pool = WorkerPool::default();
     let submit = |id: &str, query: &str, expected: &str| {
         let mut execution = execution(entry.clone(), "calculate", vec![]);
-        execution.invocation.query = query.into();
+        execution.invocation.input = query.into();
         let start = Instant::now();
         let task = pool
             .submit(
@@ -484,7 +485,7 @@ fn refreshing_configuration_retires_only_affected_workers_and_cancels_old_reques
 import os
 import time
 
-def run(command_id, attachments, query, progress):
+def run(command_id, attachments, input, params, progress):
     if command_id == 'wait':
         progress('waiting')
         time.sleep(20)
@@ -571,7 +572,14 @@ fn panel_demo_round_trips_views_and_actions_with_fresh_request_ids() {
     let command = registry.matching(&query, &[], None).remove(0).id;
     let ctx = Context::default();
     let initial = registry
-        .start(command.clone(), query.clone(), vec![], None, ctx.clone())
+        .start(
+            command.clone(),
+            query.clone(),
+            serde_json::json!({}),
+            vec![],
+            None,
+            ctx.clone(),
+        )
         .unwrap();
     let receive = |task: &Task| task.events.recv_timeout(Duration::from_secs(8)).unwrap();
     let TaskEvent::View(view) = receive(&initial) else {
@@ -586,6 +594,7 @@ fn panel_demo_round_trips_views_and_actions_with_fresh_request_ids() {
             .act(
                 command.clone(),
                 query.clone(),
+                serde_json::json!({}),
                 vec![],
                 None,
                 PanelAction {

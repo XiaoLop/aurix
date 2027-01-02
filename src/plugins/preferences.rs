@@ -616,11 +616,11 @@ fn a3_workers_receive_only_their_own_settings() {
 import os
 from xl_tools_runtime import get_settings,get_setting
 from xl_tools_runtime.protocol import PluginError
-def run(command_id,attachments,query,progress):
+def run(command_id,attachments,input,params,progress):
     token=get_setting('token')
-    assert token=='synthetic-'+query and len(get_settings())==1
+    assert token=='synthetic-'+input and len(get_settings())==1
     assert 'AURIX_DATA_DIR' not in os.environ and 'AURIX_A3_UNRELATED' not in os.environ
-    assert os.getenv('SERVICE_TOKEN')==(token if query=='left' else None)
+    assert os.getenv('SERVICE_TOKEN')==(token if input=='left' else None)
     try: get_settings()['token']='changed'
     except TypeError: pass
     else: raise AssertionError()
@@ -662,6 +662,7 @@ def run(command_id,attachments,query,progress):
             .preview(
                 r.command_id(id, "check"),
                 id.into(),
+                serde_json::json!({}),
                 vec![],
                 None,
                 Default::default(),

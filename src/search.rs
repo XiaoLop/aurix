@@ -1,5 +1,8 @@
 use pinyin::ToPinyin;
 
+pub mod features;
+pub mod ranking;
+
 pub fn pinyin_forms(name: &str) -> Option<(String, String)> {
     let mut full = String::new();
     let mut initials = String::new();

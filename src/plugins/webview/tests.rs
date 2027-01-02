@@ -341,7 +341,7 @@ fn multi_window_router() {
     assert!(errors.is_empty(), "{errors:?}");
     let ctx = Context::default();
     let open = |name, query| r.open_webview(&r.command_id("web-tools", name), query, false, &ctx);
-    open("json-format", "/format draft").unwrap();
+    open("json-format", "draft").unwrap();
     open("json-compress", "replacement").unwrap();
     open("json-compress", "").unwrap();
     assert_eq!(r.webviews.0.lock().unwrap().len(), 1);
@@ -364,7 +364,7 @@ fn multi_window_router() {
         let _ = ShowWindow(hwnd, SW_MINIMIZE);
     }
     assert!(unsafe { IsIconic(hwnd) }.as_bool());
-    open("json-format", "/format").unwrap();
+    open("json-format", "").unwrap();
     until(&r, &ctx, || has("c2-test:tab-local"));
     assert!(has("c2-test:accepted:/json/format:draft"));
     assert!(!unsafe { IsIconic(hwnd) }.as_bool());

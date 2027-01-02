@@ -67,19 +67,6 @@ pub fn web_url(raw: &str) -> Option<String> {
     }
     Some(url.into())
 }
-pub fn english(s: &str) -> bool {
-    let s = s.trim();
-    !s.contains(['\\', '/'])
-        && !s.split_once(':').is_some_and(|(scheme, tail)| {
-            scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-                && !tail.starts_with(char::is_whitespace)
-        })
-        && crate::plugins::english_text(s)
-        && !s.starts_with("www.")
-        && !s.to_lowercase().ends_with(".exe")
-}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Entry {
@@ -174,6 +161,19 @@ pub struct Index {
     dirty: bool,
 }
 impl Index {
+    #[cfg(test)]
+    pub(crate) fn with_names(names: &[&str]) -> Self {
+        Self {
+            entries: Arc::new(
+                names
+                    .iter()
+                    .map(|name| Entry::new(PathBuf::from(name), false, false))
+                    .collect(),
+            ),
+            ..Self::default()
+        }
+    }
+
     pub fn load(&mut self, settings: Option<&Settings>) {
         self.cache = platform::data_dir().map(|dir| dir.join("file-index-v1.json"));
         self.config = settings
@@ -459,7 +459,7 @@ impl Index {
 mod tests {
     use super::*;
     #[test]
-    fn link_priority_and_plain_english() {
+    fn only_accepts_valid_web_urls() {
         assert_eq!(
             web_url(" https://example.com/a?q=1#b ").as_deref(),
             Some("https://example.com/a?q=1#b")
@@ -476,10 +476,7 @@ mod tests {
             "123",
         ] {
             assert!(web_url(invalid).is_none());
-            assert!(!english(invalid));
         }
-        assert!(english("Hello,\nworld!"));
-        assert!(!english("中文 hello"));
     }
     #[test]
     fn background_scan_updates_and_excludes_build_directories() {
