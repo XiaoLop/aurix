@@ -414,6 +414,121 @@ fn only_a_current_empty_success_completes_the_command() {
 }
 
 #[test]
+fn detached_viewport_shows_and_focuses_only_after_placement() {
+    let ctx = Context::default();
+    let (registry, errors) =
+        Registry::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins"));
+    assert!(errors.is_empty(), "{errors:?}");
+    let registry = Arc::new(RwLock::new(registry));
+    let mut commands = Commands::default();
+    let id = registry.read().unwrap().command_id("qrcode", "generate");
+    assert!(matches!(
+        commands.start(
+            &registry.read().unwrap(),
+            id,
+            "https://example.com".into(),
+            json!({}),
+            &ctx
+        ),
+        Some(PanelMode::Detached)
+    ));
+    let entry = commands.detached.remove(0);
+    let entry = &entry;
+    let viewport = entry.viewport;
+    let title = entry.title.clone();
+    let size = entry.window_size;
+    let native_title = format!("AURIX panel {:016x}", viewport.0.value());
+    let run_frame = || {
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+            |ctx| {
+                draw_detached_viewport(
+                    ctx,
+                    ViewportClass::Deferred,
+                    viewport,
+                    &title,
+                    size,
+                    false,
+                    &native_title,
+                    &entry.slot,
+                    &registry,
+                    &|| {},
+                );
+            },
+        );
+        output.viewport_output[&ViewportId::ROOT].commands.clone()
+    };
+
+    // Before placement completes (no matching HWND in headless tests), stay hidden.
+    let before = run_frame();
+    assert!(!before.iter().any(|cmd| matches!(
+        cmd,
+        ViewportCommand::Visible(true) | ViewportCommand::Minimized(false) | ViewportCommand::Focus
+    )));
+    entry.with_open(|session| assert!(session.focus_on_open));
+
+    // Once placed, reveal, restore, and focus exactly once.
+    if let DetachedSlot::Open(session) = &mut *entry.slot.lock().unwrap() {
+        session.placed = true;
+    }
+    let revealed = run_frame();
+    assert!(
+        revealed
+            .iter()
+            .any(|cmd| matches!(cmd, ViewportCommand::Visible(true)))
+    );
+    assert!(
+        revealed
+            .iter()
+            .any(|cmd| matches!(cmd, ViewportCommand::Minimized(false)))
+    );
+    assert!(
+        revealed
+            .iter()
+            .any(|cmd| matches!(cmd, ViewportCommand::Focus))
+    );
+    entry.with_open(|session| assert!(!session.focus_on_open));
+
+    // Subsequent frames must not re-show or steal focus.
+    let steady = run_frame();
+    assert!(!steady.iter().any(|cmd| matches!(
+        cmd,
+        ViewportCommand::Visible(true) | ViewportCommand::Minimized(false) | ViewportCommand::Focus
+    )));
+
+    // If reattach is rejected because the launcher got a new draft, preserve `placed`
+    // and queue another reveal + focus on the next frame.
+    if let DetachedSlot::Open(session) = &mut *entry.slot.lock().unwrap() {
+        session.display = FrontendMode::EmbeddedOrDetached;
+    }
+    finish_detached_slot(
+        &mut entry.slot.lock().unwrap(),
+        UiDirective::Reattach,
+        true,
+        &registry,
+        &ctx,
+        &|| {},
+    );
+    let mut reattached = false;
+    let mut close_palette = false;
+    assert!(!commands.consume_finished_detached(entry, false, &mut reattached, &mut close_palette));
+    assert!(!reattached);
+    entry.with_open(|session| {
+        assert!(session.placed);
+        assert!(session.focus_on_open);
+    });
+    let reshown = run_frame();
+    assert!(
+        reshown
+            .iter()
+            .any(|cmd| matches!(cmd, ViewportCommand::Visible(true)))
+    );
+}
+
+#[test]
 fn a2_disable_rejects_queued_results_and_closes_only_target_windows() {
     let ctx = Context::default();
     let (mut registry, _) =

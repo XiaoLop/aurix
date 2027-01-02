@@ -939,6 +939,10 @@ impl Commands {
             let slot = Arc::clone(&entry.slot);
             let registry_ref = Arc::clone(registry);
             let wake = wake_launcher.clone();
+            let needs_paint = matches!(
+                &*entry.slot.lock().unwrap(),
+                DetachedSlot::Open(session) if !session.placed || session.focus_on_open
+            );
             // Deferred viewports process events and repaints directly while the root palette is hidden.
             ctx.show_viewport_deferred(id, window, move |ctx, class| {
                 draw_detached_viewport(
@@ -954,6 +958,9 @@ impl Commands {
                     &wake,
                 );
             });
+            if needs_paint {
+                ctx.request_repaint_of(id);
+            }
             if self.consume_finished_detached(
                 &entry,
                 idle,
@@ -1008,7 +1015,8 @@ impl Commands {
                     *reattached = true;
                 } else {
                     // The launcher received a new draft while the viewport was returning.
-                    session.placed = false;
+                    // Keep `placed` intact because the live HWND already carries the display title
+                    // and frameless subclass; only re-show and focus it on the next frame.
                     session.focus_on_open = true;
                     *guard = DetachedSlot::Open(session);
                     return false;
@@ -1087,7 +1095,8 @@ fn draw_detached_viewport(
         ctx.send_viewport_cmd(ViewportCommand::SetTheme(egui::SystemTheme::Dark));
         session.themed = true;
     }
-    if std::mem::take(&mut session.focus_on_open) {
+    if session.placed && std::mem::take(&mut session.focus_on_open) {
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
     }
