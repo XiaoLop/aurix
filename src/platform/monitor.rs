@@ -75,6 +75,14 @@ impl WorkArea {
         )
     }
 
+    pub(crate) fn dpi(self) -> i32 {
+        (self.scale * 96.0).round().max(72.0) as i32
+    }
+
+    pub(crate) fn physical_rect(self) -> RECT {
+        self.bounds
+    }
+
     pub fn cursor(self) -> Option<Pos2> {
         let mut p = POINT::default();
         (unsafe { GetCursorPos(&mut p) } != 0).then(|| {

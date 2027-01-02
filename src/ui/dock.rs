@@ -20,7 +20,7 @@ use super::settings::style::{primary_button, secondary_button};
 use super::widgets::{Icon, edge_surface, icon, label, load_logo, pill_button};
 use super::{
     Action, CORAL, CYAN, DIM, ISLAND_BG, ISLAND_FIELD, ISLAND_HOVER, ISLAND_SURFACE, MINT, MUTED,
-    RIM, RIM_SOFT, TEXT, child_window_keys,
+    RIM, RIM_SOFT, TEXT, child_window_keys, tactile,
 };
 
 const ICON_SIZE: f32 = 30.0;
@@ -50,6 +50,7 @@ pub struct Dock {
     fixed_app_icon: Option<TextureHandle>,
     locate: Option<AppId>,
     highlighted: Option<AppId>,
+    hop: Option<(AppId, f64)>,
     dragging: Option<AppId>,
     drop_preview: Vec<PathBuf>,
     drop_preview_rel_y: Option<f32>,
@@ -76,6 +77,7 @@ impl Default for Dock {
             fixed_app_icon: None,
             locate: None,
             highlighted: None,
+            hop: None,
             dragging: None,
             drop_preview: Vec::new(),
             drop_preview_rel_y: None,
@@ -176,6 +178,9 @@ impl Dock {
     }
     pub fn is_dragging(&self) -> bool {
         self.dragging.is_some()
+    }
+    pub fn is_hopping(&self, id: AppId) -> bool {
+        self.hop.is_some_and(|(hop_id, _)| hop_id == id)
     }
 
     pub fn height(&self, catalog: &Catalog) -> f32 {
@@ -706,14 +711,34 @@ impl Dock {
                             Target::Builtin(BuiltinApp::ThisPc) => Icon::Computer,
                             _ => Icon::Terminal,
                         };
+                        let pressed =
+                            enabled && self.dragging.is_none() && response.is_pointer_button_down_on();
+                        let bloom_id = Id::new(("dock-bloom", item.id));
+                        let hop_progress = match self.hop {
+                            Some((hop_id, started)) if hop_id == item.id => {
+                                let elapsed = ui.ctx().input(|i| i.time) - started;
+                                if tactile::hop_enabled(ui.ctx())
+                                    && (0.0..tactile::HOP_DURATION).contains(&elapsed)
+                                {
+                                    Some((elapsed / tactile::HOP_DURATION) as f32)
+                                } else {
+                                    self.hop = None;
+                                    None
+                                }
+                            }
+                            _ => None,
+                        };
                         let hover_animating = paint_dock_tile(
                             ui,
                             Id::new(("dock-hover", item.id)),
+                            bloom_id,
                             index,
                             slide,
                             visual_row,
                             hovered,
+                            pressed,
                             self.highlighted == Some(item.id),
+                            hop_progress,
                             self.icons.texture(&item.target),
                             fallback,
                             enabled && self.dragging.is_none() && self.panel.is_none(),
@@ -744,9 +769,20 @@ impl Dock {
                     }
                     if enabled && (response.clicked() || response.middle_clicked()) {
                         self.highlighted = None;
+                        let origin = response.interact_pointer_pos().unwrap_or(visual_row.center());
+                        tactile::trigger_bloom(
+                            ui.ctx(),
+                            Id::new(("dock-bloom", item.id)),
+                            origin,
+                            MINT,
+                        );
                         if response.middle_clicked()
                             || !self.running.get(&item.id).is_some_and(|w| w.activate())
                         {
+                            if tactile::hop_enabled(ui.ctx()) {
+                                self.hop = Some((item.id, ui.ctx().input(|i| i.time)));
+                                any_animating = true;
+                            }
                             *action = Some(Action::OpenApp(item.id));
                         } else {
                             *action = Some(Action::Hide);
@@ -920,7 +956,7 @@ impl Dock {
                 ui,
                 self.icons.texture(&target),
                 card.center(),
-                ICON_SIZE * scale,
+                vec2(ICON_SIZE * scale, ICON_SIZE * scale),
                 0.9 * alpha,
                 Icon::Terminal,
             );
@@ -1025,19 +1061,24 @@ impl Dock {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "设置 AURIX")
         });
         let hovered = enabled && self.dragging.is_none() && response.hovered();
+        let pressed = enabled && self.dragging.is_none() && response.is_pointer_button_down_on();
+        let bloom_id = Id::new("dock-fixed-app-bloom");
         let texture = self
             .fixed_app_icon
             .get_or_insert_with(|| load_logo(ui.ctx()))
             .clone();
-        let animating = ui.is_rect_visible(row)
+        let mut animating = ui.is_rect_visible(row)
             && paint_dock_tile(
                 ui,
                 Id::new("dock-fixed-app-hover"),
+                bloom_id,
                 index,
                 slide,
                 row,
                 hovered,
+                pressed,
                 false,
+                None,
                 Some(&texture),
                 Icon::Terminal,
                 false,
@@ -1046,7 +1087,13 @@ impl Dock {
             ui.painter().circle_filled(row.right_top() + vec2(-7., 7.), 3.5, MINT.gamma_multiply(enter_alpha));
         }
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-        (animating, enabled && response.clicked())
+        let clicked = enabled && response.clicked();
+        if clicked {
+            let origin = response.interact_pointer_pos().unwrap_or(row.center());
+            tactile::trigger_bloom(ui.ctx(), bloom_id, origin, MINT);
+            animating |= tactile::bloom_enabled(ui.ctx());
+        }
+        (animating, clicked)
     }
 
     fn remove(&mut self, catalog: &mut Catalog, id: AppId) {
@@ -1537,23 +1584,30 @@ fn paint_insert_indicator(painter: &egui::Painter, center: Pos2) {
 fn paint_dock_tile(
     ui: &Ui,
     hover_id: Id,
+    bloom_id: Id,
     index: usize,
     slide: f32,
     rect: Rect,
     hovered: bool,
+    pressed: bool,
     highlighted: bool,
+    hop: Option<f32>,
     texture: Option<&TextureHandle>,
     fallback: Icon,
     follow_neighbors: bool,
 ) -> bool {
     let hover_t = ui.ctx().animate_bool_responsive(hover_id, hovered);
+    let press_t = tactile::press_t(ui.ctx(), hover_id, pressed);
     let neighbor = follow_neighbors && !hovered && ui.style().animation_time > 0.
         && ui.ctx().pointer_hover_pos().is_some_and(|p| {
             ui.clip_rect().contains(p) && rect.x_range().contains(p.x)
                 && (p.y - rect.center().y).abs() <= APP_HEIGHT * 1.25
         });
     let near_t = ui.ctx().animate_bool_responsive(hover_id.with("neighbor"), neighbor);
-    let animating = (hover_t > 0.0 && hover_t < 1.0) || (near_t > 0.0 && near_t < 1.0);
+    let mut animating = (hover_t > 0.0 && hover_t < 1.0)
+        || (near_t > 0.0 && near_t < 1.0)
+        || (press_t > 0.0 && press_t < 1.0)
+        || hop.is_some();
     let (enter_x, enter_scale, enter_alpha) = item_motion(slide, index);
     if enter_alpha <= 0.01 {
         return animating;
@@ -1575,6 +1629,9 @@ fn paint_dock_tile(
             StrokeKind::Inside,
         );
     }
+    if tactile::paint_bloom(ui, bloom_id, card_rect, 14.0) {
+        animating = true;
+    }
     if hover_t > 0.01 {
         let bar_h = 16.0 * hover_t * enter_scale;
         let bar = Rect::from_center_size(
@@ -1589,9 +1646,15 @@ fn paint_dock_tile(
         );
     }
 
-    let icon_center = rect.center() + vec2(enter_x + HOVER_SHIFT_X * hover_t, 0.0);
+    let (hop_y, hop_scale) = hop.map(tactile::hop_transform).unwrap_or((0.0, eframe::egui::Vec2::splat(1.0)));
+    let press_scale = tactile::icon_press_scale(press_t);
+    let icon_center = rect.center() + vec2(enter_x + HOVER_SHIFT_X * hover_t, hop_y);
     let emphasis = hover_t + (1.0 - hover_t) * 0.30 * near_t;
-    let icon_size = (ICON_SIZE + (HOVER_SIZE - ICON_SIZE) * emphasis) * enter_scale;
+    let base_size = (ICON_SIZE + (HOVER_SIZE - ICON_SIZE) * emphasis) * enter_scale;
+    let icon_size = vec2(
+        base_size * press_scale.x * hop_scale.x,
+        base_size * press_scale.y * hop_scale.y,
+    );
     paint_app_icon(ui, texture, icon_center, icon_size, enter_alpha, fallback);
     animating
 }
@@ -1600,7 +1663,7 @@ fn paint_app_icon(
     ui: &Ui,
     texture: Option<&TextureHandle>,
     icon_center: Pos2,
-    icon_size: f32,
+    icon_size: eframe::egui::Vec2,
     alpha: f32,
     fallback: Icon,
 ) {
@@ -1608,9 +1671,9 @@ fn paint_app_icon(
     let tint = Color32::from_white_alpha((255.0 * alpha).round() as u8);
     if let Some(texture) = texture {
         let scale = ui.ctx().pixels_per_point();
-        let corner = (icon_center - vec2(icon_size, icon_size) / 2.0).to_vec2();
+        let corner = (icon_center - icon_size / 2.0).to_vec2();
         let corner = (corner * scale).round() / scale;
-        let image = Rect::from_min_size(corner.to_pos2(), vec2(icon_size, icon_size));
+        let image = Rect::from_min_size(corner.to_pos2(), icon_size);
         painter.image(
             texture.id(),
             image,
@@ -1622,7 +1685,7 @@ fn paint_app_icon(
             painter,
             fallback,
             icon_center,
-            25.0 * (icon_size / ICON_SIZE),
+            25.0 * (icon_size.y / ICON_SIZE),
             MUTED.gamma_multiply(alpha),
         );
     }

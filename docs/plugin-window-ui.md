@@ -94,6 +94,8 @@ run.onclick = async () => {
 | `loading.show(text, {signal})` | 显示当前窗口的非阻塞等待提示，每个句柄的 hide() 只关闭自己的提示。插件负责取消任务。 |
 | `tooltip(element, {text, delay})` | 悬停或聚焦后显示。离开、失焦、滚动或按 Esc 隐藏。返回解除绑定函数。 |
 
+`aurix.ui.toast()` 仅在当前窗口显示。需要在窗口关闭后继续显示反馈时，可声明并获授 `notification` 权限，调用 [桌面 Toast](plugins.md#桌面-toast)，例如 `aurix.toast.success("导出完成", "报告.pdf")`。该接口不占用后端 RPC。
+
 ## 单入口与框架集成
 
 每个实例有独立的 JS 环境。仅在路由真正切换时卸载旧组件。共享工具条可以保持挂载，按需使用各自的解除函数。整个页面由一个路由独占时，可在卸载时调用 `aurix.ui.dispose()` 清理该窗口全部交互绑定、弹窗和计时器。命令与关闭订阅分别退订。主题切换无需重载页面。

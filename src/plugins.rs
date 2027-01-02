@@ -16,6 +16,7 @@ pub mod install;
 mod lifecycle;
 pub mod preferences;
 mod scanner;
+mod toast;
 mod vault;
 pub(crate) mod webview;
 pub use scanner::Scanner;
@@ -154,6 +155,8 @@ pub struct Registry {
     root: PathBuf,
     plugins: Vec<Plugin>,
     webviews: webview::Panels,
+    launcher_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    pending_toast: Arc<std::sync::Mutex<Option<toast::Pending>>>,
     workers: python::WorkerPool,
     revision: u64,
     worker_revisions: HashMap<String, u64>,
@@ -387,6 +390,10 @@ impl<'de> Deserialize<'de> for Pattern {
 }
 
 impl Registry {
+    pub fn set_launcher_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.launcher_wake = Some(Arc::new(wake));
+    }
+
     pub fn command_id(&self, plugin: &str, command: &str) -> CommandId {
         CommandId {
             plugin: plugin.into(),
@@ -434,12 +441,21 @@ impl Registry {
             Backend::Python { .. } => self.workers.rpc(
                 plugin,
                 &self.root,
-                id.command.clone(),
-                method.to_owned(),
-                params,
+                python::Invocation {
+                    command_id: id.command.clone(),
+                    input: String::new(),
+                    params,
+                    attachments: Vec::new(),
+                    kind: python::RequestKind::Rpc {
+                        method: method.to_owned(),
+                    },
+                    toast: self.toast_sender(id),
+                },
                 ctx,
             ),
-            Backend::Rust => self.ui.call(&id.plugin, method, params, ctx),
+            Backend::Rust => self
+                .ui
+                .call(&id.plugin, method, params, ctx, self.toast_sender(id)),
             Backend::None => Err("此插件没有后端。".into()),
         }
     }
@@ -983,6 +999,11 @@ impl Registry {
                         plugin,
                         &self.root,
                         python::Invocation {
+                            toast: if matches!(kind, python::RequestKind::Preview) {
+                                Default::default()
+                            } else {
+                                self.toast_sender(&id)
+                            },
                             command_id: id.command,
                             input,
                             params,

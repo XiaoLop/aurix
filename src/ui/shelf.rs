@@ -16,6 +16,7 @@ use super::{
     MUTED, RIM, RIM_SOFT, TEXT, VIOLET, child_window_keys,
     chrome::SidePanelFocus,
     dock::reorder_shift_slots,
+    tactile,
     widgets::{Icon, edge_surface, icon, kind_badge, label},
 };
 
@@ -125,6 +126,21 @@ impl Shelf {
             return;
         }
         if response.clicked() {
+            let bloom_id = match item.kind {
+                ShelfItemKind::Folder => Id::new(("shelf-folder-bloom", item.id)),
+                ShelfItemKind::File => Id::new(("shelf-file-bloom", item.id)),
+            };
+            let accent = if self.path_status.is_missing(&item.path) {
+                CORAL
+            } else if matches!(item.kind, ShelfItemKind::Folder) {
+                CYAN
+            } else {
+                MINT
+            };
+            let origin = response
+                .interact_pointer_pos()
+                .unwrap_or(response.rect.center());
+            tactile::trigger_bloom(&response.ctx, bloom_id, origin, accent);
             self.highlighted = None;
             *action = Some(Action::OpenShelfItem(item.id));
         } else if response.secondary_clicked()
@@ -518,8 +534,18 @@ impl Shelf {
                             }
                         } else if ui.is_rect_visible(visual_card) {
                             let hovered = enabled && self.dragging.is_none() && response.hovered();
+                            let pressed = enabled
+                                && self.dragging.is_none()
+                                && response.is_pointer_button_down_on();
                             let highlighted = self.highlighted == Some(folder.id);
-                            self.paint_folder_card(ui, folder, visual_card, hovered, highlighted);
+                            self.paint_folder_card(
+                                ui,
+                                folder,
+                                visual_card,
+                                hovered,
+                                pressed,
+                                highlighted,
+                            );
                         }
 
                         self.item_response(response, folder, bounds, enabled, action);
@@ -698,8 +724,11 @@ impl Shelf {
                         }
                     } else if ui.is_rect_visible(visual_row) {
                         let hovered = enabled && self.dragging.is_none() && response.hovered();
+                        let pressed = enabled
+                            && self.dragging.is_none()
+                            && response.is_pointer_button_down_on();
                         let highlighted = self.highlighted == Some(file.id);
-                        self.paint_file_row(ui, file, visual_row, hovered, highlighted);
+                        self.paint_file_row(ui, file, visual_row, hovered, pressed, highlighted);
                     }
 
                     self.item_response(response, file, bounds, enabled, action);
@@ -877,11 +906,13 @@ impl Shelf {
         folder: &ShelfItem,
         rect: Rect,
         hovered: bool,
+        pressed: bool,
         highlighted: bool,
     ) {
-        let hover_t = ui
-            .ctx()
-            .animate_bool_responsive(Id::new(("shelf-folder-hover", folder.id)), hovered);
+        let hover_id = Id::new(("shelf-folder-hover", folder.id));
+        let hover_t = ui.ctx().animate_bool_responsive(hover_id, hovered);
+        let press_t = tactile::press_t(ui.ctx(), hover_id, pressed);
+        let rect = tactile::scaled_rect(rect, eframe::egui::Vec2::splat(tactile::tile_press_scale(press_t)));
         let painter = ui.painter();
         let exists = !self.path_status.is_missing(&folder.path);
         let accent = if exists { CYAN } else { CORAL };
@@ -902,6 +933,7 @@ impl Shelf {
         };
 
         painter.rect(rect, 13, bg, Stroke::new(1.0_f32, stroke_color), StrokeKind::Inside);
+        tactile::paint_bloom(ui, Id::new(("shelf-folder-bloom", folder.id)), rect, 13.0);
 
         // Folder Icon Tile on Top
         let icon_box = Rect::from_center_size(
@@ -946,11 +978,13 @@ impl Shelf {
         file: &ShelfItem,
         rect: Rect,
         hovered: bool,
+        pressed: bool,
         highlighted: bool,
     ) {
-        let hover_t = ui
-            .ctx()
-            .animate_bool_responsive(Id::new(("shelf-file-hover", file.id)), hovered);
+        let hover_id = Id::new(("shelf-file-hover", file.id));
+        let hover_t = ui.ctx().animate_bool_responsive(hover_id, hovered);
+        let press_t = tactile::press_t(ui.ctx(), hover_id, pressed);
+        let rect = rect.shrink(press_t * 1.0);
         let painter = ui.painter();
         let exists = !self.path_status.is_missing(&file.path);
 
@@ -961,6 +995,7 @@ impl Shelf {
         };
         let edge = if highlighted { MINT } else if !exists { CORAL } else { RIM_SOFT };
         painter.rect(rect, 10, bg, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
+        tactile::paint_bloom(ui, Id::new(("shelf-file-bloom", file.id)), rect, 10.0);
         self.paint_file_content(painter, file, rect);
     }
 

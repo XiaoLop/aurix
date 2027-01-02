@@ -185,6 +185,7 @@ struct Launcher {
     drag: Option<drag::Payload>,
     hotkey: platform::Hotkey,
     motion: Motion,
+    pending_dismiss: Option<Instant>,
     work_area: platform::WorkArea,
     palette: ui::Palette,
     invocation_target: Option<platform::WindowTarget>,
@@ -211,6 +212,7 @@ struct Launcher {
     pending_capture: Option<ui::CaptureMode>,
     capture: Option<platform::Capture>,
     capture_result: Option<ui::CaptureResult>,
+    toast: ui::Toast,
     pinned_captures: Vec<platform::PinnedCapture>,
     started_at: Instant,
     settings: std::io::Result<storage::Settings>,
@@ -251,7 +253,9 @@ impl Launcher {
             &resource_root,
             hotkey.repaint_callback(&cc.egui_ctx),
         );
-        let (plugins, diagnostics) = plugins::Registry::prepare(&plugin_root, settings.as_ref().ok());
+        let (mut plugins, diagnostics) =
+            plugins::Registry::prepare(&plugin_root, settings.as_ref().ok());
+        plugins.set_launcher_waker(hotkey.repaint_callback(&cc.egui_ctx));
         plugins::log_diagnostics(&diagnostics);
         let scanner = plugins::Scanner::new(&plugins, hotkey.repaint_callback(&cc.egui_ctx))?;
         scanner.request(&plugins);
@@ -283,6 +287,7 @@ impl Launcher {
                 open_at_start,
                 appearance_settings.appearance.power_saving,
             ),
+            pending_dismiss: None,
             work_area,
             palette,
             invocation_target,
@@ -309,6 +314,7 @@ impl Launcher {
             capture: None,
             ink: None,
             capture_result: None,
+            toast: ui::Toast::default(),
             pinned_captures: Vec::new(),
             started_at: now,
             settings,
@@ -343,8 +349,11 @@ impl Launcher {
             self.set_invocation_target(None);
         }
         if !open {
+            self.pending_dismiss = None;
             self.dock.preview.clear();
             self.cancel_drag();
+        } else {
+            self.pending_dismiss = None;
         }
         if open != self.motion.open {
             if open {
@@ -412,6 +421,7 @@ impl Launcher {
         ctx: &Context,
     ) {
         if self.capture.is_none() {
+            self.toast.dismiss();
             self.standalone_capture = standalone;
             self.pending_capture = Some(mode);
             self.change_visibility(false, now);
@@ -429,13 +439,24 @@ impl Launcher {
         let selection = match result {
             Ok(Some(platform::CaptureOutput::Image(selection))) => Some(selection),
             Ok(Some(platform::CaptureOutput::Color(text))) => {
-                match platform::copy_command_result(text) {
+                match platform::copy_command_result(text.clone()) {
                     Ok(()) => {
                         if !self.standalone_capture {
                             self.finish_command(ctx, now);
                         }
+                        self.toast.color(
+                            self.hotkey.work_area(),
+                            self.motion.animation_mode(),
+                            "已复制色值",
+                            &text,
+                        );
                     }
-                    Err(error) => platform::show_error(&format!("无法复制颜色：{error}")),
+                    Err(error) => self.toast.error(
+                        self.hotkey.work_area(),
+                        self.motion.animation_mode(),
+                        "无法复制颜色",
+                        Some(error.to_string()),
+                    ),
                 }
                 return;
             }
@@ -462,6 +483,7 @@ impl Launcher {
                 ));
                 return;
             }
+            let dimensions = format!("{} × {}", image.width(), image.height());
             self.hotkey.copy_capture_async(ctx, Arc::clone(&image));
             if selection.mode == ui::CaptureMode::Pin {
                 match self
@@ -473,6 +495,12 @@ impl Launcher {
                         if !self.standalone_capture {
                             self.finish_command(ctx, now);
                         };
+                        self.toast.success(
+                            self.hotkey.work_area(),
+                            self.motion.animation_mode(),
+                            "已贴图并复制到剪贴板",
+                            Some(dimensions),
+                        );
                     }
                     Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
                 }
@@ -482,6 +510,13 @@ impl Launcher {
                 self.palette
                     .set_attachment(ctx, plugins::Attachment::Image(image));
                 self.change_visibility(true, now);
+            } else {
+                self.toast.success(
+                    self.hotkey.work_area(),
+                    self.motion.animation_mode(),
+                    "截图已复制到剪贴板",
+                    Some(dimensions),
+                );
             }
         }
     }
@@ -491,13 +526,22 @@ impl Launcher {
             return;
         };
         match action {
-            ui::ImageAction::Pin => match self.hotkey.pin_capture(ctx, image, None) {
-                Ok(pin) => {
-                    self.pinned_captures.push(pin);
-                    self.finish_command(ctx, now);
+            ui::ImageAction::Pin => {
+                let dimensions = format!("{} × {}", image.width(), image.height());
+                match self.hotkey.pin_capture(ctx, image, None) {
+                    Ok(pin) => {
+                        self.pinned_captures.push(pin);
+                        self.finish_command(ctx, now);
+                        self.toast.success(
+                            self.hotkey.work_area(),
+                            self.motion.animation_mode(),
+                            "已创建悬浮贴图",
+                            Some(dimensions),
+                        );
+                    }
+                    Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
                 }
-                Err(error) => platform::show_error(&format!("无法打开贴图：{error}")),
-            },
+            }
             ui::ImageAction::Ocr => {
                 self.capture_result = Some(ui::CaptureResult::new(
                     ctx,
@@ -577,6 +621,16 @@ impl Launcher {
         }
         self.plugins.write().unwrap().collect_crashes();
         let notices = self.plugins.read().unwrap().poll_webviews(ctx);
+        if let Some(request) = self.plugins.read().unwrap().take_toast()
+            && self.capture.is_none()
+            && self.pending_capture.is_none()
+        {
+            self.toast.plugin(
+                self.hotkey.work_area(),
+                self.motion.animation_mode(),
+                request,
+            );
+        }
         if self.palette.poll_web_launch(&self.plugins.read().unwrap(), ctx) {
             self.focus_palette_frames = 0;
         }
@@ -599,7 +653,13 @@ impl Launcher {
         self.pinned_captures
             .retain(platform::PinnedCapture::is_open);
         for error in platform::take_copy_errors() {
-            platform::show_error(&error);
+            let detail = error.strip_prefix("无法复制截图：").unwrap_or(&error).to_owned();
+            self.toast.error(
+                self.hotkey.work_area(),
+                self.motion.animation_mode(),
+                "无法复制截图",
+                Some(detail),
+            );
         }
         self.finish_capture(ctx, now);
         if let Some((image, mode)) = pin_request {
@@ -670,7 +730,15 @@ impl Launcher {
             _ => {}
         }
 
+        if self.pending_dismiss.is_some_and(|due| now >= due) {
+            self.pending_dismiss = None;
+            self.dismiss_after_action(now);
+        }
         self.motion.advance(now);
+        ui::tactile::set_power_saving(
+            ctx,
+            self.motion.animation_mode() == AnimationMode::PowerSaving,
+        );
         if ctx.input(|input| !input.events.is_empty()) {
             self.motion.last_activity = now;
         }
@@ -708,6 +776,7 @@ impl Launcher {
         let (drop_hovering, hovered_paths, has_dropped_paths) = self.dock_window.peek_app_drops();
         let (shelf_drop_hovering, _, _) = self.shelf_window.peek_app_drops();
         let dragging = self.drag.is_some()
+            || self.pending_dismiss.is_some()
             || drop_hovering
             || shelf_drop_hovering
             || self.dock.is_dragging()
@@ -940,7 +1009,28 @@ impl Launcher {
                     self.focus_palette_frames = FOCUS_ATTEMPTS;
                 } else {
                     match files::execute(&path, op) {
-                        Ok(()) => self.finish_command(ctx, now),
+                        Ok(()) => {
+                            self.finish_command(ctx, now);
+                            let name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .or_else(|| Some(path.display().to_string()));
+                            match op {
+                                files::Op::Path => self.toast.success(
+                                    self.work_area,
+                                    self.motion.animation_mode(),
+                                    "已复制路径",
+                                    name,
+                                ),
+                                files::Op::Copy => self.toast.success(
+                                    self.work_area,
+                                    self.motion.animation_mode(),
+                                    "已复制文件",
+                                    name,
+                                ),
+                                _ => {}
+                            }
+                        }
                         Err(e) => self.palette.notice(format!("文件操作失败：{e}")),
                     }
                 }
@@ -959,12 +1049,19 @@ impl Launcher {
             }
             Some(ui::Action::CompleteCommand) => self.finish_command(ctx, now),
             Some(ui::Action::CopyCommandResult(id, text)) => {
+                let excerpt = ui::toast::copy_excerpt(&text);
                 if self.palette.copied(
                     &self.plugins.read().unwrap(),
                     id,
                     platform::copy_command_result(text),
                 ) {
                     self.finish_command(ctx, now);
+                    self.toast.success(
+                        self.work_area,
+                        self.motion.animation_mode(),
+                        "已复制到剪贴板",
+                        excerpt,
+                    );
                 } else {
                     ctx.request_repaint();
                 }
@@ -1015,7 +1112,14 @@ impl Launcher {
             }
             Some(ui::Action::OpenApp(id)) => {
                 if self.dock.launch(&self.catalog, id) {
-                    self.dismiss_after_action(Instant::now());
+                    if self.motion.animation_mode() == AnimationMode::Normal
+                        && self.dock.is_hopping(id)
+                    {
+                        self.pending_dismiss =
+                            Some(Instant::now() + ui::tactile::HOP_DISMISS_DELAY);
+                    } else {
+                        self.dismiss_after_action(Instant::now());
+                    }
                 }
                 ctx.request_repaint();
             }

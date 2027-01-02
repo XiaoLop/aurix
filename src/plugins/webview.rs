@@ -87,7 +87,7 @@ struct Window {
     incoming: mpsc::SyncSender<Request>,
     outgoing: mpsc::Receiver<Value>,
     stop: Arc<AtomicBool>,
-    ctx: Context,
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 struct Panel {
     closing: Closing,
@@ -171,6 +171,15 @@ impl Panel {
                 continue;
             }
             self.last = req.id;
+            // Desktop feedback is independent of the single active backend RPC.
+            if req.method == "$toast" {
+                if let Some(params) = req.params
+                    && let Ok(toast) = serde_json::from_value(params)
+                {
+                    registry.toast_sender(&self.command).send(toast);
+                }
+                continue;
+            }
             if !methods.contains(&req.method) || self.task.is_some() {
                 self.send(req.id, "error", json!("方法未开放或已有任务"));
                 continue;
@@ -391,6 +400,7 @@ impl Registry {
         let stop = Arc::new(AtomicBool::new(false));
         let mut init = json!({
             "session": token, "command": id.command, "query": query,
+            "canToast": self.permits(id, "notification"),
             "style":style, "dark": dark, "methods": methods, "theme": web_theme(),
         });
         let delivery = target
@@ -418,7 +428,10 @@ impl Registry {
             incoming,
             outgoing,
             stop: stop.clone(),
-            ctx: ctx.clone(),
+            wake: self.launcher_wake.clone().unwrap_or_else(|| {
+                let ctx = ctx.clone();
+                Arc::new(move || ctx.request_repaint_of(eframe::egui::ViewportId::ROOT))
+            }),
         };
         let plugin_id = m.id.clone();
         let thread = thread::Builder::new()
@@ -439,7 +452,7 @@ impl Registry {
                     eprintln!("WebView: {error}");
                 }
                 window.stop.store(true, Ordering::Release);
-                window.ctx.request_repaint();
+                (window.wake)();
             })
             .map_err(|e| e.to_string())?;
         panels.push(Panel {

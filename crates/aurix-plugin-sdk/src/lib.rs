@@ -2,6 +2,8 @@ pub use egui;
 pub use serde_json;
 pub mod panel;
 pub mod theme;
+mod toast;
+pub use toast::{ToastKind, ToastRequest, ToastSender};
 
 use egui::{Context, Ui, Vec2, ViewportId};
 use serde_json::Value;
@@ -31,6 +33,7 @@ pub struct Task<E> {
 }
 
 pub struct TaskSender<E> {
+    toast: ToastSender,
     cancel: Arc<AtomicBool>,
     viewport: Arc<Mutex<ViewportId>>,
     sender: Sender<E>,
@@ -50,6 +53,7 @@ impl<E> Task<E> {
                 events,
             },
             TaskSender {
+                toast: ToastSender::default(),
                 cancel,
                 viewport,
                 sender,
@@ -78,6 +82,15 @@ impl<E> Drop for Task<E> {
 }
 
 impl<E> TaskSender<E> {
+    pub fn with_toast(mut self, toast: ToastSender) -> Self {
+        self.toast = toast;
+        self
+    }
+
+    pub fn toast(&self) -> &ToastSender {
+        &self.toast
+    }
+
     pub fn cancellation(&self) -> Arc<AtomicBool> {
         self.cancel.clone()
     }
@@ -108,11 +121,20 @@ pub type RpcSubmit<'a> = dyn Fn(&str, Value, Context) -> Result<RpcTask, String>
 
 pub struct PluginBackend<'a> {
     submit: &'a RpcSubmit<'a>,
+    toast: ToastSender,
 }
 
 impl<'a> PluginBackend<'a> {
     pub fn new(submit: &'a RpcSubmit<'a>) -> Self {
-        Self { submit }
+        Self {
+            submit,
+            toast: ToastSender::default(),
+        }
+    }
+
+    pub fn with_toast(mut self, toast: ToastSender) -> Self {
+        self.toast = toast;
+        self
     }
 
     pub fn call(&self, method: &str, params: Value, ctx: Context) -> Result<RpcTask, String> {
@@ -224,6 +246,10 @@ pub struct HostContext<'a> {
 }
 
 impl HostContext<'_> {
+    pub fn toast(&self) -> &ToastSender {
+        &self.backend.toast
+    }
+
     pub fn copy_text(&self, text: String) {
         self.ctx.copy_text(text);
     }

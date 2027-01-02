@@ -163,21 +163,27 @@ impl Tools {
             cells.push(rect);
             let key = self.slots[i].as_deref().unwrap_or("");
             let info = self.choices.iter().find(|c| c.0 == key);
-            let response = ui.interact(
-                rect,
-                ui.id().with(("quick", preview, i)),
-                Sense::click_and_drag(),
-            );
+            let cell_id = ui.id().with(("quick", preview, i));
+            let response = ui.interact(rect, cell_id, Sense::click_and_drag());
             if enabled && !preview && response.secondary_clicked() {
                 action = Some(Action::ManageTools);
             }
             let target = (!preview && self.hover == Some(i))
                 || (drag.is_some()
                     && rect.contains(ui.ctx().pointer_hover_pos().unwrap_or_default()));
+            let press_t = tactile::press_t(
+                ui.ctx(),
+                cell_id,
+                enabled && !preview && response.is_pointer_button_down_on(),
+            );
+            let visual_rect = tactile::scaled_rect(
+                rect,
+                eframe::egui::Vec2::splat(tactile::tile_press_scale(press_t)),
+            );
             let p = ui.painter().with_clip_rect(rect);
             if preview {
                 p.rect(
-                    rect,
+                    visual_rect,
                     6,
                     ISLAND_FIELD,
                     Stroke::new(1.0_f32, RIM_SOFT),
@@ -185,14 +191,14 @@ impl Tools {
                 );
             }
             if target || self.flash.is_some_and(|(slot, _)| slot == i) {
-                p.rect_stroke(rect, 9, Stroke::new(1.3_f32, MINT), StrokeKind::Inside);
+                p.rect_stroke(visual_rect, 9, Stroke::new(1.3_f32, MINT), StrokeKind::Inside);
             }
             if key.is_empty() && (preview || add != Some(i)) {
                 continue;
             }
             if response.hovered() || drag == Some(i) {
                 p.rect_filled(
-                    rect.shrink(1.),
+                    visual_rect.shrink(1.),
                     8,
                     if response.is_pointer_button_down_on() {
                         ISLAND_FIELD
@@ -200,6 +206,9 @@ impl Tools {
                         ISLAND_HOVER
                     },
                 );
+            }
+            if !preview {
+                tactile::paint_bloom(ui, cell_id, visual_rect, 8.0);
             }
             let (symbol, color) = match key {
                 "capture" => (Icon::Crop, MINT),
@@ -226,17 +235,23 @@ impl Tools {
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, title)
             });
-            icon(&p, symbol, rect.center() - vec2(0., 8.), 19., color);
-            let color = if info.is_some() { TEXT } else { MUTED };
+            icon(
+                &p,
+                symbol,
+                visual_rect.center() - vec2(0., 8.),
+                19. * tactile::tile_press_scale(press_t),
+                color,
+            );
+            let text_color = if info.is_some() { TEXT } else { MUTED };
             let mut job = egui::text::LayoutJob::simple_singleline(
                 title.to_owned(),
                 FontId::proportional(if preview { 12. } else { 11. }),
-                color,
+                text_color,
             );
-            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 4.).max(1.));
+            job.wrap = egui::text::TextWrapping::truncate_at_width((visual_rect.width() - 4.).max(1.));
             let galley = p.layout_job(job);
-            let origin = rect.center() + vec2(0., 12.) - galley.size() * 0.5;
-            p.galley(origin, galley, color);
+            let origin = visual_rect.center() + vec2(0., 12.) - galley.size() * 0.5;
+            p.galley(origin, galley, text_color);
             if !enabled {
                 continue;
             }
@@ -244,6 +259,8 @@ impl Tools {
                 drag = Some(i);
             }
             if response.clicked() && !preview {
+                let origin = response.interact_pointer_pos().unwrap_or(rect.center());
+                tactile::trigger_bloom(ui.ctx(), cell_id, origin, color);
                 action = Some(if info.is_none() {
                     Action::ManageTools
                 } else {

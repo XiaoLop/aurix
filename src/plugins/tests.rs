@@ -229,6 +229,7 @@ fn native_frontends_validate_registration_and_can_call_a_registered_rust_backend
         "native",
         json!({
             "name":"Native","version":"1.0.0", "id":"native", "commands":commands,
+            "permissions":["notification"],
             "frontend":{"kind":"native_rust", "uiId":"test.native"},
             "backend":{"runtime":"rust"}
         }),
@@ -251,7 +252,10 @@ fn native_frontends_validate_registration_and_can_call_a_registered_rust_backend
     );
     let mut ui = UiRegistry::default();
     ui.register("test.native", aurix_plugin_translation::create);
-    ui.register_backend("native", |method, params, _| Ok(json!([method, params])));
+    ui.register_backend("native", |method, params, tx| {
+        tx.toast().success("已完成");
+        Ok(json!([method, params]))
+    });
     let (registry, diagnostics) = Registry::load_with_ui(root.path(), ui);
     assert_eq!(diagnostics.len(), 2);
     assert!(diagnostics.iter().any(|line| line.contains("test.missing")));
@@ -271,6 +275,7 @@ fn native_frontends_validate_registration_and_can_call_a_registered_rust_backend
             .unwrap(),
         RpcEvent::Success(json!(["echo", {"value": 2}]))
     );
+    assert_eq!(registry.take_toast().unwrap().title, "已完成");
 }
 
 #[test]
@@ -361,6 +366,42 @@ fn fixture(root: &Path, name: &str, manifest: serde_json::Value) {
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
     fs::write(dir.join("main.py"), "# fixture").unwrap();
+}
+
+#[test]
+fn toast_requires_current_grant_and_coalesces_until_the_next_frame() {
+    let root = TaskFiles::for_test();
+    let commands = serde_json::json!([{"id":"run","title":"Run","match":{"query":".*"}}]);
+    for name in ["allowed", "denied"] {
+        let mut plugin = manifest(name, "main.py", commands.clone());
+        if name == "allowed" {
+            plugin["permissions"] = serde_json::json!(["notification"]);
+        }
+        fixture(root.path(), name, plugin);
+    }
+    let mut registry = Registry::scan_fixture(root.path());
+    let (tx, rx) = std::sync::mpsc::channel();
+    registry.set_launcher_waker(move || tx.send(()).unwrap());
+    let denied = registry.command_id("denied", "run");
+    assert!(!registry.toast_sender(&denied).success("未授权"));
+    let id = registry.command_id("allowed", "run");
+    let toast = registry.toast_sender(&id);
+    assert!(!toast.info("   "));
+    assert!(!toast.error("多行\n消息"));
+    assert!(!toast.info("长".repeat(81)));
+    assert!(!toast.color("无效颜色", "#中中"));
+    assert!(toast.color("颜色", "#123456"));
+    assert!(toast.warning("已替换"));
+    assert_eq!(rx.try_iter().count(), 1);
+    let request = registry.take_toast().unwrap();
+    assert_eq!(request.kind, aurix_plugin_sdk::ToastKind::Warning);
+    assert_eq!(request.title, "已替换");
+    assert!(registry.take_toast().is_none());
+    assert!(toast.info("旧会话"));
+    registry.refresh_workers(Some(&["allowed"]));
+    assert!(registry.take_toast().is_none());
+    registry.set_enabled("allowed", false);
+    assert!(!registry.toast_sender(&id).enabled());
 }
 
 #[test]

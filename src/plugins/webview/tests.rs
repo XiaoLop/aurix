@@ -230,6 +230,7 @@ fn multi_window_import() {
 fn multi_window_python() {
     let (_, folder) = tools_fixture();
     let mut doc: Value = serde_json::from_str(TOOLS).unwrap();
+    doc["permissions"] = json!(["notification"]);
     doc["backend"] = json!({"runtime":"python", "entry":"worker.py"});
     doc["frontend"]["methods"] = json!(["echo"]);
     fs::write(folder.join("plugin.json"), doc.to_string()).unwrap();
@@ -251,7 +252,10 @@ METHODS = {'echo': echo}
         const report = s => chrome.webview.postMessage('c2-test:' + s);
         const run = async () => {
             const value = await aurix.call('echo', aurix.query, {
-                onProgress: () => report('started:' + aurix.query)
+                onProgress: () => {
+                    if (aurix.query === 'A') aurix.toast.info('Working', 'A');
+                    report('started:' + aurix.query);
+                }
             });
             report('result:' + aurix.command + ':' + value);
         };
@@ -274,6 +278,13 @@ METHODS = {'echo': echo}
     open("json-format", "A");
     open("base64", "B");
     until(&r, &ctx, || has("c2-test:started:A"));
+    until(&r, &ctx, || {
+        r.take_toast().is_some_and(|t| {
+            t.kind == aurix_plugin_sdk::ToastKind::Info
+                && t.title == "Working"
+                && t.detail.as_deref() == Some("A")
+        })
+    });
     open("json-compress", "fail");
     open("json-compress", "C");
     open("json-compress", "D");

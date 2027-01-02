@@ -5,7 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use aurix_plugin_sdk::{PluginUi, RpcEvent, RpcTask, TaskSender, egui::Context, serde_json::Value};
+use aurix_plugin_sdk::{
+    PluginUi, RpcEvent, RpcTask, TaskSender, ToastSender, egui::Context, serde_json::Value,
+};
 
 mod qrcode;
 
@@ -53,16 +55,14 @@ impl UiRegistry {
         method: &str,
         params: Value,
         ctx: Context,
+        toast: ToastSender,
     ) -> Result<RpcTask, String> {
-        let handler = *self.backends.get(plugin).ok_or("找不到 Rust 插件后端。")?;
-        let method = method.to_owned();
-
         self.dispatch(
             plugin,
-            handler,
-            method,
+            method.to_owned(),
             params,
             ctx,
+            toast,
             Duration::from_secs(60),
         )
     }
@@ -83,13 +83,14 @@ impl UiRegistry {
     fn dispatch(
         &self,
         plugin: &str,
-        handler: RustBackend,
         method: String,
         params: Value,
         ctx: Context,
+        toast: ToastSender,
         timeout: Duration,
     ) -> Result<RpcTask, String> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        let handler = *self.backends.get(plugin).ok_or("找不到 Rust 插件后端。")?;
         let id = format!("rust-{}", NEXT.fetch_add(1, Ordering::Relaxed));
         let (task, tx) = RpcTask::channel(id.clone(), ctx.clone());
         let (intermediate, progress) = RpcTask::channel(id, ctx);
@@ -99,6 +100,18 @@ impl UiRegistry {
         drop(tasks);
         let deadline = Instant::now() + timeout;
         let cancelled = tx.cancellation();
+        let progress = if toast.enabled() {
+            let stopped = cancelled.clone();
+            let finished = progress.cancellation();
+            progress.with_toast(ToastSender::new(move |request| {
+                !stopped.load(Ordering::Acquire)
+                    && !finished.load(Ordering::Acquire)
+                    && Instant::now() < deadline
+                    && toast.send(request)
+            }))
+        } else {
+            progress
+        };
         // Bound supervisors too, including jobs whose handler ignores cancellation.
         let permit = Permit::reserve()?;
         let running = Arc::new(permit);
@@ -214,20 +227,21 @@ fn executor() -> Result<&'static mpsc::SyncSender<Job>, String> {
 
 #[test]
 fn a2_rust_timeout_and_retire_cancel_handlers() {
-    let ui = UiRegistry::default();
+    let mut ui = UiRegistry::default();
+    ui.register_backend("test", |_, _, tx| {
+        while !tx.is_cancelled() {
+            std::thread::sleep(Duration::from_millis(5))
+        }
+        Ok(Value::Null)
+    });
     for retire in [false, true] {
         let task = ui
             .dispatch(
                 "test",
-                |_, _, tx| {
-                    while !tx.is_cancelled() {
-                        std::thread::sleep(Duration::from_millis(5))
-                    }
-                    Ok(Value::Null)
-                },
                 String::new(),
                 Value::Null,
                 Default::default(),
+                ToastSender::default(),
                 Duration::from_millis(if retire { 1000 } else { 40 }),
             )
             .unwrap();

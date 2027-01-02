@@ -15,6 +15,8 @@ mod palette;
 mod preview;
 pub(crate) mod settings;
 mod shelf;
+pub(crate) mod tactile;
+pub(crate) mod toast;
 mod widgets;
 
 pub use capture::{CaptureMode, ImageAction};
@@ -26,6 +28,7 @@ pub use settings::{
     ShortcutSettings,
 };
 pub use shelf::Shelf;
+pub use toast::Toast;
 
 const VIOLET: Color32 = Color32::from_rgb(176, 148, 255);
 
