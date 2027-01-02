@@ -72,7 +72,7 @@ fn host() -> io::Result<()> {
         incoming,
         outgoing,
         stop,
-        ctx: Context::default(),
+        wake: Arc::new(|| {}),
     };
     browser::run(&window).map_err(|e| io::Error::other(e.to_string()))
 }
@@ -124,7 +124,7 @@ pub(super) fn run(win: &Window) -> io::Result<()> {
     let mut writer = child.stdin.take().unwrap();
     let reader = BufReader::new(child.stdout.take().unwrap());
     let incoming = win.incoming.clone();
-    let ctx = win.ctx.clone();
+    let wake = win.wake.clone();
     let stop = win.stop.clone();
     let read = thread::spawn(move || {
         for line in reader.lines().map_while(Result::ok) {
@@ -133,7 +133,7 @@ pub(super) fn run(win: &Window) -> io::Result<()> {
             };
             if raw == "closing" {
                 stop.store(true, Ordering::Release);
-                ctx.request_repaint();
+                wake();
                 continue;
             }
             if let Some(error) = raw.strip_prefix("error:") {
@@ -149,7 +149,7 @@ pub(super) fn run(win: &Window) -> io::Result<()> {
                     stop.store(true, Ordering::Release);
                     break;
                 }
-                ctx.request_repaint();
+                wake();
             }
         }
         Ok(())

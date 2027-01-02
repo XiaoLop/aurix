@@ -125,6 +125,23 @@
     function cancel() {
         if (active) bridge.postMessage({session:init.session,id:active.id,method:'$cancel'});
     }
+
+    // The existing ui.toast stays inside this page. Desktop feedback goes to the host.
+    function desktopToast(kind, title, detail = null) {
+        if (!init.canToast || typeof title !== 'string' || !title.trim() || [...title].length > 80 ||
+            (detail !== null && (typeof detail !== 'string' || [...detail].length > 160)) ||
+            /[\x00-\x1f\x7f-\x9f]/.test(title + (detail ?? ''))) return false;
+        bridge.postMessage({session:init.session, id:++sequence, method:'$toast', params:{kind,title,detail}});
+        return true;
+    }
+    const toast = Object.freeze({
+        enabled: init.canToast === true,
+        success: (title, detail) => desktopToast('success', title, detail),
+        info: (title, detail) => desktopToast('info', title, detail),
+        warning: (title, detail) => desktopToast('warning', title, detail),
+        error: (title, detail) => desktopToast('error', title, detail),
+        color: (title, value) => desktopToast('color', title, value),
+    });
     function call(method, params = null, {signal,onProgress,onStream} = {}) {
         return new Promise((resolve,reject) => {
             if (signal?.aborted) throw new DOMException('已取消','AbortError');
@@ -165,7 +182,7 @@
         get command() { return current.command; },
         get query() { return current.query; },
     } : {call,cancel,methods,command:init.command,query:init.query};
-    Object.assign(api, {onBeforeClose, ui});
+    Object.assign(api, {onBeforeClose, ui, toast});
     Object.defineProperty(window,'aurix',{value:Object.freeze(api)});
     for (const type of ['copy','cut','paste','drop','dragover']) {
         document.addEventListener(type, e => e.preventDefault(),true);

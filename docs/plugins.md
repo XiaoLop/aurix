@@ -93,6 +93,23 @@ settings = get_settings()  # 只读映射，多选返回元组
 
 权限包括 `network`、`clipboard.read`、`clipboard.write`、`files.read`、`files.write`、`storage`、`notification`、`window`，对应网络、剪贴板读写、文件读写、私有存储、通知和前台窗口上下文。声明权限不会自动增加 SDK 接口。内置插件初始授予声明权限。开发目录需额外确认执行。缺少任一声明权限会阻止调用和预览。授权按来源和插件 ID 记录，同一目录后续的代码编辑沿用授权。**Python 无沙箱**，插件仍能直接调用系统接口。
 
+## 桌面 Toast
+
+在 `plugin.json` 顶层的 `permissions` 数组中加入 `"notification"`，并在插件设置中确认授权。宿主在鼠标所在屏幕的工作区底部显示短提示，沿用主程序的动效与省电设置。截图期间和 Python 自动预览期间不显示插件提示。同一帧有多条提示时保留最后一条。
+
+三种 SDK 都提供 `success`、`info`、`warning`、`error` 和 `color`。标题必填，最多 80 个字符。可选详情最多 160 个字符，两者都使用单行纯文本。颜色值可用 `#6EE7B7` 或 `rgb(110, 231, 183)`。成功、信息和颜色提示停留约 1.7 秒，警告和错误约 2.6 秒。
+
+| 插件入口 | 调用示例 |
+| --- | --- |
+| Rust 原生面板 | `host.toast().success("已保存");` |
+| Rust 原生面板附带详情 | `host.toast().show(aurix_plugin_sdk::ToastKind::Info, "导出完成", Some("3 个文件".into()));` |
+| Rust 后端的 `TaskSender` | `tx.toast().warning("仅保存了部分结果");` |
+| Python 普通命令 `run` 的末尾参数 | `progress.toast.success("已保存", detail="报告.pdf")`，原有 `progress("正在保存")` 仍可使用 |
+| Python 面板、动作及 RPC 的末尾参数 | `reporter.toast.color("已复制颜色", "#6EE7B7")` |
+| WebView 页面 | `aurix.toast.error("导出失败", "请检查目录权限");` |
+
+Rust 用 `host.toast().enabled()` 或 `tx.toast().enabled()` 查询可用性，Python 和 WebView 分别用 `reporter.toast.enabled` 和 `aurix.toast.enabled`。发送方法返回布尔值，表示是否已提交请求。提示不会改变任务结果或关闭面板。仅在操作发生时发送，避免放在逐帧绘制代码里。支持旧宿主时可用 `getattr(reporter, "toast", None)` 或 `aurix.toast?.success("已保存")` 检测接口。
+
 ## 添加插件
 
 开发工具支持创建、静态校验、直接调试和生成可复验归档。资源白名单和发布规则见[插件打包指南](plugin-packaging.md)。

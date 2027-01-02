@@ -648,7 +648,7 @@ fn configure(
         wait(win, rx)?;
         let page = entry.clone();
         let incoming = win.incoming.clone();
-        let ctx = win.ctx.clone();
+        let wake = win.wake.clone();
         let stop = win.stop.clone();
         let loaded = ready.clone();
 
@@ -686,7 +686,7 @@ fn configure(
                     if incoming.try_send(req).is_err() {
                         stop.store(true, Ordering::Release);
                     }
-                    ctx.request_repaint();
+                    wake();
                 }
                 Ok(())
             })),

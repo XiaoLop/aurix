@@ -16,6 +16,7 @@ window.addEventListener('load', async () => {
         throw Error('not found: ' + find);
     }
     try {
+        check(!aurix.toast.enabled && !aurix.toast.info('no grant'), 'desktop toast permission');
         const sheets = [...document.styleSheets].filter(s => s.href?.includes('/_aurix/'));
         check(sheets.length === ({default:2,minimal:1,custom:0,legacy:0})[mode], 'mode styles');
         const button = document.querySelector('#action');
@@ -34,7 +35,14 @@ window.addEventListener('load', async () => {
         button.click();
         check(!input.value, 'clear');
         field.dispose();
-        const before = getComputedStyle(button).backgroundColor;
+        // The initial theme can still be transitioning from the browser's native button color.
+        const settledBackground = async () => {
+            await Promise.all(button.getAnimations()
+                .filter(animation => animation.transitionProperty === 'background-color')
+                .map(animation => animation.finished));
+            return getComputedStyle(button).backgroundColor;
+        };
+        const before = await settledBackground();
         document.body.style.display = 'flex';
         document.body.style.flexDirection = 'column';
         document.body.style.gap = '8px';
@@ -67,7 +75,7 @@ window.addEventListener('load', async () => {
         ui.toast('ok',{duration:30});
         await pause(100);
         check(!shadow().querySelector('.message'), 'toast expires');
-        check(before === getComputedStyle(button).backgroundColor, 'overlay leakage');
+        check(before === await settledBackground(), 'overlay leakage');
         let selected = 0;
         const list = document.querySelector('nav');
         const off = ui.tabs(list, {onSelect:()=> ++selected !== 1});
