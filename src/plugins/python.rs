@@ -20,7 +20,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use aurix_plugin_sdk::{PanelTask as Task, RpcEvent, RpcTask, TaskEvent};
+use aurix_plugin_sdk::{
+    PanelTask as Task, RpcEvent, RpcTask, TaskEvent, ToastRequest, ToastSender,
+};
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -82,6 +84,7 @@ impl WorkerEvent {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Request {
+    can_toast: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     configuration: Option<Payload>,
     version: u32,
@@ -138,6 +141,7 @@ struct Response {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Message {
+    Toast { toast: ToastRequest },
     Progress { message: String },
     View { view: View },
     Result { text: String },
@@ -179,23 +183,10 @@ impl WorkerPool {
         &self,
         plugin: &Plugin,
         plugin_root: &Path,
-        command_id: String,
-        method: String,
-        params: Value,
+        invocation: Invocation,
         ctx: Context,
     ) -> Result<RpcTask, String> {
-        self.start_request(
-            plugin,
-            plugin_root,
-            Invocation {
-                command_id,
-                query: String::new(),
-                attachments: Vec::new(),
-                kind: RequestKind::Rpc { method, params },
-            },
-            ctx,
-            WorkerEvent::rpc,
-        )
+        self.start_request(plugin, plugin_root, invocation, ctx, WorkerEvent::rpc)
     }
 
     fn start_request<E: Send + 'static>(
@@ -501,6 +492,7 @@ struct Execution {
 }
 
 pub(super) struct Invocation {
+    pub toast: ToastSender,
     pub command_id: String,
     pub query: String,
     pub attachments: Vec<Attachment>,
@@ -697,6 +689,7 @@ fn execute(
         worker.launch == execution.launch && matches!(worker.child.try_wait(), Ok(None))
     });
     let request = Request {
+        can_toast: invocation.toast.enabled(),
         configuration: (!reuse).then(|| execution.launch.payload.clone()),
         version: VERSION,
         request_id: request_id.clone(),
@@ -734,6 +727,14 @@ fn execute(
                 deadline,
                 notify,
                 rpc,
+                &|mut toast| {
+                    if invocation.toast.enabled() {
+                        let payload = &worker.launch.payload;
+                        toast.title = payload.redact(&toast.title);
+                        toast.detail = toast.detail.map(|s| payload.redact(&s));
+                        invocation.toast.send(toast);
+                    }
+                },
             )
         },
     );
@@ -905,6 +906,7 @@ fn supervise(
     deadline: Instant,
     notify: &impl Fn(WorkerEvent),
     rpc: bool,
+    show_toast: &impl Fn(ToastRequest),
 ) -> Result<Supervised, String> {
     loop {
         if let Some(event) = stop_requested(cancelled, deadline) {
@@ -917,6 +919,11 @@ fn supervise(
                     return Err("Python 响应的请求 ID 无效。".into());
                 }
                 match response.message {
+                    Message::Toast { toast } => {
+                        if !cancelled() && Instant::now() < deadline {
+                            show_toast(toast);
+                        }
+                    }
                     Message::Progress { message } => {
                         notify(WorkerEvent::Legacy(TaskEvent::Progress(message)))
                     }

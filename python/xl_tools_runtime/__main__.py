@@ -65,7 +65,7 @@ def dispatch(plugin, request, reporter):
     elif "run_panel" in plugin:
         result = plugin["run_panel"](*command, reporter)
     else:
-        return plugin["run"](*command, reporter.progress)
+        return plugin["run"](*command, reporter)
     return "" if result is None else result
 
 
@@ -103,7 +103,7 @@ def main():
             print(f"无效的插件请求：{error}", file=sys.stderr)
             return 1
 
-        reporter = Reporter(request["requestId"], output)
+        reporter = Reporter(request["requestId"], output, request.get("canToast") is True)
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 config = request.pop("configuration", None)

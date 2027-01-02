@@ -76,10 +76,50 @@ def read_request(stdin):
     return request
 
 
+class Toast:
+    """Optional desktop feedback. Only the host can grant notification access."""
+
+    def __init__(self, reporter, enabled):
+        self._reporter = reporter
+        self.enabled = enabled
+
+    def _show(self, kind, title, detail):
+        if not self.enabled:
+            return False
+        if not isinstance(title, str) or not title.strip() or len(title) > 80:
+            return False
+        if detail is not None and (not isinstance(detail, str) or len(detail) > 160):
+            return False
+        if re.search(r"[\x00-\x1f\x7f-\x9f]", title + (detail or "")):
+            return False
+        self._reporter._send("toast", "toast", {"kind": kind, "title": title, "detail": detail})
+        return True
+
+    def success(self, title, detail=None):
+        return self._show("success", title, detail)
+
+    def info(self, title, detail=None):
+        return self._show("info", title, detail)
+
+    def warning(self, title, detail=None):
+        return self._show("warning", title, detail)
+
+    def error(self, title, detail=None):
+        return self._show("error", title, detail)
+
+    def color(self, title, value):
+        return self._show("color", title, value)
+
+
 class Reporter:
-    def __init__(self, request_id, output):
+    def __init__(self, request_id, output, can_toast=False):
         self.request_id = request_id
         self.output = output
+        self.toast = Toast(self, can_toast)
+
+    def __call__(self, message):
+        # Legacy run(..., progress) handlers call their last argument directly.
+        self.progress(message)
 
     def progress(self, message):
         self._send_text("progress", "message", message)

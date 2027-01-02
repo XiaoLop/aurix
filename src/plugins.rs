@@ -480,9 +480,16 @@ impl Registry {
             Backend::Python { .. } => self.workers.rpc(
                 plugin,
                 &self.root,
-                id.command.clone(),
-                method.to_owned(),
-                params,
+                python::Invocation {
+                    command_id: id.command.clone(),
+                    query: String::new(),
+                    attachments: Vec::new(),
+                    kind: python::RequestKind::Rpc {
+                        method: method.to_owned(),
+                        params,
+                    },
+                    toast: self.toast_sender(id),
+                },
                 ctx,
             ),
             Backend::Rust => self
@@ -1024,6 +1031,11 @@ impl Registry {
                         plugin,
                         &self.root,
                         python::Invocation {
+                            toast: if matches!(kind, python::RequestKind::Preview) {
+                                Default::default()
+                            } else {
+                                self.toast_sender(&id)
+                            },
                             command_id: id.command,
                             query,
                             attachments,

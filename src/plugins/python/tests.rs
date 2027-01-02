@@ -1,6 +1,75 @@
 use super::*;
 
 #[test]
+#[ignore = "requires the Python runtime described in README"]
+fn toast_python_invoke_preview_and_rpc_share_a_worker_without_losing_results() {
+    let root = TaskFiles::for_test();
+    let dir = root.path().join("toast-test");
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("plugin.json"),
+        r#"{
+        "id":"toast-test","name":"Toast","version":"1.0.0","permissions":["notification"],
+        "frontend":{"kind":"declarative"},"backend":{"runtime":"python","entry":"main.py"},
+        "commands":[{"id":"echo","title":"Echo","match":{"query":"(?s).*"}}]
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.py"),
+        r#"
+def run(command, attachments, query, progress):
+    progress("working")
+    progress.toast.success("done", detail=query)
+    return "ok"
+
+def echo(value, ctx):
+    ctx.toast.warning("warning")
+    ctx.stream("chunk")
+    return value
+
+METHODS = {"echo": echo}
+"#,
+    )
+    .unwrap();
+    let (registry, errors) = crate::plugins::Registry::load(root.path());
+    assert!(errors.is_empty(), "{errors:?}");
+    let id = registry.command_id("toast-test", "echo");
+    let ctx = Context::default();
+    let wait = Duration::from_secs(8);
+    for preview in [false, true] {
+        let task = if preview {
+            registry.preview(id.clone(), "text".into(), vec![], None, ctx.clone())
+        } else {
+            registry.start(id.clone(), "text".into(), vec![], None, ctx.clone())
+        }
+        .unwrap();
+        assert!(
+            matches!(task.events.recv_timeout(wait), Ok(TaskEvent::Progress(s)) if s == "working")
+        );
+        assert!(matches!(task.events.recv_timeout(wait), Ok(TaskEvent::Result(s)) if s == "ok"));
+        let toast = registry.take_toast();
+        assert_eq!(toast.is_some(), !preview);
+        if let Some(toast) = toast {
+            assert_eq!(toast.detail.as_deref(), Some("text"));
+        }
+    }
+    let task = registry.call(&id, "echo", Value::Null, ctx).unwrap();
+    assert_eq!(
+        task.events.recv_timeout(wait).unwrap(),
+        RpcEvent::Stream("chunk".into())
+    );
+    assert_eq!(
+        task.events.recv_timeout(wait).unwrap(),
+        RpcEvent::Success(Value::Null)
+    );
+    assert_eq!(
+        registry.take_toast().unwrap().kind,
+        aurix_plugin_sdk::ToastKind::Warning
+    );
+}
+
+#[test]
 fn c2_sensitive_rpc_fields_are_blocked() {
     let keys = vec!["mock-secret".to_owned()];
     assert!(contains_secret(&serde_json::json!([{"value":"prefix mock-secret"}]), &keys));
@@ -97,6 +166,7 @@ fn execution(entry: PathBuf, command_id: &str, attachments: Vec<Attachment>) -> 
             entry,
         },
         invocation: Invocation {
+            toast: Default::default(),
             command_id: command_id.into(),
             query: "  中文要求  ".into(),
             attachments,
