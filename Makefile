@@ -51,7 +51,7 @@ endif
 dev rebuild: export AURIX_DATA_DIR ?= $(if $(XL_TOOLS_DATA_DIR),$(XL_TOOLS_DATA_DIR),$(dev-data))
 dev rebuild:
 	@cmd /d /c if not exist "$(subst /,\,$(dev-temp))\." mkdir "$(subst /,\,$(dev-temp))"
-	$(if $(filter rebuild,$@),$(dev-cargo) clean --locked -p aurix --profile dev)
+	$(if $(filter rebuild,$@),$(dev-cargo) clean --locked -p aurix -p aurix-plugin-sdk --profile dev)
 	$(dev-cargo) run --locked --bin aurix
 
 sync-plugins:
