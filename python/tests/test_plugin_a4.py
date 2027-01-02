@@ -60,7 +60,7 @@ class PluginA4(unittest.TestCase):
             destination = Path(folder) / "plugins"
             packaging["stage_plugins"](destination)
             self.assertEqual({p.name for p in destination.iterdir()},
-                             {"calculator", "qrcode", "translation", "utilities"})
+                             {"calculator", "qrcode", "translation"})
             for path in destination.iterdir():
                 manifest = json.loads((path / "plugin.json").read_bytes())
                 backend = manifest.get("backend", {})

@@ -416,11 +416,6 @@ impl Registry {
         }
     }
 
-    #[cfg(test)]
-    pub fn preview_kind(&self, id: &CommandId) -> Option<PreviewKind> {
-        self.command(id).ok()?.1.preview
-    }
-
     pub fn allows_panel(&self, id: &CommandId) -> bool {
         self.command(id)
             .is_ok_and(|(plugin, _)| matches!(plugin.manifest.frontend, Frontend::Declarative))
@@ -832,17 +827,6 @@ impl Registry {
                 let Some((tier, matched_name)) = hit else {
                     continue;
                 };
-                if selected.is_none()
-                    && m.id == "utilities"
-                    && c.id == "base"
-                    && feature == Feature::Number
-                    && !normalized
-                        .trim_start_matches(['+', '-'])
-                        .bytes()
-                        .all(|n| n.is_ascii_digit())
-                {
-                    continue;
-                }
                 let auto_preview = c.trigger == Trigger::Responsive
                     && !matched_name
                     && (selected.is_some() || (builtin && tier != Tier::Fallback))

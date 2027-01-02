@@ -712,15 +712,11 @@ impl Palette {
         } else {
             &query
         });
-        let params = self
-            .selected_tool()
-            .map(|tool| tool.params.clone())
-            .unwrap_or_else(|| serde_json::json!({}));
         let consumes_text_attachment =
             self.commands.has_text_attachment() && registry.tool_key(&id).is_some();
         let Some(mode) = self
             .commands
-            .start(registry, id.clone(), query, params, ctx)
+            .start(registry, id.clone(), query, serde_json::json!({}), ctx)
         else {
             if let Some(ready) = self.commands.pending_web.take() {
                 self.pending_web.push(PendingWeb {
@@ -1435,7 +1431,7 @@ impl Palette {
                             }
 
                             if inputs_changed {
-                                if matches!(self.current_choice(), Some(Choice::Options(_) | Choice::More)) {
+                                if matches!(self.current_choice(), Some(Choice::More)) {
                                     self.scopes.clear();
                                     self.reset_selection();
                                 }
@@ -2120,7 +2116,7 @@ mod tests {
         let temp = crate::plugins::python::TaskFiles::for_test();
         let root = temp.path().join("plugins");
         let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
-        for name in ["calculator", "qrcode", "translation", "utilities"] {
+        for name in crate::plugins::BUNDLED.iter().map(|item| &item.id) {
             let dir = root.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             for file in ["plugin.json", "main.py"] {
@@ -2177,11 +2173,11 @@ mod tests {
             ..Default::default()
         };
         assert!(p.results(&r, &[]).is_empty());
-        p.query = "/unit 1000 m to mi".into();
+        p.query = "/calculate 1+2".into();
         assert!(
             r.matching(&p.query, &[], None)
                 .iter()
-                .all(|c| c.id.plugin() != "utilities")
+                .all(|c| c.id.plugin() != "calculator")
         );
     }
 
@@ -2800,20 +2796,20 @@ mod tests {
     }
 
     #[test]
-    fn selecting_json_by_name_scopes_input_without_changing_pasted_content() {
+    fn selecting_calculator_by_name_scopes_input_without_changing_pasted_content() {
         let registry = registry();
         let ctx = Context::default();
         let mut palette = Palette {
-            query: "json".into(),
+            query: "计算器".into(),
             ..Default::default()
         };
         frame(&ctx, &mut palette, &registry, Default::default());
         let results = palette.results(&registry, &[]);
-        let json = results
+        let calculator = results
             .iter()
-            .find(|item| item.row().0 == "JSON 格式化")
+            .find(|item| item.row().0 == "计算器")
             .unwrap();
-        palette.selected_key = Some(json.key());
+        palette.selected_key = Some(calculator.key());
         let action = frame(
             &ctx,
             &mut palette,
@@ -2825,7 +2821,7 @@ mod tests {
         );
         assert!(action.is_none());
         assert!(palette.query.is_empty());
-        assert_eq!(palette.selected_tool().unwrap().id.command(), "json");
+        assert_eq!(palette.selected_tool().unwrap().id.command(), "calculate");
         assert!(palette.is_focused(&ctx));
 
         frame(
@@ -2833,11 +2829,11 @@ mod tests {
             &mut palette,
             &registry,
             egui::RawInput {
-                events: vec![egui::Event::Paste(r#"{"a":1}"#.into())],
+                events: vec![egui::Event::Paste("100+200".into())],
                 ..Default::default()
             },
         );
-        assert_eq!(palette.query, r#"{"a":1}"#);
+        assert_eq!(palette.query, "100+200");
     }
 
     #[test]
@@ -2845,21 +2841,15 @@ mod tests {
         let ctx = Context::default();
         let registry = registry();
         let mut p = Palette {
-            query: "unit".into(),
+            query: "计算器".into(),
             ..Default::default()
         };
         let choice = p.results(&registry, &[])[0].choice().unwrap();
         p.enter_choice(&ctx, choice);
-        let choice = p.results(&registry, &[])[1].choice().unwrap();
-        p.enter_choice(&ctx, choice);
         assert_eq!(p.query, "");
-        assert_eq!(
-            p.selected_tool().unwrap().params,
-            serde_json::json!({"from":"km","to":"mi"})
-        );
+        assert_eq!(p.selected_tool().unwrap().id.command(), "calculate");
         assert!(p.cancel_context());
-        assert!(p.cancel_context());
-        assert_eq!(p.query, "unit");
+        assert_eq!(p.query, "计算器");
     }
 
     #[test]
@@ -3266,114 +3256,6 @@ mod tests {
         palette.finish_command(&registry, &ctx);
         assert!(palette.query.is_empty());
         assert!(palette.results(&registry, &[]).is_empty());
-    }
-
-    #[test]
-    #[ignore = "requires the Python runtime described in README"]
-    fn utility_previews_copy_current_results_or_show_actionable_errors() {
-        use std::time::{Duration, Instant};
-
-        let registry = registry();
-        let ctx = Context::default();
-        let mut palette = Palette::default();
-        let cases = [
-            ("10 km to m", None, Ok("10000 m")),
-            ("32 f to c", None, Ok("0 c")),
-            ("-ff 16 to 2", None, Ok("-11111111")),
-            ("1700000000", None, Ok("2023-11-14T22:13:20Z")),
-            (
-                "2023-11-14T22:13:20.001Z",
-                Some(("timestamp", 1)),
-                Ok("1700000000001"),
-            ),
-            ("AURIX", Some(("base64", 0)), Ok("QVVSSVg=")),
-            ("IA==", Some(("base64", 1)), Ok(" ")),
-            (
-                "搜索 &+",
-                Some(("url", 0)),
-                Ok("%E6%90%9C%E7%B4%A2%20%26%2B"),
-            ),
-            (
-                "%E6%90%9C%E7%B4%A2%20%26%2B",
-                Some(("url", 1)),
-                Ok("搜索 &+"),
-            ),
-            (
-                r#"{"n":123.4567890123456789,"n":[1,{}]}"#,
-                None,
-                Ok("{\n  \"n\": 123.4567890123456789,\n  \"n\": [\n    1,\n    {}\n  ]\n}"),
-            ),
-            (
-                "#abc",
-                None,
-                Ok("#AABBCC  ·  rgb(170, 187, 204)  ·  hsl(210, 25.0%, 73.3%)"),
-            ),
-            ("{,}", Some(("json", 0)), Err("JSON 格式无效")),
-            (r#"{name:123}"#, Some(("json", 0)), Err("第 1 行第 2 列")),
-            ("{\n  \"a\" 1}", Some(("json", 0)), Err("第 2 行第 7 列")),
-        ];
-        for (query, explicit, expected) in cases {
-            palette.finish_command(&registry, &ctx);
-            if let Some((name, index)) = explicit {
-                palette.query = name.into();
-                let choice = palette.results(&registry, &[])[0].choice().unwrap();
-                palette.enter_choice(&ctx, choice);
-                if name != "json" {
-                    let option = palette.results(&registry, &[])[index].choice().unwrap();
-                    palette.enter_choice(&ctx, option);
-                }
-            }
-            palette.query = query.into();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let (id, preview) = loop {
-                frame(&ctx, &mut palette, &registry, egui::RawInput::default());
-                let candidates = palette.results(&registry, &[]);
-                if let Some(Candidate::Responsive(command, preview)) = candidates.first() {
-                    break (command.id.clone(), preview.clone());
-                }
-                assert!(
-                    matches!(candidates.first(), Some(Candidate::Pending(_))),
-                    "转换等待期间不应触发其他命令：{query}"
-                );
-                assert!(Instant::now() < deadline, "等待转换预览超时：{query}");
-                std::thread::sleep(Duration::from_millis(10));
-            };
-            let action = frame(
-                &ctx,
-                &mut palette,
-                &registry,
-                egui::RawInput {
-                    events: vec![key(Key::Enter)],
-                    ..Default::default()
-                },
-            );
-            match expected {
-                Ok(expected) => {
-                    assert_eq!(preview.as_deref(), Ok(expected), "{query}");
-                    assert!(
-                        matches!(action, Some(Action::CopyCommandResult(Some(selected), text)) if selected == id && text == expected),
-                        "{query}"
-                    );
-                    if query.starts_with('#') {
-                        assert_eq!(
-                            responsive::preview_color(registry.preview_kind(&id), expected),
-                            Some(Color32::from_rgb(170, 187, 204))
-                        );
-                    }
-                }
-                Err(message) => {
-                    assert!(preview.unwrap_err().contains(message), "{query}");
-                    assert!(action.is_none());
-                    let results = palette.results(&registry, &[]);
-                    let (title, detail, icon, label, tint) = results[0].row();
-                    assert_eq!((title, label, tint), ("JSON 格式化", "预览失败", CORAL));
-                    assert!(detail.contains(message));
-                    assert!(matches!(icon, Icon::Alert));
-                    assert!(palette.commands.feedback.is_none());
-                }
-            }
-            assert_eq!(palette.query, query);
-        }
     }
 
     #[test]

@@ -1,6 +1,5 @@
-//! Candidate composition and explicit selection of tool parameters.
+//! Candidate composition and explicit tool selection.
 use super::*;
-use serde_json::{Value, json};
 use std::collections::HashSet;
 
 const MAX_FALLBACKS: usize = 2;
@@ -9,14 +8,12 @@ const MAX_FALLBACKS: usize = 2;
 pub(super) struct Tool {
     pub id: CommandId,
     label: String,
-    pub params: Value,
     keep_input: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Choice {
     Tool(Tool),
-    Options(String),
     Search(String, String),
     More,
 }
@@ -30,21 +27,12 @@ impl Choice {
     pub fn title(&self) -> &str {
         match self {
             Self::Tool(tool) => &tool.label,
-            Self::Options(name) => match name.as_str() {
-                "unit" => "单位换算",
-                "base" => "进制转换",
-                "timestamp" => "时间戳",
-                "base64" => "Base64",
-                "url" => "URL 编解码",
-                _ => "更多换算",
-            },
             Self::Search(_, label) => label,
             Self::More => "更多操作",
         }
     }
     pub fn detail(&self) -> &str {
         match self {
-            Self::Options(_) => "选择操作方向，Esc 返回",
             Self::Tool(t) if t.keep_input => "使用当前输入预览结果",
             Self::Tool(_) => "输入要处理的内容",
             Self::Search(..) => "输入网页搜索关键词",
@@ -57,36 +45,13 @@ impl Candidate<'_> {
     pub(super) fn choice(&self) -> Option<Choice> {
         match self {
             Self::Choice(c) => Some(c.clone()),
-            Self::Command(c) if c.trigger == Trigger::Responsive => {
-                if c.builtin
-                    && c.id.plugin() == "utilities"
-                    && c.matched_name
-                    && matches!(
-                        c.id.command(),
-                        "unit" | "base" | "timestamp" | "base64" | "url"
-                    )
-                {
-                    return Some(Choice::Options(c.id.command().into()));
-                }
-                Some(Choice::Tool(Tool {
-                    id: c.id.clone(),
-                    label: c.title.into(),
-                    params: json!({}),
-                    keep_input: !c.matched_name,
-                }))
-            }
+            Self::Command(c) if c.trigger == Trigger::Responsive => Some(Choice::Tool(Tool {
+                id: c.id.clone(),
+                label: c.title.into(),
+                keep_input: !c.matched_name,
+            })),
             _ => None,
         }
-    }
-}
-
-pub(super) fn default_params(id: &CommandId, feature: Feature) -> Value {
-    match (id.plugin(), id.command(), feature) {
-        ("utilities", "unit", Feature::Number) => json!({"from":"m","to":"mi"}),
-        ("utilities", "base", Feature::Number) => json!({"from":"10","to":"16"}),
-        ("utilities", "base64", _) => json!({"mode":"decode"}),
-        ("utilities", "url", _) => json!({"mode":"encode"}),
-        _ => json!({}),
     }
 }
 
@@ -131,67 +96,6 @@ impl Palette {
         ctx.request_repaint();
     }
 
-    fn options<'a>(&self, registry: &Registry, name: &str) -> Vec<Candidate<'a>> {
-        let mut options = Vec::new();
-        let mut add = |cmd: &str, label: &str, params: Value| {
-            let id = registry.command_id("utilities", cmd);
-            if registry.accepts_attachments(&id, &[], self.commands.window_context()) {
-                options.push(Candidate::Choice(Choice::Tool(Tool {
-                    id,
-                    label: label.into(),
-                    params,
-                    keep_input: name == "number",
-                })));
-            }
-        };
-        if matches!(name, "unit" | "number") {
-            for (label, from, to) in [
-                ("米 → 英里", "m", "mi"),
-                ("公里 → 英里", "km", "mi"),
-                ("英里 → 公里", "mi", "km"),
-                ("公斤 → 磅", "kg", "lb"),
-                ("摄氏 → 华氏", "c", "f"),
-                ("秒 → 分钟", "s", "min"),
-                ("MB → GB", "mb", "gb"),
-            ] {
-                add("unit", label, json!({"from":from,"to":to}));
-            }
-            if name == "unit" {
-                add("unit", "自定义单位 · 10 km to mi", json!({}));
-            }
-        }
-        let integer = name == "number"
-            && self
-                .query
-                .trim()
-                .trim_start_matches(['+', '-'])
-                .bytes()
-                .all(|n| n.is_ascii_digit());
-        if name == "base" || integer {
-            for (label, to) in [
-                ("十进制 → 十六进制", "16"),
-                ("十进制 → 二进制", "2"),
-                ("十进制 → 八进制", "8"),
-            ] {
-                add("base", label, json!({"from":"10","to":to}));
-            }
-            if name == "base" {
-                add("base", "自定义进制 · ff 16 to 10", json!({}));
-            }
-        }
-        if matches!(name, "base64" | "url") {
-            let kind = if name == "url" { "URL" } else { "Base64" };
-            for (label, mode) in [("编码", "encode"), ("解码", "decode")] {
-                add(name, &format!("{kind} {label}"), json!({"mode":mode}));
-            }
-        }
-        if name == "timestamp" || integer {
-            add("timestamp", "时间戳 · 秒", json!({"unit":"s"}));
-            add("timestamp", "时间戳 · 毫秒", json!({"unit":"ms"}));
-        }
-        options
-    }
-
     pub(super) fn results<'a>(
         &self,
         registry: &'a Registry,
@@ -202,17 +106,13 @@ impl Palette {
         let plain = attachments.is_empty();
         let scoped = self.selected_tool();
         let more = matches!(self.current_choice(), Some(Choice::More));
-        match self.current_choice() {
-            Some(Choice::Options(name)) => return self.options(registry, name),
-            Some(Choice::Search(key, _)) => {
-                return self
-                    .search_templates
-                    .build(key, &self.query)
-                    .map(Candidate::SearchTemplate)
-                    .into_iter()
-                    .collect();
-            }
-            _ => (),
+        if let Some(Choice::Search(key, _)) = self.current_choice() {
+            return self
+                .search_templates
+                .build(key, &self.query)
+                .map(Candidate::SearchTemplate)
+                .into_iter()
+                .collect();
         }
         let feature = self.responsive.feature(&self.query);
         if plain
@@ -322,7 +222,6 @@ impl Palette {
                 );
             }
         }
-        let mut numeric_tools = false;
         for mut c in commands {
             let key = c.id.usage_key();
             let pinned = self.usage.pinned(&key);
@@ -338,20 +237,6 @@ impl Palette {
             }
             if !plain || feature == Feature::Url {
                 c.title = c.short_title.unwrap_or(c.title);
-            }
-            if feature == Feature::Number
-                && !c.matched_name
-                && c.builtin
-                && c.id.plugin() == "utilities"
-                && matches!(c.id.command(), "unit" | "base")
-                && scoped.is_none()
-            {
-                numeric_tools = true;
-                c.title = if c.id.command() == "unit" {
-                    "米 → 英里"
-                } else {
-                    "十进制 → 十六进制"
-                };
             }
             let score = if pinned {
                 u32::MAX
@@ -371,13 +256,6 @@ impl Palette {
                 Candidate::Command(c)
             };
             push(tier, score, candidate);
-        }
-        if numeric_tools && !more {
-            push(
-                Tier::Weak,
-                0,
-                Candidate::Choice(Choice::Options("number".into())),
-            );
         }
         if plain && scoped.is_none() && !q.is_empty() {
             for (key, _, _) in self.search_templates.entries() {

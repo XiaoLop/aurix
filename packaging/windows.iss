@@ -65,6 +65,9 @@ Type: dirifempty; Name: "{app}\plugins\image-tools"
 Type: files; Name: "{app}\plugins\pdf-tools\plugin.json"
 Type: files; Name: "{app}\plugins\pdf-tools\main.py"
 Type: dirifempty; Name: "{app}\plugins\pdf-tools"
+Type: files; Name: "{app}\plugins\utilities\plugin.json"
+Type: files; Name: "{app}\plugins\utilities\main.py"
+Type: dirifempty; Name: "{app}\plugins\utilities"
 
 [Code]
 function IsUpdate: Boolean;

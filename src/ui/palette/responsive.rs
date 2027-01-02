@@ -8,7 +8,7 @@ use eframe::egui::{Color32, Context};
 
 use super::{
     commands::Commands,
-    suggestions::{Tool, default_params},
+    suggestions::Tool,
 };
 use crate::plugins::{CommandId, PreviewKind, Registry, Task, TaskEvent};
 use crate::search::features::{self, Feature};
@@ -172,8 +172,7 @@ impl ResponsiveCommands {
                 match registry.preview(
                     id.clone(),
                     query.to_owned(),
-                    tool.map(|t| t.params.clone())
-                        .unwrap_or_else(|| default_params(&id, self.feature(query))),
+                    serde_json::json!({}),
                     attachments.iter().map(|item| (*item).clone()).collect(),
                     commands.window_context(),
                     ctx.clone(),

@@ -364,7 +364,7 @@ mod tests {
         use crate::search::features::classify;
 
         let mut u = SearchUsage::default();
-        let key = "command:utilities/base";
+        let key = "command:sample/first";
         let now = 100;
         let month = 30 * 86_400;
         for _ in 0..100 {
@@ -388,7 +388,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(crate::storage::DATABASE_FILE);
-        let key = "command:utilities/json";
+        let key = "command:sample/second";
         let input = r#"{"secret":"private-value"}"#;
         let mut a = SearchUsage::open(&path).unwrap();
         a.record(key.into(), 10).unwrap();

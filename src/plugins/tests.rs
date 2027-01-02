@@ -619,7 +619,7 @@ mod native_echo;
 fn a1_shared_schema_cases_and_registered_examples() {
     let mut ui = UiRegistry::built_in();
     ui.register("example.echo", native_echo::create);
-    for (folder, count) in [("plugins", 4), ("examples", 8)] {
+    for (folder, count) in [("plugins", 3), ("examples", 8)] {
         let (plugins, errors, _) = Registry::scan(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join(folder),
             &ui,
@@ -721,16 +721,16 @@ fn bundled_id_cannot_be_claimed_by_an_unrelated_plugin() {
     let builtins = TaskFiles::for_test();
     let external = TaskFiles::for_test();
     let fake = manifest(
-        "utilities",
+        "calculator",
         "main.py",
         serde_json::json!([{"id":"run","title":"Run"}]),
     );
     fixture(builtins.path(), "fake", fake.clone());
-    fixture(external.path(), "utilities", fake);
+    fixture(external.path(), "calculator", fake);
     let (registry, errors) = Registry::load_sources(
         builtins.path(),
         UiRegistry::built_in(),
-        vec![(Source::Installed, external.path().join("utilities"))],
+        vec![(Source::Installed, external.path().join("calculator"))],
     );
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors.iter().all(|message| message.contains("id:")));
@@ -739,18 +739,16 @@ fn bundled_id_cannot_be_claimed_by_an_unrelated_plugin() {
 
 #[test]
 fn bare_numbers_do_not_match_digits_inside_a_command_name() {
-    let (registry, errors) = Registry::load(&resource_root().unwrap().join("plugins"));
-    assert!(errors.is_empty(), "{errors:?}");
+    let root = TaskFiles::for_test();
+    fixture(root.path(), "sample", manifest("sample", "main.py", serde_json::json!([
+        {"id":"tool64","title":"Tool64","keywords":["t64"]}
+    ])));
+    let registry = Registry::scan_fixture(root.path());
     for number in ["6", "64"] {
-        let hits = registry.matching(number, &[], None);
-        assert_eq!(hits[0].tier, Tier::Weak);
-        assert!(
-            hits.iter()
-                .all(|c| !c.matched_name && c.id.command() != "base64")
-        );
+        assert!(registry.matching(number, &[], None).is_empty());
     }
-    let hits = registry.matching("b64", &[], None);
-    assert_eq!(hits[0].id.command(), "base64");
+    let hits = registry.matching("t64", &[], None);
+    assert_eq!(hits[0].id.command(), "tool64");
     assert_eq!(hits[0].tier, Tier::PinnedExact);
 }
 
