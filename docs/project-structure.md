@@ -38,8 +38,7 @@ aurix/
 ├── plugins/
 │   ├── calculator/              计算器插件
 │   ├── qrcode/                  二维码插件
-│   ├── translation/             翻译插件
-│   └── utilities/               转换工具插件
+│   └── translation/             翻译插件
 ├── python/                     Python 桥接运行包和消息协议
 ├── packaging/windows.iss       Windows 安装程序配置
 ├── scripts/package_windows.py   Windows 发布构建与随附 Python 的准备
