@@ -1431,10 +1431,6 @@ impl Palette {
                             }
 
                             if inputs_changed {
-                                if matches!(self.current_choice(), Some(Choice::More)) {
-                                    self.scopes.clear();
-                                    self.reset_selection();
-                                }
                                 if query_editor.is_none() {
                                     self.adopted = None;
                                 }
@@ -3097,7 +3093,7 @@ mod tests {
                     .iter()
                     .map(|result| result.row().0)
                     .collect::<Vec<_>>(),
-                ["生成二维码", "翻译", "更多操作"]
+                ["生成二维码", "翻译", &format!("Bing 网页搜索「{query}」")]
             );
             let action = frame(
                 &ctx,
@@ -3377,7 +3373,7 @@ mod tests {
                 "Visual Studio Code",
                 "生成二维码",
                 "翻译",
-                "更多操作"
+                "Bing 网页搜索「CODE」"
             ]
         );
         let action = app_frame(
@@ -3454,9 +3450,9 @@ mod tests {
     }
 
     #[test]
-    fn wheel_browses_all_twelve_results_and_keyboard_selects_a_visible_row() {
+    fn wheel_browses_apps_and_fallbacks_and_keyboard_selects_a_visible_row() {
         let ctx = Context::default();
-        let registry = Registry::default();
+        let registry = registry();
         let mut palette = Palette {
             query: "fixture".into(),
             ..Default::default()
@@ -3493,7 +3489,7 @@ mod tests {
         };
         let (labels, _) = draw(&mut palette, &apps[..4], Vec::new());
         assert!(labels.iter().any(|label| label == "fixture 04"));
-        assert!(labels.iter().any(|label| label == "1 / 5"));
+        assert!(labels.iter().any(|label| label == "1 / 7"));
 
         for index in 0..12 {
             let events = if index == 0 {
@@ -3513,15 +3509,25 @@ mod tests {
                     .contains(&expected)
             );
             assert!(labels.contains(&format!("fixture {:02}", expected + 1)));
-            assert!(labels.contains(&format!("{} / 13", expected + 1)));
+            assert!(labels.contains(&format!("{} / 15", expected + 1)));
         }
+        for label in ["生成二维码", "翻译", "Bing 网页搜索「fixture」"] {
+            let (labels, _) = draw(&mut palette, &apps, vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, -1.0),
+                modifiers: Modifiers::NONE,
+            }]);
+            assert!(labels.iter().any(|text| text == label));
+        }
+        assert_eq!(palette.selected, 14);
+        assert_eq!(palette.first_visible, 15 - VISIBLE_RESULTS);
         let (_, action) = draw(
             &mut palette,
             &apps,
             vec![key(Key::ArrowUp), key(Key::Enter)],
         );
         assert!(
-            matches!(action, Some(Action::OpenIndexedApp(target, _)) if target == apps[10].target)
+            matches!(action, Some(Action::RunCommand(id, input)) if id.command() == "translate" && input == "fixture")
         );
     }
 
@@ -3982,12 +3988,11 @@ mod tests {
         );
         assert_eq!(p.query, "hello & world");
         assert!(p.commands.attachments().is_empty());
-        let more = p.results(&r, &[]).last().unwrap().choice().unwrap();
-        p.enter_choice(&ctx, more);
+        let rows = p.results(&r, &[]);
+        assert!(p.current_choice().is_none());
         assert!(
-            matches!(p.results(&r, &[])[0].action(""), Some(Action::OpenSearchUrl(url)) if url.contains("hello%20%26%20world"))
+            matches!(rows.last().unwrap().action(&p.query), Some(Action::OpenSearchUrl(url)) if url.contains("hello%20%26%20world"))
         );
-        assert!(p.cancel_context());
         p.query = "draft".into();
         frame(
             &ctx,

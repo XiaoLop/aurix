@@ -2,8 +2,6 @@
 use super::*;
 use std::collections::HashSet;
 
-const MAX_FALLBACKS: usize = 2;
-
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Tool {
     pub id: CommandId,
@@ -15,7 +13,6 @@ pub(super) struct Tool {
 pub(super) enum Choice {
     Tool(Tool),
     Search(String, String),
-    More,
 }
 
 pub(super) struct Scope {
@@ -28,7 +25,6 @@ impl Choice {
         match self {
             Self::Tool(tool) => &tool.label,
             Self::Search(_, label) => label,
-            Self::More => "更多操作",
         }
     }
     pub fn detail(&self) -> &str {
@@ -36,7 +32,6 @@ impl Choice {
             Self::Tool(t) if t.keep_input => "使用当前输入预览结果",
             Self::Tool(_) => "输入要处理的内容",
             Self::Search(..) => "输入网页搜索关键词",
-            Self::More => "查看其他可用操作",
         }
     }
 }
@@ -105,7 +100,6 @@ impl Palette {
         let q = self.query.trim().to_lowercase();
         let plain = attachments.is_empty();
         let scoped = self.selected_tool();
-        let more = matches!(self.current_choice(), Some(Choice::More));
         if let Some(Choice::Search(key, _)) = self.current_choice() {
             return self
                 .search_templates
@@ -132,7 +126,7 @@ impl Palette {
         let now = timestamp();
         let mut hits = Vec::new();
         let mut push = |tier: Tier, score: u32, item| hits.push((tier, score, item));
-        if plain && scoped.is_none() && !more {
+        if plain && scoped.is_none() {
             let settings_query: String = q.split_whitespace().collect();
             if ["设置aurix", "aurix设置", "shezhi"].contains(&settings_query.as_str()) {
                 push(Tier::PinnedExact, 0, Candidate::Settings);
@@ -226,9 +220,6 @@ impl Palette {
             let key = c.id.usage_key();
             let pinned = self.usage.pinned(&key);
             let tier = c.tier.with_pin(pinned);
-            if more && tier != Tier::Fallback {
-                continue;
-            }
             if c.tier == Tier::Fallback
                 && registry.provides_translation(&c.id)
                 && !self.query.chars().any(char::is_alphabetic)
@@ -267,7 +258,6 @@ impl Palette {
         hits.sort_by_key(|(tier, score, _)| tier.sort_key(*score));
         let mut external = HashSet::new();
         let mut rows = vec![];
-        let mut fallbacks = 0;
         for (tier, _, candidate) in hits {
             // Keep the best automatic content match per external plugin. Explicit
             // searches and pins still give access to the full command list.
@@ -280,16 +270,6 @@ impl Palette {
                 && !external.insert(c.id.plugin().to_owned())
             {
                 continue;
-            }
-            if tier == Tier::Fallback {
-                fallbacks += 1;
-                if more && fallbacks <= MAX_FALLBACKS {
-                    continue;
-                }
-                if !more && fallbacks > MAX_FALLBACKS {
-                    rows.push(Candidate::Choice(Choice::More));
-                    break;
-                }
             }
             rows.push(candidate);
         }

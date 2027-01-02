@@ -84,7 +84,7 @@ fn cold_start_and_saturated_fallback_keep_the_same_winners() {
             assert!(
                 rows.iter().all(|row| match row {
                     Candidate::Command(c) => c.tier == Tier::Fallback,
-                    Candidate::SearchTemplate(_) | Candidate::Choice(Choice::More) => true,
+                    Candidate::SearchTemplate(_) => true,
                     _ => false,
                 }),
                 "{input}"
@@ -165,7 +165,7 @@ fn number_learning_transfers_across_inputs_and_restarts_only_after_adoption() {
 }
 
 #[test]
-fn weak_inputs_and_paste_preserve_apps_files_and_limit_fallbacks() {
+fn weak_inputs_and_paste_preserve_apps_files_and_show_all_fallbacks() {
     let r = registry();
     for input in ["1000", "report"] {
         let apps = [IndexedApp::new(
@@ -199,11 +199,9 @@ fn weak_inputs_and_paste_preserve_apps_files_and_limit_fallbacks() {
                         || matches!(c, Candidate::SearchTemplate(_))
                 )
                 .count(),
-            2
+            if input == "report" { 3 } else { 2 }
         );
-        if input == "report" {
-            assert!(matches!(rows.last(), Some(Candidate::Choice(Choice::More))));
-        }
+        assert!(matches!(rows.last(), Some(Candidate::SearchTemplate(_))));
     }
 }
 
@@ -277,6 +275,49 @@ fn valid_json_without_words_and_multiline_paste_remain_intact() {
         assert_eq!(p.query, input);
         assert_eq!(p.responsive.feature(&p.query), Feature::Json);
     }
+}
+
+#[test]
+fn keyboard_reaches_last_search_template_without_entering_a_submenu() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = (1..=5)
+        .map(|n| {
+            serde_json::json!({
+                "prefix": format!("s{n}"), "url": format!("https://example.org/{n}?q={{query}}")
+            })
+        })
+        .collect::<Vec<_>>();
+    std::fs::write(
+        dir.path().join("search-templates.json"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+    let r = registry();
+    let ctx = Context::default();
+    let mut p = Palette {
+        query: "report".into(),
+        search_templates: SearchTemplates::load(dir.path()).unwrap(),
+        ..Default::default()
+    };
+    frame(&ctx, &mut p, &r, Default::default());
+    assert_eq!(p.results(&r, &[]).len(), 8);
+    for _ in 1..8 {
+        frame(
+            &ctx,
+            &mut p,
+            &r,
+            egui::RawInput {
+                events: vec![key(Key::ArrowDown)],
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(p.selected, 7);
+    assert_eq!(p.first_visible, 8 - VISIBLE_RESULTS);
+    assert!(p.current_choice().is_none());
+    assert!(
+        matches!(frame(&ctx, &mut p, &r, enter()), Some(Action::OpenSearchUrl(url)) if url == "https://example.org/5?q=report")
+    );
 }
 
 #[test]
