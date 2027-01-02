@@ -4,8 +4,8 @@ use std::sync::{
 };
 
 use aurix_plugin_sdk::{
-    self as sdk, HostContext, LaunchContext, PanelMode, PluginBackend, PluginUi, QueryEditor,
-    UiDirective,
+    self as sdk, HostContext, LaunchContext, PanelMode, PanelModeContext, PanelTrigger,
+    PluginBackend, PluginUi, QueryEditor, UiDirective,
 };
 use eframe::egui::{
     self, Context, Key, Modifiers, TextureHandle, Ui, Vec2, ViewportClass, ViewportCommand,
@@ -234,6 +234,41 @@ impl Session {
         }
     }
 
+    fn request_mode(
+        &self,
+        trigger: PanelTrigger,
+        query: &str,
+        attachments: &[sdk::Attachment],
+    ) -> Option<PanelMode> {
+        if self.display != FrontendMode::EmbeddedOrDetached {
+            return None;
+        }
+        self.ui.on_panel_mode_request(&PanelModeContext {
+            command_id: self.target.id.command(),
+            query,
+            attachments,
+            current_mode: (trigger != PanelTrigger::Submit).then_some(PanelMode::Embedded),
+            trigger,
+        })
+    }
+
+    fn initial_mode(&self) -> PanelMode {
+        match self.display {
+            FrontendMode::Embedded => PanelMode::Embedded,
+            FrontendMode::Detached => PanelMode::Detached,
+            FrontendMode::EmbeddedOrDetached => {
+                let attachments: Vec<_> = self
+                    .target
+                    .attachments
+                    .iter()
+                    .map(plugin_attachment)
+                    .collect();
+                self.request_mode(PanelTrigger::Submit, &self.target.query, &attachments)
+                    .unwrap_or_else(|| self.ui.preferred_panel_mode())
+            }
+        }
+    }
+
     fn viewport(&self) -> ViewportId {
         ViewportId::from_hash_of(&self.id)
     }
@@ -362,6 +397,12 @@ impl Commands {
     pub(super) fn set_window_context(&mut self, window: Option<WindowContext>) {
         if self.window_context != window {
             self.window_context = window;
+            // Invalidate command matches, but a launcher focus change is not an attachment edit.
+            if let Some(session) = &mut self.embedded
+                && session.attachment_revision == self.attachment_revision
+            {
+                session.attachment_revision += 1;
+            }
             self.attachment_revision += 1;
         }
     }
@@ -466,8 +507,19 @@ impl Commands {
         self.embedded.as_ref()?.ui.query_editor()
     }
 
-    pub(super) fn editor_text(&self) -> Option<&str> {
-        self.embedded.as_ref()?.ui.editor_text()
+    // Opening or returning a panel can restore text and consume an attachment.
+    // Record the resulting input without treating it as another user edit.
+    pub(super) fn restore_editor(&mut self, query: &mut String) -> bool {
+        let Some(session) = &mut self.embedded else {
+            return false;
+        };
+        let text = session.ui.editor_text();
+        if let Some(text) = text {
+            text.clone_into(query);
+        }
+        session.input_query.clone_from(query);
+        session.attachment_revision = self.attachment_revision;
+        text.is_some()
     }
 
     pub(super) fn can_submit(&self) -> bool {
@@ -489,19 +541,43 @@ impl Commands {
         }
     }
 
-    pub(super) fn input_changed(&mut self, registry: &Registry, ctx: &Context, query: &str) {
+    /// Returns true if this edit moved the existing session to an independent window.
+    pub(super) fn input_changed(
+        &mut self,
+        registry: &Registry,
+        ctx: &Context,
+        query: &str,
+    ) -> bool {
         let Some(session) = &mut self.embedded else {
-            return;
+            return false;
         };
-        if session.input_query == query && session.attachment_revision == self.attachment_revision {
-            return;
-        }
-        session.input_query = query.into();
+        let trigger = if session.attachment_revision != self.attachment_revision {
+            PanelTrigger::AttachmentChanged
+        } else if session.input_query == query {
+            return false;
+        } else if ctx.input(|input| {
+            input
+                .raw
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Paste(_)))
+        }) {
+            // The command editor converts multiline pastes to Text events before drawing.
+            PanelTrigger::Paste
+        } else {
+            PanelTrigger::InputChanged
+        };
+        query.clone_into(&mut session.input_query);
         session.attachment_revision = self.attachment_revision;
-        if registry.authorize(&session.target.id).is_err() ||
-            (self.attachments.iter().any(|a|matches!(a.attachment, Attachment::File(_)|Attachment::Image(_))) && !registry.permits(&session.target.id,"files.read")) {
+        if registry.authorize(&session.target.id).is_err()
+            || (self
+                .attachments
+                .iter()
+                .any(|a| matches!(a.attachment, Attachment::File(_) | Attachment::Image(_)))
+                && !registry.permits(&session.target.id, "files.read"))
+        {
             self.set_notice("请在插件设置中确认权限。".into());
-            return;
+            return false;
         }
         let attachments: Vec<_> = self
             .attachments
@@ -518,6 +594,17 @@ impl Commands {
                 ui.on_input_changed(query, &attachments, host);
             },
         );
+        if session.request_mode(trigger, query, &attachments) == Some(PanelMode::Detached) {
+            self.detach_panel(registry, ctx);
+            return true;
+        }
+        false
+    }
+
+    fn detach_panel(&mut self, registry: &Registry, ctx: &Context) {
+        let session = self.embedded.take().unwrap();
+        self.detached.push(DetachedSession::new(session, registry));
+        ctx.request_repaint();
     }
 
     pub fn attach(&mut self, ctx: &Context, attachment: Result<Attachment, String>) -> bool {
@@ -647,11 +734,7 @@ impl Commands {
             if display != FrontendMode::Detached {
                 session.open(registry, ctx);
             }
-            let mode = match display {
-                FrontendMode::Embedded => PanelMode::Embedded,
-                FrontendMode::Detached => PanelMode::Detached,
-                FrontendMode::EmbeddedOrDetached => session.ui.preferred_panel_mode(),
-            };
+            let mode = session.initial_mode();
             if mode == PanelMode::Detached {
                 self.detached.push(DetachedSession::new(session, registry));
             } else {
@@ -742,9 +825,7 @@ impl Commands {
             let event = session.draw(ui, registry, PanelMode::Embedded, input, false);
             match event {
                 UiDirective::Detach => {
-                    let session = self.embedded.take().unwrap();
-                    self.detached.push(DetachedSession::new(session, registry));
-                    ui.ctx().request_repaint();
+                    self.detach_panel(registry, ui.ctx());
                 }
                 UiDirective::ClosePanel => {
                     self.embedded.take().unwrap().close(registry, ui.ctx());

@@ -1,6 +1,6 @@
 use aurix_plugin_sdk::{
-    Attachment, HostContext, LaunchContext, PanelMode, PluginBackend, PluginUi, QueryEditor,
-    RpcEvent, RpcTask, UiDirective,
+    Attachment, HostContext, LaunchContext, PanelMode, PanelModeContext, PluginBackend, PluginUi,
+    QueryEditor, RpcEvent, RpcTask, UiDirective,
     egui::{self, Align, Layout, RichText, Ui, ViewportId, vec2},
     panel::Choice,
     serde_json::{self, json},
@@ -550,14 +550,10 @@ impl PluginUi for TranslationUi {
         self.editor_source.clone_from(&self.source);
     }
 
-    fn preferred_panel_mode(&self) -> PanelMode {
-        if self.source.contains(['\r', '\n'])
-            || self.source.chars().nth(EMBEDDED_SOURCE_LIMIT).is_some()
-        {
-            PanelMode::Detached
-        } else {
-            PanelMode::Embedded
-        }
+    fn on_panel_mode_request(&self, context: &PanelModeContext<'_>) -> Option<PanelMode> {
+        let text = context.source_text();
+        (text.chars().nth(EMBEDDED_SOURCE_LIMIT).is_some() || text.contains(['\r', '\n']))
+            .then_some(PanelMode::Detached)
     }
 
     fn on_input_changed(&mut self, query: &str, _: &[Attachment], _: &mut HostContext<'_>) {
@@ -682,7 +678,38 @@ impl PluginUi for TranslationUi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aurix_plugin_sdk::TaskSender;
+    use aurix_plugin_sdk::{PanelTrigger, TaskSender};
+
+    #[test]
+    fn panel_mode_uses_the_original_source_on_launch_and_after_edits() {
+        let ui = TranslationUi::default();
+        let attachments = [Attachment::Text("第一行\r\nsecond".into())];
+        let launch = PanelModeContext {
+            command_id: "translate-clipboard",
+            query: "翻译",
+            attachments: &attachments,
+            current_mode: None,
+            trigger: PanelTrigger::Submit,
+        };
+        let detached = Some(PanelMode::Detached);
+        assert_eq!(ui.on_panel_mode_request(&launch), detached);
+
+        for (query, trigger, expected) in [
+            ("字".repeat(100), PanelTrigger::InputChanged, None),
+            ("字".repeat(101), PanelTrigger::InputChanged, detached),
+            ("一\n二".into(), PanelTrigger::Paste, detached),
+            ("一\r二".into(), PanelTrigger::Paste, detached),
+        ] {
+            let edit = PanelModeContext {
+                command_id: "translate",
+                query: &query,
+                attachments: &[],
+                current_mode: Some(PanelMode::Embedded),
+                trigger,
+            };
+            assert_eq!(ui.on_panel_mode_request(&edit), expected);
+        }
+    }
 
     #[test]
     fn editing_discards_the_old_result_and_cancels_the_request_before_debounce() {

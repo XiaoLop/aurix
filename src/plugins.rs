@@ -93,6 +93,10 @@ impl CommandId {
         &self.plugin
     }
 
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+
     pub fn usage_key(&self) -> String {
         format!("command:{}/{}", self.plugin, self.command)
     }
