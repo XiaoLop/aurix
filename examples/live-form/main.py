@@ -35,11 +35,11 @@ def panel(query="", case=None):
     }
 
 
-def run_panel(_command, _attachments, _query, reporter):
+def run_panel(_command, _attachments, _input, _params, reporter):
     reporter.view(panel())
 
 
-def on_action(_command, _attachments, _query, action, reporter):
+def on_action(_command, _attachments, _input, _params, action, reporter):
     if action["actionId"] == "reset":
         reporter.view(panel())
     elif action["actionId"] == "filter":

@@ -207,7 +207,7 @@ class DeveloperTools(unittest.TestCase):
             root = self.base / name
             doc, files = payload.directory(root)
             self.assertEqual(doc["id"], name)
-            self.assertEqual(doc["commands"][0]["keywords"], ["/" + name])
+            self.assertEqual(doc["commands"][0]["keywords"], [name])
             self.assertEqual("backend" in doc, template == "webview-python")
             self.assertEqual(doc["frontend"]["style"], "default")
             self.assertIn("ui/index.html", files)
@@ -223,10 +223,32 @@ class DeveloperTools(unittest.TestCase):
         self.cli("create", "demo", ok=False)
         self.cli("create", "translation", ok=False)
         self.cli("create", "../bad", ok=False)
-        self.assertIn("HELLO", self.cli("dev", "demo", "--trust", "--query", "/demo hello"))
+        self.assertIn("HELLO WORLD", self.cli("dev", "demo", "--trust", "--input", "hello world"))
         self.cli("create", "table", "--template", "form")
         self.assertIn('"type": "view"', self.cli("dev", "table", "--trust"))
         self.assertFalse((self.base / "demo/dist").exists())
+
+    def test_direct_dev_passes_structured_params_and_raw_input(self):
+        (self.root / "main.py").write_text(
+            'def run(command_id, attachments, input, params, progress):\n'
+            '    return params["mode"] + "|" + input\n'
+        )
+        args = ("dev", "sample", "--trust", "--input", "  first second  ", "--params")
+        self.assertIn("encode|  first second  ", self.cli(*args, '{"mode":"encode"}'))
+        for value in ("[]", "null", "not JSON", '{"mode":1,"mode":2}'):
+            with self.subTest(value=value):
+                self.assertIn("--params", self.cli(*args, value, ok=False))
+
+    def test_command_features_match_schema(self):
+        rules = self.doc["commands"][0]["match"]
+        rules.update(features=["number", "unit_expression"], fallback=False)
+        self.save()
+        self.assertEqual(manifest(self.path.read_bytes()), self.doc)
+        for changes in ({"features": []}, {"features": ["unknown"]}, {"features": ["text", "text"]},
+                        {"features": "english"}, {"fallback": 1}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.doc["commands"][0]["match"] = rules | changes
+                manifest(json.dumps(self.doc).encode())
 
     def test_static_operations_never_execute(self):
         (self.root / "main.py").write_text(

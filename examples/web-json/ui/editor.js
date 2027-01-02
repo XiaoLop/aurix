@@ -47,5 +47,6 @@ source.onkeydown = e => {
 };
 el('format').onclick = inspect;
 el('cancel').onclick = aurix.cancel;
+if (aurix.query) source.value = aurix.query;
 source.focus();
 inspect();

@@ -6,9 +6,9 @@ from xl_tools_runtime import get_setting
 from xl_tools_runtime.protocol import PluginError
 
 
-def run(command_id, attachments, query, progress):
+def run(command_id, attachments, input, params, progress):
     progress("正在本地处理")
-    return get_setting("prefix", "本地") + " · " + query.removeprefix("/local ")
+    return get_setting("prefix", "本地") + " · " + input
 
 
 def local_echo(params, reporter):

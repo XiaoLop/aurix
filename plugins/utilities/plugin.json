@@ -7,109 +7,109 @@
     {
       "id": "unit",
       "title": "单位换算",
-      "description": "/unit <number> <单位> to <单位>",
+      "description": "输入数值并选择单位，或直接输入 10 km to mi",
       "trigger": "responsive",
       "match": {
         "attachments": {
           "max": 0
         },
-        "query": "(?is)^\\s*(?:/unit)\\s+\\S.*$"
+        "features": ["number", "unit_expression"]
       },
       "keywords": [
-        "/unit"
+        "unit"
       ]
     },
     {
       "id": "base",
       "title": "进制转换",
-      "description": "/base <数值> [源进制] to <目标进制>",
+      "description": "输入整数并选择进制，或直接输入 ff 16 to 10",
       "trigger": "responsive",
       "match": {
         "attachments": {
           "max": 0
         },
-        "query": "(?is)^\\s*(?:/base)\\s+\\S.*$"
+        "features": ["number", "base_expression"]
       },
       "keywords": [
-        "/base"
+        "base"
       ]
     },
     {
       "id": "timestamp",
       "title": "时间戳",
-      "description": "/ts <时间戳或日期>",
+      "description": "在 Unix 时间戳与 ISO 8601 日期时间之间转换",
       "trigger": "responsive",
       "match": {
         "attachments": {
           "max": 0
         },
-        "query": "(?is)^\\s*(?:/ts|/tsms)\\s+\\S.*$"
+        "features": ["timestamp"]
       },
       "keywords": [
-        "/ts",
-        "/tsms"
+        "ts",
+        "timestamp"
       ]
     },
     {
       "id": "base64",
       "title": "Base64",
-      "description": "/b64 <encode|decode> <文本>",
+      "description": "对文本进行 Base64 编码或解码",
       "trigger": "responsive",
       "match": {
         "attachments": {
           "max": 0
         },
-        "query": "(?is)^\\s*(?:/b64|/base64)\\s+\\S.*$"
+        "features": ["base64"]
       },
       "keywords": [
-        "/b64",
-        "/base64"
+        "b64",
+        "base64"
       ]
     },
     {
       "id": "url",
       "title": "URL 编解码",
-      "description": "/url <encode|decode> <文本>",
+      "description": "对文本进行 URL 编码或解码",
       "trigger": "responsive",
       "match": {
         "attachments": {
           "max": 0
         },
-        "query": "(?is)^\\s*(?:/url)\\s+\\S.*$"
+        "features": ["url"]
       },
       "keywords": [
-        "/url"
+        "url"
       ]
     },
     {
       "id": "json",
       "title": "JSON 格式化",
-      "description": "/json <JSON文本>",
+      "description": "格式化 JSON，保留原有数字精度和字段顺序",
       "trigger": "responsive",
       "match": {
         "attachments": {
           "max": 0
         },
-        "query": "(?is)^\\s*(?:/json)\\s+\\S.*$"
+        "features": ["json"]
       },
       "keywords": [
-        "/json"
+        "json"
       ]
     },
     {
       "id": "color",
       "title": "颜色转换",
-      "description": "/color <#HEX|rgb|hsl>",
+      "description": "在 HEX、RGB、HSL 之间转换颜色值",
       "trigger": "responsive",
       "preview": "color",
       "match": {
         "attachments": {
           "max": 0
         },
-        "query": "(?is)^\\s*(?:/color)\\s+\\S.*$"
+        "features": ["color"]
       },
       "keywords": [
-        "/color"
+        "color"
       ]
     }
   ],

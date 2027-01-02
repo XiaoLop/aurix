@@ -19,9 +19,10 @@
       "id": "open",
       "title": "JSON 树形编辑器",
       "keywords": [
-        "/tree"
+        "tree"
       ],
       "match": {
+        "features": ["json"],
         "attachments": {
           "max": 0
         }

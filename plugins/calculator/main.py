@@ -38,10 +38,10 @@ def evaluate(node, expression):
     raise SyntaxError
 
 
-def run(command_id, attachments, query, progress):
+def run(command_id, attachments, input, params, progress):
     if command_id != "calculate" or attachments:
         return ""
-    query = query.strip()
+    query = input.strip()
     if len(query) > MAX_FORMULA_LENGTH:
         raise PluginError("公式最多支持 256 个字符。")
     expression = query.translate(TRANSLATION)

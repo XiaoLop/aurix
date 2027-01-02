@@ -365,6 +365,18 @@
           "additionalProperties": false,
           "required": [],
           "properties": {
+            "features": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "number", "timestamp", "expression", "color", "json", "url",
+                  "unit_expression", "base_expression", "base64", "english", "chinese", "text"
+                ]
+              }
+            },
+            "fallback": {"type": "boolean"},
             "query": {
               "type": "string",
               "pattern": "\\S"

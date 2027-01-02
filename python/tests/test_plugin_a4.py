@@ -9,7 +9,7 @@ from test_plugin_baseline import ROOT, worker
 
 
 def request(process, number, command, **fields):
-    body = dict(version=1, requestId=str(number), commandId=command, attachments=[], query="")
+    body = dict(version=2, requestId=str(number), commandId=command, attachments=[], input="", params={})
     body.update(fields)
     process.stdin.write(json.dumps(body).encode() + b"\n")
     process.stdin.flush()
@@ -45,7 +45,7 @@ class PluginA4(unittest.TestCase):
             env = Path(folder) / ".env"
             env.touch()
             with worker(ROOT / "examples/local-translate/main.py", env) as process:
-                events = request(process, 1, "preview", query="/local hello",
+                events = request(process, 1, "preview", input="hello",
                                  configuration={"settings": {"prefix": "demo"}})
                 self.assertEqual(events[-1]["text"], "demo · hello")
                 events = request(process, 2, "preview", type="rpc", method="local_echo", params={

@@ -20,7 +20,8 @@
         "attachments": {
           "max": 0
         },
-        "query": "(?s)^\\s*(?:[^/\\s@].*)?\\p{Alphabetic}"
+        "features": ["text"],
+        "fallback": true
       }
     },
     {

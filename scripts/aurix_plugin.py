@@ -14,20 +14,19 @@ import zipfile
 from pathlib import Path
 
 from plugin_cli import archive, payload
-from plugin_cli.manifest import ROOT, check_id
+from plugin_cli.manifest import ROOT, check_id, decode
 
 
 def create(name, template):
     check_id(name)
     root = Path(name)
-    keyword = "/" + name
     doc = {
         "id": name,
         "name": name,
         "version": "0.1.0",
         "backend": {"runtime": "python", "entry": "main.py"},
         "commands": [
-            {"id": "run", "title": name, "keywords": [keyword], "match": {"attachments": {"max": 0}}}
+            {"id": "run", "title": name, "keywords": [name], "match": {"attachments": {"max": 0}}}
         ],
     }
     if template in ("webview", "webview-python"):
@@ -35,7 +34,7 @@ def create(name, template):
         # Use the package allowlist so local caches and build outputs never enter a template.
         doc, files = payload.directory(ROOT / "examples" / sample)
         doc.update(id=name, name=name, version="0.1.0")
-        doc["commands"][0].update(title=name, keywords=[keyword])
+        doc["commands"][0].update(title=name, keywords=[name])
         root.mkdir()
         for path, data in files.items():
             if path != "plugin.json":
@@ -49,7 +48,7 @@ def create(name, template):
     else:
         sample = ROOT / "examples/uppercase"
         doc["commands"][0].update(trigger="responsive")
-        doc["commands"][0]["match"]["query"] = f"^{keyword}\\s+.+$"
+        doc["commands"][0]["match"]["features"] = ["english"]
     if template in ("form", "command"):
         source = (sample / "main.py").read_text(encoding="utf-8")
         root.mkdir()
@@ -73,12 +72,16 @@ def run_dev(root, doc, args, files, cache):
     command = args.command or doc["commands"][0]["id"]
     if command not in {cmd["id"] for cmd in doc["commands"]}:
         raise ValueError(f"未知命令 {command}")
+    params = decode(args.params.encode("utf-8"), "--params")
+    if not isinstance(params, dict):
+        raise ValueError("--params 必须是 JSON 对象")
     settings = {field["key"]: field["default"] for field in doc.get("settings", []) if "default" in field}
     body = {
-        "version": 1,
+        "version": 2,
         "requestId": "dev",
         "commandId": command,
-        "query": args.query,
+        "input": args.input,
+        "params": params,
         "attachments": [],
         "configuration": {"settings": settings, "environment": {}},
     }
@@ -139,7 +142,8 @@ def main():
             cmd.add_argument("--dry-run", action="store_true", help="仅预览文件和摘要")
         if key == "dev":
             cmd.add_argument("--command", help="命令 ID，默认第一条")
-            cmd.add_argument("--query", default="", help="调试输入")
+            cmd.add_argument("--input", default="", help="调试输入正文")
+            cmd.add_argument("--params", default="{}", help="结构化命令参数（JSON 对象）")
             cmd.add_argument("--trust", action="store_true", help="确认可信并以当前用户身份运行，无沙箱")
     args = parser.parse_args()
     path = (create(args.id, args.template) if args.operation == "create" else args.path).absolute()

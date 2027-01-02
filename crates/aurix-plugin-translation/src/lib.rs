@@ -546,12 +546,13 @@ impl PluginUi for TranslationUi {
                 Attachment::Text(text) => Some(text),
                 _ => None,
             })
-            .unwrap_or(launch.query);
+            .unwrap_or(launch.input);
         self.editor_source.clone_from(&self.source);
     }
 
     fn preferred_panel_mode(&self) -> PanelMode {
-        if self.source.contains(['\r', '\n'])
+        if self.source.trim().is_empty()
+            || self.source.contains(['\r', '\n'])
             || self.source.chars().nth(EMBEDDED_SOURCE_LIMIT).is_some()
         {
             PanelMode::Detached

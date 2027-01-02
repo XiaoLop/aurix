@@ -15,44 +15,19 @@
       "shortTitle": "二维码",
       "quickTool": "generate",
       "title": "生成二维码",
-      "description": "输入文字或网址，生成、复制或保存二维码",
+      "description": "将当前输入的文字或网址生成二维码",
       "match": {
         "attachments": {
           "max": 0
-        }
+        },
+        "features": ["text"],
+        "fallback": true
       },
       "keywords": [
         "生成二维码",
         "二维码",
         "qrcode"
       ]
-    },
-    {
-      "id": "generate-from-query",
-      "quickTool": "generate",
-      "title": "生成二维码",
-      "description": "/qr <文字或网址>",
-      "match": {
-        "attachments": {
-          "max": 0
-        },
-        "query": "(?is)^\\s*(?:/qr)\\s+\\S.*$"
-      },
-      "keywords": [
-        "/qr"
-      ]
-    },
-    {
-      "id": "generate-from-text",
-      "quickTool": "generate",
-      "title": "生成二维码",
-      "description": "将当前输入的文字或网址生成二维码",
-      "match": {
-        "attachments": {
-          "max": 0
-        },
-        "query": "(?s)^\\s*(?:[^/\\s@].*)?[\\p{L}\\p{N}]"
-      }
     },
     {
       "id": "generate-clipboard",

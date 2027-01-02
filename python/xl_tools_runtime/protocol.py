@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 
-VERSION = 1
+VERSION = 2
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
 PANEL_ID = re.compile(r"[A-Za-z0-9_-]+")
@@ -29,12 +29,14 @@ def read_request(stdin):
         raise ValueError("请求格式无效")
     if request["version"] != VERSION:
         raise ValueError("协议版本不受支持")
-    for field in ("requestId", "commandId", "query"):
+    for field in ("requestId", "commandId", "input"):
         if not isinstance(request.get(field), str):
             raise ValueError(f"{field} 必须是字符串")
     if not request["requestId"] or not request["commandId"]:
         raise ValueError("请求 ID 和命令 ID 不能为空")
     kind = request.get("type", "invoke")
+    if kind != "rpc" and not isinstance(request.get("params"), dict):
+        raise ValueError("命令 params 必须是对象")
     if kind == "action":
         action = request.get("action")
         if not isinstance(action, dict):

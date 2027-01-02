@@ -19,7 +19,7 @@
       "id": "open",
       "title": "本地时钟",
       "keywords": [
-        "/clock"
+        "clock"
       ],
       "match": {
         "attachments": {

@@ -37,8 +37,8 @@ def worker(entry, env_file):
 
 
 def invoke(process, number):
-    request = dict(version=1, requestId=str(number), commandId="calculate",
-                   query="1+2", attachments=[])
+    request = dict(version=2, requestId=str(number), commandId="calculate",
+                   input="1+2", params={}, attachments=[])
     process.stdin.write(json.dumps(request).encode() + b"\n")
     process.stdin.flush()
     response = json.loads(process.stdout.readline())

@@ -40,11 +40,11 @@ def show(reporter, note="示例内容", mode="green", result="可修改表单，
     })
 
 
-def run_panel(command_id, attachments, query, reporter):
+def run_panel(command_id, attachments, input, params, reporter):
     show(reporter)
 
 
-def on_action(command_id, attachments, query, action, reporter):
+def on_action(command_id, attachments, input, params, action, reporter):
     if action["actionId"] == "reset":
         show(reporter)
         return

@@ -53,7 +53,7 @@ class TranslationTests(TestCase):
 
     def action(self, service, target, reporter=None):
         return translation.on_action(
-            "translate", [], "Synthetic text", {
+            "translate", [], "Synthetic text", {}, {
                 "panelId": "translation-test", "actionId": "translate",
                 "fields": {"service": service, "target": target},
             }, reporter or SimpleNamespace(progress=lambda _: None),
@@ -84,12 +84,12 @@ class TranslationTests(TestCase):
         self.assertEqual(request.get_header("Ocp-apim-subscription-region"), "test-region")
         reporter.progress.assert_called_once_with("正在使用 Azure Translator 翻译…")
 
-    def test_legacy_invoke_retries_automatic_translation_using_detected_language(self):
+    def test_invoke_retries_automatic_translation_using_detected_language(self):
         settings = {"XL_TOOLS_VOLCENGINE_API_KEY": "fixture"}
         results = [volcengine("first", "ja"), volcengine("second")]
         with mock.patch.dict(translation.os.environ, settings, clear=True), \
                 mock.patch.object(translation, "urlopen", side_effect=results) as send:
-            self.assertEqual(translation.run("translate", [], "漢字", lambda _: None), "second")
+            self.assertEqual(translation.run("translate", [], "漢字", {}, lambda _: None), "second")
         bodies = [json.loads(call.args[0].data) for call in send.call_args_list]
         self.assertEqual([body["target_language"] for body in bodies], ["en", "zh"])
         self.assertEqual(bodies[1]["source_language"], "ja")

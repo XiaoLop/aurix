@@ -11,7 +11,7 @@
     {"id": "text.translate", "version": 1, "command": "preview", "method": "local_echo"}
   ],
   "commands": [{
-    "id": "preview", "title": "本地模拟翻译", "keywords": ["/local"],
-    "match": {"query": "^/local .+", "attachments": {"max": 0}}
+    "id": "preview", "title": "本地模拟翻译", "keywords": ["local"],
+    "match": {"features": ["text"], "fallback": true, "attachments": {"max": 0}}
   }]
 }

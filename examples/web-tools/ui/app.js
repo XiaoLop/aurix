@@ -49,7 +49,6 @@ function selectTool(route) {
 
 let detachTabs;
 async function render({route, query}) {
-    query = query.replace(/^\/(?:format|compact|encode|note)(?:\s+|$)/i, '');
     const page = routes.get(route);
     if (!page) {
         statusLine.textContent = '无法打开此功能，请检查插件版本。';

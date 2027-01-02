@@ -143,7 +143,10 @@ pub struct WindowContext {
 }
 
 pub struct LaunchContext {
-    pub query: String,
+    /// Content to process. Empty when opening the tool without a payload.
+    pub input: String,
+    /// Command-specific arguments, or an empty JSON object.
+    pub params: Value,
     pub attachments: Vec<Attachment>,
     pub window: Option<WindowContext>,
 }

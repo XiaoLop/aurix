@@ -16,16 +16,18 @@ AZURE_ENDPOINT = "https://api.cognitive.microsofttranslator.com/translate"
 TARGETS = {"auto", "zh", "en", "ja", "ko"}
 
 
-def run(command_id, attachments, query, progress):
-    return translate(command_id, attachments, query, "volcengine", "auto", progress)
+def run(command_id, attachments, input, params, progress):
+    return translate(
+        command_id, attachments, input, params.get("service", "volcengine"), params.get("target", "auto"), progress,
+    )
 
 
-def on_action(command_id, attachments, query, action, reporter):
+def on_action(command_id, attachments, input, params, action, reporter):
     if action["actionId"] != "translate":
         raise PluginError("未知的翻译动作。")
     fields = action["fields"]
     return translate(
-        command_id, attachments, query, fields.get("service"), fields.get("target"), reporter.progress,
+        command_id, attachments, input, fields.get("service"), fields.get("target"), reporter.progress,
     )
 
 

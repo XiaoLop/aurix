@@ -30,6 +30,22 @@ UNITS = {
     for symbol, factor in ratios.items()
 }
 TEMPERATURES = {"c", "f", "k"}
+DEFAULT_TARGETS = {
+    "mm": "in", "cm": "in", "m": "mi", "km": "mi", "in": "cm", "ft": "m", "yd": "m", "mi": "km",
+    "mg": "g", "g": "kg", "kg": "lb", "oz": "g", "lb": "kg", "t": "kg",
+    "ms": "s", "s": "min", "min": "s", "h": "min", "d": "h",
+    "b": "kb", "kb": "mb", "mb": "gb", "gb": "mb", "kib": "mib", "mib": "gib", "gib": "mib",
+    "c": "f", "f": "c", "k": "c",
+}
+UNIT_EXPRESSION = re.compile(
+    r"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?)"
+    r"(?:\s*(°?[a-z]{1,3}?)(?:\s*(?:to|->|→)\s*(°?[a-z]{1,3}))?)?",
+    re.IGNORECASE | re.ASCII,
+)
+BASE_EXPRESSION = re.compile(
+    r"([+-]?[0-9a-z]+)(?:\s+([0-9]{1,2}))?(?:\s+(?:to|->|→)\s+([0-9]{1,2}))?",
+    re.IGNORECASE | re.ASCII,
+)
 DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\],:]|[^\s{}\[\],:]+')
@@ -41,12 +57,18 @@ HSL_COLOR = re.compile(
 )
 
 
-def convert_unit(payload):
-    match = re.fullmatch(r"(\S+)\s+(\S+)\s+(?:to|->|→)\s+(\S+)", payload, re.IGNORECASE)
+def convert_unit(payload, params):
+    match = UNIT_EXPRESSION.fullmatch(payload)
     if not match:
-        raise PluginError("请输入数值、源单位和目标单位，例如 /unit 10 km to mi。")
+        raise PluginError("请输入数值和单位，例如 10 km to mi。")
     number, source_symbol, target_symbol = match.groups()
+    source_symbol = source_symbol or params.get("from")
+    if not isinstance(source_symbol, str) or not source_symbol:
+        raise PluginError("请选择源单位。")
     source = source_symbol.lower().removeprefix("°")
+    target_symbol = target_symbol or params.get("to", DEFAULT_TARGETS.get(source))
+    if not isinstance(target_symbol, str) or not target_symbol:
+        raise PluginError("不支持该单位，请检查单位符号。")
     target = target_symbol.lower().removeprefix("°")
     try:
         value = Decimal(number)
@@ -75,25 +97,22 @@ def convert_unit(payload):
         raise PluginError("数值格式无效或超出转换范围。") from None
 
 
-def convert_base(payload):
-    match = re.fullmatch(
-        r"([+-]?[0-9a-z]+)\s+(?:(\d{1,2})\s+)?(?:to|->|→)\s+(\d{1,2})",
-        payload,
-        re.IGNORECASE | re.ASCII,
-    )
+def convert_base(payload, params):
+    match = BASE_EXPRESSION.fullmatch(payload)
     if not match:
-        raise PluginError("请输入数值、源进制和目标进制，例如 /base ff 16 to 10。")
+        raise PluginError("请输入整数和进制，例如 ff 16 to 10。")
     literal, source, target = match.groups()
     digits = literal.lstrip("+-").lower()
     if len(digits) > 256:
         raise PluginError("进制转换最多支持 256 位数字。")
-    if source is None:
-        source = {"0b": 2, "0o": 8, "0x": 16}.get(digits[:2], 10)
-    else:
-        source = int(source)
-    target = int(target)
-    if not (2 <= source <= len(DIGITS) and 2 <= target <= len(DIGITS)):
-        raise PluginError("源进制和目标进制必须在 2 到 36 之间。")
+    def radix(value):
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,2}", value) or not 2 <= int(value) <= len(DIGITS):
+            raise PluginError("源进制和目标进制必须在 2 到 36 之间。")
+        return int(value)
+
+    inferred = {"0b": "2", "0o": "8", "0x": "16"}.get(digits[:2], "10")
+    source = radix(source or params.get("from", inferred))
+    target = radix(target or params.get("to", "16" if source == 10 else "10"))
     try:
         value = int(literal, source)
     except ValueError:
@@ -109,11 +128,15 @@ def convert_base(payload):
     return sign + "".join(reversed(converted))
 
 
-def convert_timestamp(payload, milliseconds):
+def convert_timestamp(payload, unit):
+    if unit not in (None, "s", "ms"):
+        raise PluginError("请选择秒或毫秒。")
+    milliseconds = unit == "ms"
     try:
         if re.fullmatch(r"[+-]?[0-9]+", payload):
             value = int(payload)
-            milliseconds = milliseconds or abs(value) >= 100_000_000_000
+            if unit is None:
+                milliseconds = len(payload.lstrip("+-")) == 13 or abs(value) >= 100_000_000_000
             units = {"milliseconds" if milliseconds else "seconds": value}
             date = EPOCH + timedelta(**units)
             timespec = "milliseconds" if milliseconds else "seconds"
@@ -130,12 +153,9 @@ def convert_timestamp(payload, milliseconds):
         raise PluginError("请输入有效的 Unix 时间戳或 ISO 8601 日期时间。") from None
 
 
-def transcode(payload, is_url):
-    parts = payload.split(maxsplit=1)
-    if len(parts) != 2 or parts[0].lower() not in {"encode", "decode"}:
-        command = "/url" if is_url else "/b64"
-        raise PluginError(f"请使用 {command} encode <文本> 或 {command} decode <文本>。")
-    operation, text = parts[0].lower(), parts[1]
+def transcode(text, is_url, operation):
+    if operation not in ("encode", "decode"):
+        raise PluginError("请选择编码或解码。")
     try:
         if operation == "encode":
             if is_url:
@@ -145,7 +165,7 @@ def transcode(payload, is_url):
             if re.search(r"%(?![0-9a-fA-F]{2})", text):
                 raise ValueError
             return unquote(text, errors="strict")
-        return base64.b64decode(text, validate=True).decode("utf-8")
+        return base64.b64decode(text.strip(), validate=True).decode("utf-8")
     except (ValueError, UnicodeError, binascii.Error):
         kind = "URL" if is_url else "Base64"
         raise PluginError(f"{kind} 编码无效，或解码结果不是 UTF-8 文本。") from None
@@ -222,24 +242,22 @@ def convert_color(payload):
     )
 
 
-def run(command_id, attachments, query, progress):
+def run(command_id, attachments, input, params, progress):
     if attachments:
         return ""
-    if len(query) > 64 * 1024:
+    if len(input) > 64 * 1024:
         raise PluginError("输入过长，请缩短后再试。")
-    parts = query.split(maxsplit=1)
-    if len(parts) < 2:
-        raise PluginError("请在命令后输入要转换的内容。")
-    keyword, payload = parts
+    payload = input.strip()
     match command_id:
         case "unit":
-            return convert_unit(payload)
+            return convert_unit(payload, params)
         case "base":
-            return convert_base(payload)
+            return convert_base(payload, params)
         case "timestamp":
-            return convert_timestamp(payload, keyword.lower().lstrip("/") == "tsms")
+            return convert_timestamp(payload, params.get("unit"))
         case "base64" | "url":
-            return transcode(payload, command_id == "url")
+            is_url = command_id == "url"
+            return transcode(input, is_url, params.get("mode", "encode" if is_url else "decode"))
         case "json":
             return format_json(payload)
         case "color":

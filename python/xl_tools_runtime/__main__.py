@@ -56,7 +56,7 @@ def dispatch(plugin, request, reporter):
         if not callable(handler):
             raise PluginError(f"插件未导出 RPC 方法：{request['method']}")
         return handler(request["params"], reporter)
-    command = (request["commandId"], request["attachments"], request["query"])
+    command = (request["commandId"], request["attachments"], request["input"], request["params"])
     if request.get("type") == "action":
         handler = plugin.get("on_action")
         if handler is None:
