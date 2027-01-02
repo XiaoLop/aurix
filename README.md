@@ -57,7 +57,7 @@ Windows GNU 目标需要在 `PATH` 中提供 MinGW-w64 的 C 编译器和工具�
 
 Windows x64 GNU 构建也支持用 LLVM-MinGW 编译 SQLite。`make dev`、`make rebuild` 和 `make package` 会查找 `%LOCALAPPDATA%\AURIX\toolchains\llvm-mingw` 下的工具。解压到其他位置时，可用 `LLVM_MINGW` 指定包含 `bin` 的目录。
 
-- `Alt+X` 全局显示或收起三个窗口，`Esc` 收起，`Ctrl+Q` 退出。也可单击任务栏通知区域中的 AURIX 图标打开面板，或右键选择退出。图标可能位于 `^` 展开的隐藏图标区。
+- `Alt+X` 全局显示或收起三个窗口。`Esc` 从二级选择返回，普通搜索时收起面板。`Ctrl+Q` 退出。也可单击任务栏通知区域中的 AURIX 图标打开面板，或右键选择退出。图标可能位于 `^` 展开的隐藏图标区。
 - 用 `↑` / `↓` 高亮结果，再用 `Enter` 执行，也可以直接点击结果。
 - 输入 `vs` 或 `vscode` 搜索 Visual Studio Code，输入 `sz` 搜索设置，输入 `gj` 或 `cq` 搜索关机或重启。程序会在执行电源操作前再次确认。
 - 将 `.lnk`、`.url` 或 `.exe` 拖入左侧 Dock 栏，即可固定应用或快捷方式。
@@ -65,11 +65,13 @@ Windows x64 GNU 构建也支持用 LLVM-MinGW 编译 SQLite。`make dev`、`make
 
 ## 智能搜索
 
-搜索应用时，全名精确匹配优先。反复用同一短词成功打开某个应用会提高它的排名。可在「设置中心 → 数据与诊断」单独重置应用或清空应用搜索学习。
+在命令面板直接输入 `1000`，可查看米转英里、十进制转十六进制等候选，选择「更多换算」可更改方向。输入 `1700000000`、`#ff0000`、`{"a":1}` 或 `100+200`，面板会优先推荐时间戳转换、颜色转换、JSON 格式化或计算器。也可以先用工具名或关键词筛选，再输入正文。
+
+[候选分五档排序](docs/command-input-flow.md#候选排序与学习)。插件只按输入特征学习同档偏好，权重随时间衰减。多次选择生成二维码也不会让它越过强特征工具。插件学习记录不保存正文。应用搜索继续按关键词学习，反复用同一短词成功打开某个应用会提高它的排名。可在「设置中心 → 数据与诊断」单独重置应用或清空应用搜索学习。
 
 ## 面板交互
 
-- 复制英文后 3 秒内按 `Alt+X`，或在空白命令面板里粘贴英文，可选择翻译、搜索、生成二维码。复制 HTTP(S) 或 www 网址可选择打开、二维码。上下键选中，回车执行。已有输入会保留。
+- 复制文本后 3 秒内按 `Alt+X`，空白命令面板会回填原文。直接输入或用 `Ctrl+V` 粘贴也能匹配工具。上下键选择，回车执行。翻译、二维码和网页搜索等通用操作最多显示两条，其余在「更多操作」中。
 - 功能面板有八个工具位置。点击 ＋ 或右键工具进入「设置中心 → 快捷工具」，可搜索、添加、移除、拖动排序或恢复默认。所有工具独立启动，保留命令面板草稿与附件。快捷截图直接复制，翻译和二维码打开空白编辑窗口。
 - 在设置的「外观与启动」中展开「文件搜索」，选择桌面、下载、文档、固定文件夹和固定文件，或输入绝对路径添加目录。默认递归搜索，支持文件名、扩展名、中文和拼音。只缓存名称、路径、类型与匹配信息，缓存文件为数据目录下的 `file-index-v1.json`。关闭文件搜索可清除缓存。
 - 文件结果按 Enter 打开，Ctrl+Enter 定位，Ctrl+C 复制路径（选中文字时优先复制选区）。右键选择其他操作。
@@ -115,7 +117,9 @@ Codex 创建本地托管工作树时，会按根目录的 `.worktreeinclude` 将
 
 ## 开发插件包
 
-在仓库根目录执行 `.\aurix-plugin.cmd create hello-world` 创建 Python 插件。使用 `.\aurix-plugin.cmd pack hello-world` 生成 `hello-world/dist/hello-world-0.1.0.aurix`。开发时可直接关联源码目录。分发时，在「设置 → 插件」选择「导入插件…」，核对来源和权限后确认。只安装可信包，Python 代码以当前用户身份运行。详见[开发工具与插件包规范](docs/plugin-packaging.md)。
+在仓库根目录执行 `.\aurix-plugin.cmd create hello-world` 创建 Python 插件，执行 `.\aurix-plugin.cmd dev hello-world --trust --input hello` 调试。使用 `.\aurix-plugin.cmd pack hello-world` 生成 `hello-world/dist/hello-world-0.1.0.aurix`。开发时可直接关联源码目录。分发时，在「设置 → 插件」选择「导入插件…」，核对来源和权限后确认。只安装可信包，Python 代码以当前用户身份运行。详见[开发工具与插件包规范](docs/plugin-packaging.md)。
+
+旧插件需迁移到 [Python 协议 v2](docs/plugins.md#view-和-action-协议)。普通命令签名为 `run(command_id, attachments, input, params, progress)`，正文与参数分开传递。用 `match.features` 声明支持的内容特征，用 `match.fallback` 标记通用操作。
 
 ## 构建 Windows 安装包
 

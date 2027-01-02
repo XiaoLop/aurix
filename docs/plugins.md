@@ -1,6 +1,6 @@
 # 本地命令插件
 
-命令面板根据搜索词和附件筛选插件命令。应用搜索和 Windows 系统入口由 Rust 实现。Python 代码由本机子进程执行，原生界面由宿主注册。
+命令面板在本机识别输入内容，结合名称、关键词和附件筛选命令。直接输入数据即可查看候选，也可以先按名称选工具，再输入正文。应用搜索和 Windows 系统入口由 Rust 实现。Python 代码由本机子进程执行，原生界面由宿主注册。
 
 命令触发与功能面板的设计说明见[插件交互说明](plugin-development.md)。
 
@@ -11,27 +11,27 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 | 插件 | 输入条件 | 输出 |
 | --- | --- | --- |
 | [计算器](../plugins/calculator/plugin.json) | 无附件时输入公式，例如 `1+2` | 命令列表直接显示结果，点击或按回车可复制 |
-| [转换工具](../plugins/utilities/plugin.json) | 无附件时输入 `/` 查看用法，或直接输入下表中的 `/命令` | 预览随输入更新，点击结果或按回车复制 |
-| [翻译](../plugins/translation/plugin.json) | 无附件时直接输入原文 | 支持选定语种及服务，自动模式下中文译成英文，其他受支持语言译成中文 |
-| [二维码](../plugins/qrcode/plugin.json) | 输入 `/qr hello` 或添加文本附件 | 独立窗口生成二维码 |
+| [转换工具](../plugins/utilities/plugin.json) | 输入数字、时间戳、颜色、JSON 或带单位的表达式 | 预览随输入更新，点击结果或按回车复制 |
+| [翻译](../plugins/translation/plugin.json) | 输入原文后选择「翻译」，或搜索「翻译」打开空白编辑窗口 | 可指定语种及服务，自动模式下中文译成英文，其他受支持语言译成中文 |
+| [二维码](../plugins/qrcode/plugin.json) | 输入文字或网址后选择「生成二维码」，也可添加文本附件 | 独立窗口生成二维码 |
 
 计算器支持小数、括号、四则运算、乘方（`^` 或 `**`）和取余（`%`），也接受全角数字及常见的 `×`、`÷`、`−`。公式可用 `=` 开头。未完成的公式不显示结果，除以零等运算错误会在命令列表里提示。
 
 ### 转换工具
 
-在命令面板输入 `/` 可列出所有转换工具命令及用法示例。也可以按名称搜索工具。例如，输入 `json`，选中「JSON 格式化」后按回车或点击该项，面板会自动填入 `/json `（含末尾空格）。粘贴 JSON，看到预览后再按回车即可复制完整结果。
+直接输入正文即可匹配工具。输入 `1000` 时，建议项会标明默认换算方向，如米转英里、十进制转十六进制。选「更多换算」可更改方向。也可以搜索 `json`，选中「JSON 格式化」后粘贴正文，预览就绪再按回车复制完整结果。按 `Esc` 可从二级选择返回。
 
 | 操作 | 示例 |
 | --- | --- |
-| 单位 | `/unit 10 km to mi` 或 `/unit 32 f to c`。支持长度、质量、时长、字节和温度 |
-| 进制 | `/base ff 16 to 10` 或 `/base 0xff to 2`，支持 2 至 36 进制 |
-| 时间戳 | `/ts 1700000000` 转为 UTC 日期时间，`/ts 2023-11-14T22:13:20Z` 转为 Unix 秒。`/tsms` 明确使用毫秒，`/ts` 自动识别绝对值至少 1000 亿的数字为毫秒。无时区的日期时间按 UTC 解释 |
-| Base64 | `/b64 encode AURIX` 或 `/b64 decode QVVSSVg=`，按 UTF-8 文本处理 |
-| URL | `/url encode 中文 &` 或 `/url decode AURIX%20tools`，按 UTF-8 百分号编解码 |
-| JSON | `/json {"name":"AURIX"}`，预览前两行并复制完整的两空格缩进结果 |
-| 颜色 | `/color #2a9d8f`、`/color rgb(42, 157, 143)` 或 `/color hsl(173, 57.8%, 39.0%)`，预览色块并复制 HEX、RGB 和 HSL |
+| 单位 | `10 km to mi` 或 `32 f to c`。支持长度、质量、时长、字节和温度 |
+| 进制 | `ff 16 to 10` 或 `0xff to 2`，支持 2 至 36 进制 |
+| 时间戳 | `1700000000` 转为 `2023-11-14T22:13:20Z`。支持 10 位秒、13 位毫秒和 ISO 8601 日期时间，未指定时区时按 UTC 解释 |
+| Base64 | 选择 Base64 编码，输入 `AURIX`，或选择解码并输入 `QVVSSVg=`，按 UTF-8 文本处理 |
+| URL | 选择 URL 编码，输入 `中文 &`，或选择解码并输入 `AURIX%20tools`，按 UTF-8 百分号编解码 |
+| JSON | `{"name":"AURIX"}`，预览前两行并复制完整的两空格缩进结果 |
+| 颜色 | `#2a9d8f`、`rgb(42, 157, 143)` 或 `hsl(173, 57.8%, 39.0%)`，预览色块并复制 HEX、RGB 和 HSL |
 
-输入有误时，候选列表会显示「预览失败」和修正建议。常见的 JSON 语法错误还会标出行号和列号。此时按回车会保留输入，不会复制错误信息。
+识别为有效表达式后，工具才会按内容匹配。检查格式有误的 JSON 时，先选择「JSON 格式化」再粘贴原文。预览失败时可查看修正建议和行列位置，按回车会保留输入。
 
 ### 配置翻译
 
@@ -40,7 +40,7 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 | 火山引擎（默认） | 开通 `volc.speech.mt`，在 AURIX 设置与工具中心的「插件与密钥」页填写并保存 API Key。下一次翻译会读取新值，留空保存保留原值，点「清除此密钥」后保存才能清除。参阅[火山引擎机器翻译 API 文档](https://docs.volcengine.com/docs/doubao-voice/machine-translation-large-model-api-access-documentation?lang=zh)。 |
 | Azure Translator | 在翻译插件的「配置与权限」中填写 Azure Translator Key，区域或多服务资源还需填写 Azure 区域。参阅 [Azure Translator v3 文档](https://learn.microsoft.com/azure/ai-services/translator/text-translation/reference/v3/translate)。 |
 
-在命令面板直接输入原文。匹配的应用排在「翻译」前面，可用方向键选中「翻译」并按回车打开面板。可以选择自动、简体中文、英语、日语或韩语。更改语种或服务后，面板用当前原文重新翻译。编辑原文仍按 0.5 秒防抖。译文就绪时，从原文输入框按回车或点「复制译文」可复制，成功后关闭嵌入面板、清空输入并收起命令面板。截图识别的译文页使用当前选定的提供者。
+在命令面板输入原文，选中「翻译」并按回车。也可先搜索「翻译」打开空白独立窗口，再输入原文。可选自动、简体中文、英语、日语或韩语。更改语种或服务后，面板用当前原文重新翻译。编辑原文按 0.5 秒防抖。嵌入面板的译文就绪时，从原文输入框按回车或点「复制译文」可复制，成功后关闭嵌入面板、清空输入并收起命令面板。截图识别的译文页使用当前选定的提供者。
 
 原文会发送至所选服务。火山引擎每条文本上限为 1024 Tokens。设置中心保存密钥后会刷新翻译 Worker。
 
@@ -52,7 +52,7 @@ Windows 安装版已包含 Python 运行时和内置插件。通过源码运行�
 - 选择按插件 ID、来源、命令和方法保存。禁用、移除、撤销授权或入口改变后会提示重新选择。失败时不会尝试其他插件。重新启用原提供者后可继续使用。
 - 这项选择只控制截图翻译。命令面板和已固定的快捷工具仍打开各自对应的插件。火山引擎与 Azure 是内置翻译插件内部的服务选项。
 
-可关联 [本地模拟翻译](../examples/local-translate/) 验证接入。授权后先输入 `/local hello`，再选择它作为截图翻译提供者。默认结果为「本地 · 原文」。它只回显文字，便于离线验证协议。开发步骤见[翻译能力接口](plugin-development.md#翻译能力接口)。
+可关联 [本地模拟翻译](../examples/local-translate/) 验证接入。授权后使用 `local` 查找命令并输入 `hello`，默认结果为「本地 · hello」。再选择它作为截图翻译提供者。它只回显文字，便于离线验证协议。开发步骤见[翻译能力接口](plugin-development.md#翻译能力接口)。
 
 ### 插件环境变量
 
@@ -99,7 +99,7 @@ settings = get_settings()  # 只读映射，多选返回元组
 
 1. 在独立目录中放入 `plugin.json` 和 Python 入口。可直接使用 [大写转换示例](../examples/uppercase/)。开发目录无需打包，避免同时把同一插件复制进内置目录。
 2. 打开设置与工具中心的「插件与密钥」，在「开发目录」输入包含清单的目录绝对路径。检查代码后勾选信任并关联。插件和后续修改的代码都能以当前用户权限执行，能直接访问系统文件。请勿关联不可信或他人可写的目录。
-3. 打开「配置与权限」，勾选「信任此来源并允许运行和自动预览」及所需权限，点「保存配置与授权」。输入 `/upper hello`，确认显示 `HELLO`。保存对入口、导入模块或资源的编辑后，等待约一秒再试。解除关联会保留源文件。
+3. 在「配置与权限」中确认可信来源、授予所需权限并保存。搜索 `upper` 并选择「转为大写」，输入 `hello`，确认显示 `HELLO`。保存对入口、导入模块或资源的编辑后，等待约一秒再试。解除关联会保留源文件。
 4. 第三方依赖通过 backend.requirements 和包内 Wheel 独立安装。详见[离线依赖与调试](plugin-packaging.md#离线依赖与调试)。开发宿主先运行 make sync-plugins 准备校验工具。
 
 ## 插件重载与 Worker 刷新
@@ -123,7 +123,7 @@ settings = get_settings()  # 只读映射，多选返回元组
 
 ### 当前清单与迁移
 
-以[大写转换](../examples/uppercase/)为例，关联 `examples/uppercase/` 的绝对目录。输入 `/upper` 可查看候选，输入 `/upper hello` 可预览并复制 `HELLO`。无需打包。仅运行可信源码。
+以[大写转换](../examples/uppercase/)为例，关联 `examples/uppercase/` 的绝对目录并授权。用 `upper` 或「大写」找到工具，选中后输入 `hello` 即可预览并复制 `HELLO`。
 
 ```json
 {
@@ -135,9 +135,9 @@ settings = get_settings()  # 只读映射，多选返回元组
     "id": "convert",
     "title": "转为大写",
     "trigger": "responsive",
-    "keywords": ["/upper", "大写"],
+    "keywords": ["upper", "大写"],
     "match": {
-      "query": "^/upper\\s+.+$",
+      "features": ["english"],
       "attachments": { "max": 0 }
     }
   }]
@@ -159,16 +159,29 @@ settings = get_settings()  # 只读映射，多选返回元组
 | `attachments.kinds` | 清单识别 `file`、`image`、`text` 和 `window`。当前界面可添加文件和图片，宿主可提供窗口上下文 |
 | `attachments.extensions` | 文件扩展名列表，包含前导点，匹配时忽略大小写 |
 | `attachments.appIds` | 唤起面板前的前台应用必须匹配其中一项。支持可执行文件名、完整路径和 Windows 应用用户模型 ID（AUMID），忽略大小写 |
-| `match.query` | 可选 Rust 正则字符串，按原始输入匹配。加载和重载时编译，支持子串、锚点、`(?i)` 忽略大小写、`^$` 空输入 |
-| `keywords` | 命令和插件级别均可声明，命令级在前，去除空白并按忽略大小写去重。斜杠帮助填入首个斜杠别名 |
+| `match.features` | 声明可处理的本地特征，例如 `["json"]`。完整标签见下文 |
+| `match.fallback` | 布尔值。设为 `true` 表示内容匹配时作为通用操作，排在列表末尾 |
+| `match.query` | 可选 Rust 正则字符串，按内容匹配。加载和重载时编译，支持子串、锚点、`(?i)` 忽略大小写 |
+| `keywords` | 用于搜索和筛选的普通别名。命令和插件级别均可声明，命令级在前，去除空白并按忽略大小写去重 |
 
-旧对象式查询的普通别名移入 `keywords`，内容识别写成正则。省略 `match` 可通过插件名、命令标题、关键词以及中文全拼或首字母搜索。附件先过滤，普通搜索和正则任一路命中即可显示一次。有附件规则且未写正则时，符合条件的附件可在空输入时命中。
+宿主在本地为每次输入选择一个类别，无需调用模型。`match.features` 中的任一项命中即可匹配。`text` 可以匹配任意非空内容，适用于配合 `"fallback": true` 声明通用操作。时间戳和普通数字属于不同类别，数字也不会因符合 JSON 标量语法而触发格式化。插件仍需校验执行时的输入和参数。
 
-插件组内先看置顶，再依次为精确、正则、前缀、包含。平局时依次比较声明关键词的选择次数、累计使用次数、最近使用时间、插件与命令 ID。右键命令或斜杠帮助可置顶、取消置顶、清空插件历史。清空保留置顶和应用记录。自动预览不计数，确认执行或成功复制预览时计一次。SQLite 只记录稳定命令键、命中的声明词、次数与时间，不写入参数正文。
+| 特征 | 输入示例 |
+| --- | --- |
+| `number`、`timestamp` | `1000`、`1700000000` |
+| `expression`、`color` | `100+200`、`#ff0000` |
+| `json`、`url` | `{"a":1}`、`https://example.org` |
+| `unit_expression`、`base_expression` | `10 km to mi`、`ff 16 to 10` |
+| `base64` | `aGVsbG8=` |
+| `english`、`chinese`、`text` | `report`、`微信`、`?` |
+
+迁移时，将命令别名放入 `keywords`，删除匹配和解析斜杠前缀的代码。优先使用 `match.features` 匹配内容，有特殊格式时再使用 `match.query`。省略 `match` 仍可通过插件名、命令标题、关键词、中文全拼或首字母搜索。附件数量、类型及授权限制继续生效。
+
+宿主把插件、应用和文件一起排序，依次为置顶与精确命中、强特征、常规、弱特征、通用兜底。第三方插件自动匹配特征最高进入常规档，仅凭正则命中最高进入弱特征档，通用操作排在末尾。按名称精确查找和用户手动置顶可优先显示。点击偏好只在同档内生效。右键命令可置顶、取消置顶或清空插件命令历史，清空保留置顶和应用记录。详见[候选排序与学习](command-input-flow.md#候选排序与学习)。
 
 声明 `window` 时，命令需要一个前台窗口上下文。宿主将它计入 `min` 和 `max`，并附在文件和图片附件之后。只声明 `appIds` 可筛选前台应用，例如 `{"appIds":["notepad.exe"],"max":0}`。需要在 Python 中读取窗口标题的命令可声明 `{"kinds":["window"],"appIds":["notepad.exe"],"min":1,"max":1}`。
 
-命令的 `trigger` 默认为 `invoke`，选中后才执行。设置为 `responsive` 后，只允许无面板 Python 后端。声明了正则时仅在正则命中后自动预览，省略正则时按普通候选触发。返回文本会显示在命令列表中，空字符串隐藏此项，`PluginError` 显示为错误提示。响应式命令只应读取输入并计算结果，因为编辑查询时可能反复执行。当前宿主丢弃过期的预览，确认复制成功后，命令面板会清空输入并自动收起。
+命令的 `trigger` 默认为 `invoke`，选中后才执行。`responsive` 只适用于无面板 Python 后端。内置工具可按内容自动预览，第三方工具需用户明确选择后才预览。响应式命令应只读取输入并计算结果，编辑时可能反复执行。返回文本显示在命令列表中，`PluginError` 显示为错误提示。宿主丢弃过期预览，确认复制成功后清空输入并自动收起。
 
 颜色类命令可以声明 `"preview": "color"`。当预览文本以 `#RRGGBB` 开头时，命令列表显示对应色块。
 
@@ -191,11 +204,11 @@ settings = get_settings()  # 只读映射，多选返回元组
 ## Python 入口
 
 ```python
-def run(command_id, attachments, query, progress):
-    return "你好，AURIX！"
+def run(command_id, attachments, input, params, progress):
+    return input.upper()
 ```
 
-- `command_id` 是清单中选中的命令 ID，`query` 是选中时的输入。
+- `command_id` 是清单中选中的命令 ID。`input` 是正文字符串，启动时可为空。`params` 是命令参数字典，未指定参数时为 `{}`。例如内置换算命令可接收 `input="1000"` 和 `params={"from":"m","to":"mi"}`。无需从正文剥离命令名。
 - `attachments` 是字典列表。文件和图片使用 `path` 保存绝对路径，剪贴板图片以临时 PNG 文件传入。文本附件使用 `text` 保存原文。
 - 窗口附件使用 `kind: "window"`、`title` 和 `appId`。`appId` 优先使用 AUMID，其次使用可执行文件名。Windows 未提供标识时为 `null`。
 - 调用 `progress("正在处理")` 更新状态，返回字符串作为结果。可从 `xl_tools_runtime.protocol` 导入 `PluginError`，抛出后面板会显示错误消息。
@@ -206,11 +219,17 @@ Rust 与 Python 桥接包通过 UTF-8 JSON 行传递请求、进度、结果和�
 
 ## View 和 Action 协议
 
-协议版本仍为 `1`。每条请求带有唯一的 `requestId` 以及 `commandId`、`query`、`attachments`。普通调用使用 `type: "invoke"`，省略 `type` 时也按普通调用处理。所有响应回显当前 `requestId`，进度和视图可在一条请求中发送多次，`result` 或 `error` 负责结束该请求。
+Rust 与 Python Worker 使用协议 **v2**。普通调用和面板动作都传递唯一的 `requestId`、`commandId`、`input`、`params` 和 `attachments`。`input` 必须为字符串，`params` 必须为 JSON 对象。旧的 `query` 请求和旧版 Python 命令签名需要一起迁移。RPC 方法仍接收 `(params, reporter)`。
 
-插件可提供 `run_panel(command_id, attachments, query, reporter)` 接收普通调用。在其内部调用 `reporter.view({...})` 发出 `type: "view"` 响应的 `view` 对象，调用 `reporter.progress(message)` 更新进度。交互插件可以返回字符串或 `None`，后者发送空结果并完成请求。只提供原有 `run(command_id, attachments, query, progress)` 的插件继续返回结果字符串。
+```json
+{"version":2,"requestId":"demo-1","type":"invoke","commandId":"convert","input":"hello","params":{},"attachments":[]}
+```
 
-插件可提供 `on_action(command_id, attachments, query, action, reporter)` 处理动作。动作请求使用 `type: "action"` 和 `action` 对象，其中 `panelId` 标识当前面板实例，`actionId` 为按钮 ID，`fields` 为字段 ID 到当前字符串值的映射。每次动作都分配新的 `requestId`，同一个面板的 `panelId` 在首次调用后保持一致。插件可以根据动作发出新视图、进度和结果，也可抛出 `PluginError`。插件应使用传入字段保存表单状态，便于 Worker 重新启动后继续处理动作。
+所有响应回显当前 `requestId`，进度和视图可在一条请求中发送多次，`result` 或 `error` 负责结束该请求。
+
+插件可提供 `run_panel(command_id, attachments, input, params, reporter)` 接收普通调用。在其内部调用 `reporter.view({...})` 发出 `type: "view"` 响应的 `view` 对象，调用 `reporter.progress(message)` 更新进度。交互插件可以返回字符串或 `None`，后者发送空结果并完成请求。只提供 `run` 的插件返回结果字符串。
+
+插件可提供 `on_action(command_id, attachments, input, params, action, reporter)` 处理动作。`input` 和 `params` 保留面板启动时的值。动作请求使用 `type: "action"` 和 `action` 对象，其中 `panelId` 标识当前面板实例，`actionId` 为按钮 ID，`fields` 为字段 ID 到当前字符串值的映射。每次动作都分配新的 `requestId`，同一个面板的 `panelId` 在首次调用后保持一致。插件可以根据动作发出新视图、进度和结果，也可抛出 `PluginError`。插件应使用传入字段保存表单状态，便于 Worker 重新启动后继续处理动作。
 
 | 视图字段 | 内容 |
 | --- | --- |

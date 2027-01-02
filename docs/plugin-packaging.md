@@ -7,7 +7,7 @@ B1 面向有源码仓库的开发者。Windows 安装 [uv](https://docs.astral.s
 ```powershell
 .\aurix-plugin.cmd create hello-world
 .\aurix-plugin.cmd validate hello-world
-.\aurix-plugin.cmd dev hello-world --trust --query '/hello-world hello'
+.\aurix-plugin.cmd dev hello-world --trust --input hello --params '{}'
 .\aurix-plugin.cmd pack hello-world --dry-run
 .\aurix-plugin.cmd pack hello-world
 .\aurix-plugin.cmd validate hello-world/dist/hello-world-0.1.0.aurix
@@ -19,10 +19,12 @@ B1 面向有源码仓库的开发者。Windows 安装 [uv](https://docs.astral.s
 | --- | --- |
 | `create <id> [--template 类型]` | 可选 `command`、`form`、`webview`、`webview-python`，生成清单及对应源码，初始发布版本为 `0.1.0` |
 | `validate [目录或归档]` | 静态检查并列出 SHA-256、字节数和包内路径。归档还检查成员、摘要和确定性布局，不在目标目录解压 |
-| `dev [目录]` | 显示开发目录和声明文件。加 `--trust` 后调用真实 Worker 一次。可选 `--command <命令ID>` 和 `--query <查询>`，默认第一条命令和空查询 |
+| `dev [目录]` | 显示开发目录和声明文件。加 `--trust` 后调用真实 Worker 一次。可选 `--command <命令 ID>`、`--input <正文>` 和 `--params <JSON 对象>`。默认第一条命令、空字符串和 `{}` |
 | `pack [目录] [--dry-run]` | 预览最终成员。省略 `--dry-run` 后生成并复验 `<目录>/dist/<id>-<version>.aurix`，输出整包 SHA-256 |
 
 后三个命令省略路径时使用当前目录。成功退出码为 0。`validate` 和 `pack` 不执行插件代码。`dev --trust` 仅适用于可信源码，Python 无沙箱，可直接访问当前用户的系统资源。它使用清单默认值、空附件，直接调用命令，输出 JSON 事件，不加载宿主的密钥或保存授权，也不模拟候选匹配、面板点击或桌面交互。需要完整交互时按[开发目录说明](plugins.md#添加插件)关联源码并授权，修改后可自动重载。生成 `dist` 不触发重载。
+
+旧脚本中的 `--query` 改为 `--input`，只传待处理的内容。命令 ID 由 `--command` 指定，结构化选项由 `--params` 传入。Python 入口需使用[协议 v2](plugins.md#view-和-action-协议)。
 
 ## 选择发布文件
 
@@ -95,8 +97,8 @@ hello-world-0.1.0.aurix
 Windows 安装版已带 Python。接收方只需拿到开发者生成的一个 .aurix 文件，无需安装 uv 或解压。仅安装可信来源的包。SHA-256 可与作者通过独立渠道提供的值核对。当前包没有发布者签名，Python 以当前用户权限运行，声明权限无法隔离恶意代码。
 
 1. 在「设置 → 插件」点「导入插件…」，也可拖到主窗口或设置窗口。安装版注册了当前用户的文件关联，可双击打开。已有其他默认程序时可用「打开方式」选择 AURIX。
-2. 核对路径、ID、版本、包摘要和权限差异。同一 ID 的包可能读取保留的设置和密钥。来源不明时点「取消」。确认前宿主只读取和校验文件，不调用 Python。确认后插件可能自动预览。
-3. 运行示例时输入 `/hello-world hello`，应显示 `HELLO`。如提示待配置，在「配置与权限」填写必填项并检查授权。已保存的授权会沿用，新增权限可能需要在这里单独授予。
+2. 核对路径、ID、版本、包摘要和权限差异。同一 ID 的包可能读取保留的设置和密钥。来源不明时点「取消」。确认前宿主只读取和校验文件，不调用 Python。
+3. 运行示例时搜索 `hello-world`，选中工具再输入 `hello`，应显示 `HELLO`。如提示待配置，在「配置与权限」填写必填项并检查授权。已保存的授权会沿用，新增权限可能需要在这里单独授予。
 4. 更新时导入相同 ID 的更高版本。禁用状态保留。相同摘要和版本无需重复安装，同版本不同内容和降级会被拒绝。内置 ID 保留。与开发目录冲突时先解除关联，源码保留。
 5. 在已安装项点「回退」可切换到保留的上一版本。确认时核对来源、摘要和权限。回退切换代码及对应依赖，配置和业务数据没有历史快照。作者需要考虑数据格式向后兼容。
 6. 「卸载」默认移除两版代码及对应依赖并保留用户数据。若要删除该插件的数据目录和配置引用的 Windows 凭据，勾选永久清除并再次确认。被占用的文件会在后续扫描重试。外部文件和原始归档由用户管理。

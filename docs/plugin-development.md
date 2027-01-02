@@ -21,9 +21,9 @@
 
 同一个命令可以先在嵌入式功能面板中显示预览，再通过「在新窗口打开」进入外嵌功能面板。切换时沿用当前的表单值、结果和正在运行的任务，用户可以接着操作。
 
-响应式预览以当前查询和附件为准。输入或附件变化后，宿主丢弃属于旧输入的结果。计算器和转换工具使用响应式命令更新候选，回车复制结果。宿主为同一个插件复用常驻 Python Worker。
+宿主按内容特征、命令名或关键词筛选候选。插件收到正文 `input` 和参数对象 `params`，按命令 ID 分派操作。输入或附件变化后，宿主丢弃属于旧输入的结果。计算器和转换工具使用响应式命令更新候选，回车复制结果。宿主为同一个插件复用常驻 Python Worker。
 
-开发目录关联后，还要在「配置与权限」中允许执行并确认所需权限，才能触发自动预览。Python 按当前用户权限运行，无系统沙箱。字段声明、SDK 读取和旧代码兼容见[配置与权限](plugins.md#配置与权限)。
+开发目录关联后，还要在「配置与权限」中允许执行并确认所需权限。第三方响应式命令由用户选中后才预览。Python 按当前用户权限运行，无系统沙箱。匹配规则和 Python 协议 v2 的迁移方式见[本地命令插件](plugins.md#当前清单与迁移)。
 
 ## 插件如何开发功能面板
 
@@ -33,7 +33,7 @@
 
 1. 用户调用命令，插件返回控件配置、初始数据和可用动作。
 2. 宿主创建面板实例，保存当前表单值和执行结果。
-3. 用户点击按钮，宿主将动作 ID、当前字段值和相关附件交给 Python。
+3. 用户点击按钮，宿主将面板启动时的正文、参数和附件，连同动作 ID 和当前字段值一起交给 Python。
 4. Python 返回进度和结果，宿主更新发起该动作的面板实例。耗时操作可以沿用现有的进度和取消机制。
 
 面板状态由宿主保存，Python Worker 按插件复用。现有插件返回的字符串仍显示为只读文本结果，保留滚动和复制能力。
@@ -51,6 +51,8 @@
 2. 在 Python 的 `main.py` 中通过 `METHODS` 声明服务方法。方法接收 `(params, reporter)` 并返回 JSON 值。用 `reporter.progress(text)` 报告进度，`reporter.stream(chunk)` 发送中间 JSON 块，`PluginError` 返回可展示的错误。
 3. 在版本 2 清单中用 `frontend.uiId` 绑定工厂，并用 `backend.entry` 指向 Python 文件。
 4. 给宿主添加 crate 路径依赖，在 `UiRegistry::built_in()` 中注册工厂，并将插件清单和 Python 入口放入 `plugins/<id>/`。
+
+`PluginUi::on_open` 通过 `LaunchContext.input` 接收正文字符串，`LaunchContext.params` 接收 `serde_json::Value` 对象。没有正文时输入为空字符串，未指定参数时为 `{}`。从旧版 SDK 迁移时将 `launch.query` 替换为 `launch.input`，删除对命令前缀的解析。面板可在 `preferred_panel_mode` 中按正文选择布局。例如翻译命令只选工具时打开空白独立窗口，收到短原文时嵌入命令面板。
 
 通过 `host.backend.call(method, params, host.ctx.clone())` 取得 `RpcTask`。用 `try_recv` 或 `try_iter` 读取事件。宿主收到事件后会请求当前视口重绘。持有活跃任务的 UI 应在 `PluginUi::set_viewport` 中调用 `task.set_viewport(viewport)`。任务离开作用域时自动取消，插件用 `UiDirective` 请求窗口切换、复制或关闭。
 
@@ -100,10 +102,10 @@
 
 ### 离线验证示例
 
-1. 关联 [local-translate](../examples/local-translate/)，在「配置与权限」中允许运行，设置前缀并保存。普通命令 `/local hello` 使用 `run`，截图翻译使用 `METHODS["local_echo"]`。两个入口读取同一个 `get_setting("prefix")`。
+1. 关联 [local-translate](../examples/local-translate/)，在「配置与权限」中允许运行，设置输出前缀并保存。用 `local` 找到工具并输入 `hello`。普通命令使用 `run`，截图翻译使用 `METHODS["local_echo"]`。两个入口读取同一个 `get_setting("prefix")`。
 2. 将模拟耗时设为 5 秒，选为截图提供者。打开译文页后，在等待期间改动识别文字并重新查看译文，确认只显示最终原文对应的结果。禁用该插件，确认仍能复制原文。测试结束后可重新选回内置翻译。
 3. 关联 [live-form](../examples/live-form/)，开启「默认区分大小写」并授权。输入「实时筛选示例」，用 `APPLE` 筛选，切换大小写选项并重置。`run_panel` 和 `on_action` 通过 `reporter.view` 更新控件，重置沿用插件设置。
-4. 其他示例包括 [普通响应式命令](../examples/uppercase/) 和 [面板按钮动作](../examples/panel-demo/)。原有入口继续可用。
+4. 其他示例包括 [普通响应式命令](../examples/uppercase/) 和 [面板按钮动作](../examples/panel-demo/)。
 
 ### 内置资源维护
 

@@ -13,7 +13,7 @@ uv run scripts/aurix_plugin.py validate my-clock
 uv run scripts/aurix_plugin.py pack my-tree
 ~~~
 
-将 my-clock 关联为开发目录，或导入 my-tree/dist/my-tree-0.1.0.aurix。启用后搜索 /my-clock 或 /my-tree。创建命令不会覆盖已有目录。
+将 my-clock 关联为开发目录，或导入 my-tree/dist/my-tree-0.1.0.aurix。启用后搜索 `my-clock` 或 `my-tree`。创建命令不会覆盖已有目录。
 
 ## 跑通示例
 
@@ -25,7 +25,7 @@ uv run scripts/aurix_plugin.py pack examples/web-clock
 uv run scripts/aurix_plugin.py pack examples/web-json
 ~~~
 
-在插件管理页导入各自 dist 目录下的 .aurix 文件，核对权限和来源，启用后执行 /clock 或 /tree。也可以关联开发目录并在改动后重新加载。CLI 的 dev 命令不能呈现桌面窗口。参见[安装与回退](plugin-packaging.md)。
+在插件管理页导入各自 dist 目录下的 .aurix 文件，核对权限和来源，启用后搜索 `clock` 或 `tree` 并执行。也可以关联开发目录并在改动后重新加载。CLI 的 dev 命令不能呈现桌面窗口。参见[安装与回退](plugin-packaging.md)。
 
 - [本地时钟](../examples/web-clock/plugin.json)省略 backend 和 methods。浏览器在本地更新时间。
 - [JSON 树形编辑器](../examples/web-json/plugin.json)通过 inspect 方法让 Python 校验、格式化并报告节点数。可取消后重新执行。
@@ -57,9 +57,10 @@ uv run scripts/aurix_plugin.py pack examples/web-json
       "id": "open",
       "title": "JSON 树形编辑器",
       "keywords": [
-        "/tree"
+        "tree"
       ],
       "match": {
+        "features": ["json"],
         "attachments": {
           "max": 0
         }
@@ -80,7 +81,7 @@ uv run scripts/aurix_plugin.py pack examples/web-json
 | width、height、resizable | 在 frontend 设置默认值，windows 中可逐项覆盖。逻辑宽度 320–3840，默认 900。高度 240–2160，默认 600。默认允许调整大小 |
 | frontend.methods | 最多 32 个不同的方法名，字母开头，最长 64 字节。非空时必须提供 Python 后端，名称对应入口模块的 METHODS |
 | resources | 页面只可访问 ui/ 下声明的 js、css、png、jpg、jpeg、webp、ico。路径使用正斜线与 ASCII 字母、数字、点、下划线或连字符。不要使用隐藏路径、链接、其他 HTML 或目录通配。含入口合计最多 16 MiB |
-| commands | 页面收到命令 ID 和最多 8 KiB 的查询文本。请设置 match.attachments.max 为 0，当前不传附件或活动窗口信息 |
+| commands | 页面收到命令 ID 和最多 8 KiB 的正文。设置 `match.attachments.max` 为 0，当前不传附件或活动窗口信息 |
 
 ## 多窗口和内存路由
 
@@ -95,11 +96,11 @@ uv run scripts/aurix_plugin.py pack examples/web-tools
 
 | 输入 | 窗口 | 内存路由 | 预期结果 |
 | --- | --- | --- | --- |
-| `/format {"a":1}` | json | `/json/format` | 新建窗口，选中「格式化」，点「执行」展开文本 |
-| `/encode 你好` | base64 | `/base64` | 新开窗口，原 JSON 保留 |
-| `/compact` | json | `/json/compress` | 激活原窗口，保留文本，选中「压缩」，点「执行」处理 |
-| `/note 甲`、`/note 乙` | editor | `/editor` | 新开两个编辑器，草稿独立 |
-| `/format {"b":2}` | json | `/json/format` | 四窗满额仍可复用。点「保留当前内容」可拒绝切换 |
+| 输入 `{"a":1}`，选择文本工具箱的格式化命令 | json | `/json/format` | 新建窗口，选中「格式化」，点「执行」展开文本 |
+| 搜索 `encode`，在打开的窗口输入「你好」 | base64 | `/base64` | 新开窗口，原 JSON 保留 |
+| 搜索 `compact` 并选择压缩命令 | json | `/json/compress` | 激活原窗口，保留文本，选中「压缩」，点「执行」处理 |
+| 两次选择 `note`，分别在窗口中输入「甲」「乙」 | editor | `/editor` | 新开两个编辑器，草稿独立 |
+| 输入 `{"b":2}`，选择文本工具箱的格式化命令 | json | `/json/format` | 四窗满额仍可复用。点「保留当前内容」可拒绝切换 |
 
 ### 声明窗口
 
@@ -143,7 +144,7 @@ async function start() {
 
 ## 页面接口
 
-使用外部脚本，例如在 HTML 中加载同目录的 editor.js。宿主在顶层入口注入 window.aurix，提供只读的 command、query、methods。页面不需要导入 SDK 文件。以下调用配合示例的 [editor.py](../examples/web-json/editor.py) 使用。
+使用外部脚本，例如在 HTML 中加载同目录的 editor.js。宿主在顶层入口注入 `window.aurix`，提供只读的 `command`、`query`、`methods`。WebView 保留 `aurix.query` 字段，值为传入的正文字符串。通过 `aurix.command` 判断执行哪条命令。页面不需要导入 SDK 文件。以下调用配合示例的 [editor.py](../examples/web-json/editor.py) 使用。
 
 ~~~js
 const controller = new AbortController();

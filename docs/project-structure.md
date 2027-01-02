@@ -12,7 +12,10 @@ aurix/
 │   ├── catalog.rs               左侧固定应用的数据、顺序和持久化
 │   ├── shelf.rs                 右侧固定资料的数据、顺序和持久化
 │   ├── storage.rs               SQLite 数据库和事务读写
+│   ├── storage/search_usage.rs  应用关键词偏好、插件特征偏好与置顶记录
 │   ├── search.rs                共享拼音转换
+│   ├── search/features.rs       本地输入特征识别
+│   ├── search/ranking.rs        候选分档和第三方匹配上限
 │   ├── platform.rs              Windows 平台入口
 │   ├── platform/
 │   │   ├── app_drop.rs          Windows 文件拖放
@@ -34,6 +37,7 @@ aurix/
 │       └── widgets.rs            共用图标、绘制和交互组件
 ├── plugins/
 │   ├── calculator/              计算器插件
+│   ├── qrcode/                  二维码插件
 │   ├── translation/             翻译插件
 │   └── utilities/               转换工具插件
 ├── python/                     Python 桥接运行包和消息协议
@@ -42,7 +46,7 @@ aurix/
 └── docs/                       当前实现和使用说明
 ```
 
-窗口事件由 `src/main.rs` 分发。中央面板将 Windows 应用索引、系统入口和符合匹配规则的插件命令汇入候选列表。选中的应用或系统入口交由 Windows 启动，选中的插件命令通过 Python 子进程执行。左侧应用栏和右侧资源架在各自的窗口中管理并打开固定项。
+窗口事件由 `src/main.rs` 分发。中央面板将 Windows 应用索引、系统入口、文件和符合匹配规则的插件命令汇入候选列表。选中的应用或系统入口交由 Windows 启动。插件命令可通过 Python 子进程、原生界面或 WebView 执行。左侧应用栏和右侧资源架在各自的窗口中管理并打开固定项。
 
 | 位置或变量 | 用途 |
 | --- | --- |
