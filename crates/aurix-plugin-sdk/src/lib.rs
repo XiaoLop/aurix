@@ -151,10 +151,43 @@ pub struct LaunchContext {
     pub window: Option<WindowContext>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelMode {
     Embedded,
     Detached,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelTrigger {
+    Submit,
+    InputChanged,
+    Paste,
+    AttachmentChanged,
+}
+
+/// A snapshot of the command input at the time of a panel mode decision.
+#[derive(Clone, Copy)]
+pub struct PanelModeContext<'a> {
+    pub command_id: &'a str,
+    pub query: &'a str,
+    pub attachments: &'a [Attachment],
+    /// `None` when choosing the initial mode.
+    pub current_mode: Option<PanelMode>,
+    pub trigger: PanelTrigger,
+}
+
+impl<'a> PanelModeContext<'a> {
+    /// The first text attachment, or the query if there is none. Preserves
+    /// whitespace and line endings even when the query is a command filter.
+    pub fn source_text(&self) -> &'a str {
+        self.attachments
+            .iter()
+            .find_map(|attachment| match attachment {
+                Attachment::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .unwrap_or(self.query)
+    }
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -207,7 +240,13 @@ pub const MIN_WINDOW_SIZE: Vec2 = egui::vec2(480.0, 320.0);
 
 pub trait PluginUi: Send {
     fn on_open(&mut self, _launch: LaunchContext, _host: &mut HostContext<'_>) {}
-    /// Chooses the initial layout after `on_open` when the manifest allows both modes.
+    /// Requests a layout after `on_open` or a committed input change when both
+    /// modes are available. Return `None` to use [`Self::preferred_panel_mode`]
+    /// on launch or keep the current mode on edits. The host moves the session.
+    fn on_panel_mode_request(&self, _context: &PanelModeContext<'_>) -> Option<PanelMode> {
+        None
+    }
+    /// Fallback initial layout for plugins that do not request a mode on launch.
     fn preferred_panel_mode(&self) -> PanelMode {
         PanelMode::Embedded
     }
@@ -264,6 +303,25 @@ pub fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_source_text_preserves_the_first_text_attachment_or_query() {
+        let attachments = [
+            Attachment::File("sample.txt".into()),
+            Attachment::Text("  first\r\nsecond\t".into()),
+            Attachment::Text("other".into()),
+        ];
+        let mut context = PanelModeContext {
+            command_id: "run",
+            query: "  input\ntext ",
+            attachments: &attachments,
+            current_mode: None,
+            trigger: PanelTrigger::Submit,
+        };
+        assert_eq!(context.source_text(), "  first\r\nsecond\t");
+        context.attachments = &attachments[..1];
+        assert_eq!(context.source_text(), "  input\ntext ");
+    }
 
     #[test]
     fn task_notifies_the_new_viewport_and_cancels_on_drop() {

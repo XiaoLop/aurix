@@ -49,7 +49,7 @@
 
 1. 在 Rust crate 中依赖 `aurix-plugin-sdk`，实现 `PluginUi` 并导出返回 `Box<dyn PluginUi>` 的工厂函数。
 2. 在 Python 的 `main.py` 中通过 `METHODS` 声明服务方法。方法接收 `(params, reporter)` 并返回 JSON 值。用 `reporter.progress(text)` 报告进度，`reporter.stream(chunk)` 发送中间 JSON 块，`PluginError` 返回可展示的错误。
-3. 在版本 2 清单中用 `frontend.uiId` 绑定工厂，并用 `backend.entry` 指向 Python 文件。
+3. 在 `plugin.json` 中用 `frontend.uiId` 绑定工厂，并用 `backend.entry` 指向 Python 文件。
 4. 给宿主添加 crate 路径依赖，在 `UiRegistry::built_in()` 中注册工厂，并将插件清单和 Python 入口放入 `plugins/<id>/`。
 
 `PluginUi::on_open` 通过 `LaunchContext.input` 接收正文字符串，`LaunchContext.params` 接收 `serde_json::Value` 对象。没有正文时输入为空字符串，未指定参数时为 `{}`。从旧版 SDK 迁移时将 `launch.query` 替换为 `launch.input`，删除对命令前缀的解析。面板可在 `preferred_panel_mode` 中按正文选择布局。例如翻译命令只选工具时打开空白独立窗口，收到短原文时嵌入命令面板。
@@ -57,6 +57,33 @@
 通过 `host.backend.call(method, params, host.ctx.clone())` 取得 `RpcTask`。用 `try_recv` 或 `try_iter` 读取事件。宿主收到事件后会请求当前视口重绘。持有活跃任务的 UI 应在 `PluginUi::set_viewport` 中调用 `task.set_viewport(viewport)`。任务离开作用域时自动取消，插件用 `UiDirective` 请求窗口切换、复制或关闭。
 
 运行[原生回显示例](../examples/native-echo/)时，在根应用添加 `aurix-native-echo = { path = "examples/native-echo" }`，注册 `registry.register("example.echo", aurix_native_echo::create)`，并将示例的 `plugin.json` 和 `main.py` 放到 `plugins/native-echo/`。链接新 crate 后用 `cargo check` 更新锁文件，再运行 `make dev`，输入「原生回显」打开面板。
+
+### 根据输入选择面板模式
+
+原生 Rust 面板使用默认的 `embedded_or_detached` 模式时，可以实现 `PluginUi::on_panel_mode_request`，无需新增清单字段。固定为 `embedded` 或 `detached` 的面板保持原有模式。Python 声明式面板和 WebView 不提供这个 Rust 回调。
+
+例如，[翻译插件](../crates/aurix-plugin-translation/src/lib.rs)遇到多行原文或超过 100 个字符的原文时请求独立窗口。引入 `aurix_plugin_sdk::{PanelMode, PanelModeContext}` 后，在 `impl PluginUi` 中添加以下方法。
+
+```rust
+fn on_panel_mode_request(&self, ctx: &PanelModeContext<'_>) -> Option<PanelMode> {
+    let text = ctx.source_text();
+    if text.contains(['\r', '\n']) || text.chars().nth(100).is_some() {
+        return Some(PanelMode::Detached);
+    }
+    None
+}
+```
+
+`ctx.command_id` 是插件内的命令 ID，`ctx.query` 是命令输入，`ctx.attachments` 是附件列表。用户可能用「翻译」筛选文本附件，此时原文在附件中。`ctx.source_text()` 优先取第一个文本附件，没有文本附件时取 `query`，保留换行和空格。
+
+| 调用时机 | `ctx.trigger`（`PanelTrigger`） | `ctx.current_mode` | 返回 `None` 的行为 |
+| --- | --- | --- | --- |
+| 首次提交命令，`on_open` 之后 | `Submit` | `None` | 使用 `preferred_panel_mode()`，默认嵌入 |
+| 嵌入期间输入或附件变化，`on_input_changed` 之后 | `InputChanged`、`Paste` 或 `AttachmentChanged` | `Some(PanelMode::Embedded)` | 保持嵌入 |
+
+首次粘贴后再选择命令，触发原因是 `Submit`。面板已打开时，宿主在输入法提交后判断实际变化，同一帧只回调一次。附件变化优先于文本粘贴，恢复原文或仅重绘界面不会触发回调。若编辑器已设置 `dismiss_on_attachment`，添加附件仍会关闭当前编辑器。
+
+返回 `Some(PanelMode::Embedded)` 或 `Some(PanelMode::Detached)` 可明确选择模式。回调只判断展示方式，业务请求仍由插件原有逻辑发起。宿主切换窗口时复用会话和任务，不重复调用 `on_open`。独立窗口内的编辑不会触发自动返回。支持 `UiDirective::Reattach` 的面板手动返回后，恢复原文不会立即再次弹窗。
 
 ### 声明式布局与实时更新
 

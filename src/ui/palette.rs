@@ -579,8 +579,7 @@ impl Palette {
     ) -> (bool, bool) {
         let (reattached, close_palette) =
             self.commands.show_windows(ctx, registry, self.query.is_empty(), wake_launcher);
-        if reattached && let Some(text) = self.commands.editor_text() {
-            self.query = text.to_owned();
+        if reattached && self.commands.restore_editor(&mut self.query) {
             ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
         }
         (reattached, close_palette)
@@ -639,6 +638,20 @@ impl Palette {
             self.commands.dismiss_editor();
         }
         changed
+    }
+
+    // Singleline replaces pasted line breaks with spaces. Text events keep
+    // them intact while egui still handles the selection, cursor and undo.
+    fn preserve_pasted_lines(ctx: &Context) {
+        ctx.input_mut(|input| {
+            for event in &mut input.events {
+                if let egui::Event::Paste(text) = event
+                    && text.contains(['\r', '\n'])
+                {
+                    *event = egui::Event::Text(std::mem::take(text));
+                }
+            }
+        });
     }
 
     pub(crate) fn set_attachment(&mut self, ctx: &Context, attachment: Attachment) {
@@ -723,8 +736,7 @@ impl Palette {
         if consumes_text_attachment {
             self.remove_attachment();
         }
-        if let Some(text) = self.commands.editor_text() {
-            self.query = text.to_owned();
+        if self.commands.restore_editor(&mut self.query) {
             ctx.memory_mut(|memory| memory.request_focus(Id::new(SEARCH_INPUT_ID)));
         }
         if mode == aurix_plugin_sdk::PanelMode::Detached {
@@ -1357,15 +1369,8 @@ impl Palette {
                             if animation_mode != AnimationMode::Normal {
                                 body_ui.visuals_mut().text_cursor.blink = false;
                             }
-                            // Single-line TextEdit otherwise turns pasted line breaks into spaces.
                             if enabled && self.is_focused(ctx) {
-                                ctx.input_mut(|input| {
-                                    for event in &mut input.events {
-                                        if let egui::Event::Paste(text) = event && text.contains(['\r', '\n']) {
-                                            *event = egui::Event::Text(std::mem::take(text));
-                                        }
-                                    }
-                                });
+                                Self::preserve_pasted_lines(ctx);
                             }
                             let input = body_ui.put(
                                 search
@@ -1449,8 +1454,11 @@ impl Palette {
                                 ctx.request_repaint();
                             }
                             let committed = enabled && !ime_blocks_navigation;
-                            if showing_panel && committed {
-                                self.commands.input_changed(registry, ctx, &self.query);
+                            if showing_panel && committed
+                                && self.commands.input_changed(registry, ctx, &self.query)
+                            {
+                                action = Some(Action::DetachPanel);
+                                return false;
                             }
                             if query_editor.is_some() && ime_blocks_navigation && !self.composing {
                                 ctx.request_repaint();
@@ -3962,6 +3970,118 @@ mod tests {
         assert!(palette.results(&registry, &[]).is_empty());
         let expected_viewport = COMPACT_HEIGHT + 20.0;
         assert_eq!(palette.viewport_height(), expected_viewport);
+    }
+
+    #[test]
+    fn multiline_paste_opens_detached_translation() {
+        let registry = registry();
+        for source in ["第一行\n第二行", "hello\r\n世界", "one/two\nthree"] {
+            let ctx = Context::default();
+            let mut palette = Palette::default();
+            frame(
+                &ctx,
+                &mut palette,
+                &registry,
+                egui::RawInput {
+                    events: vec![egui::Event::Paste(source.into())],
+                    ..Default::default()
+                },
+            );
+            assert_eq!(palette.query, source);
+            let id = registry.command_id("translation", "translate");
+            let action = palette
+                .results(&registry, &[])
+                .iter()
+                .filter_map(|row| row.action(&palette.query))
+                .find(|action| matches!(action, Action::RunCommand(key, _) if key == &id));
+            let Some(Action::RunCommand(id, query)) = action else {
+                panic!("missing translation command");
+            };
+            assert!(palette.run_command(&registry, id, query, &ctx));
+        }
+    }
+
+    #[test]
+    fn multiline_paste_keeps_the_existing_translation_draft() {
+        let ctx = Context::default();
+        let registry = registry();
+        let mut palette = Palette::default();
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        for event in [
+            egui::Event::Text("开头".into()),
+            egui::Event::Paste("第一行\n第二行".into()),
+        ] {
+            frame(
+                &ctx,
+                &mut palette,
+                &registry,
+                egui::RawInput {
+                    events: vec![event],
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(palette.query, "开头第一行\n第二行");
+        let id = registry.command_id("translation", "translate");
+        assert!(palette.run_command(&registry, id, palette.query.clone(), &ctx));
+    }
+
+    #[test]
+    fn multiline_paste_detaches_an_active_translation() {
+        let ctx = Context::default();
+        let registry = registry();
+        let mut palette = Palette::default();
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        let id = registry.command_id("translation", "translate");
+        assert!(!palette.run_command(&registry, id, "原文".into(), &ctx));
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        let action = frame(
+            &ctx,
+            &mut palette,
+            &registry,
+            egui::RawInput {
+                events: vec![egui::Event::Paste("第一行\r\n第二行".into())],
+                ..Default::default()
+            },
+        );
+        assert!(palette.query.contains("第一行\r\n第二行"));
+        assert!(matches!(action, Some(Action::DetachPanel)));
+        assert!(!palette.commands.has_panel());
+    }
+
+    #[test]
+    fn translation_detaches_only_after_the_committed_input_exceeds_the_limit() {
+        let ctx = Context::default();
+        let registry = registry();
+        let mut palette = Palette::default();
+        let source = "字".repeat(100);
+        palette.set_attachment(&ctx, Attachment::Text(source.clone()));
+        let id = registry.command_id("translation", "translate-clipboard");
+        assert!(!palette.run_command(&registry, id, "翻译".into(), &ctx));
+        frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        assert_eq!(palette.query, source);
+
+        for events in [
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Enabled),
+                egui::Event::Ime(egui::ImeEvent::Preedit("zhong".into())),
+            ],
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Commit("中".into())),
+                egui::Event::Ime(egui::ImeEvent::Disabled),
+            ],
+        ] {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            assert!(frame(&ctx, &mut palette, &registry, input).is_none());
+            assert!(palette.commands.has_panel());
+        }
+        let action = frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+        assert_eq!(palette.query.chars().count(), 101);
+        assert!(matches!(action, Some(Action::DetachPanel)));
+        assert_eq!(palette.panel_ids().count(), 1);
     }
 
     #[test]

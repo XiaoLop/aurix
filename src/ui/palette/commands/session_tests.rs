@@ -40,6 +40,161 @@ impl PluginUi for Probe {
     }
 }
 
+#[derive(Default)]
+struct ModeProbe {
+    query: String,
+    triggers: Arc<Mutex<Vec<PanelTrigger>>>,
+}
+
+impl PluginUi for ModeProbe {
+    fn on_open(&mut self, launch: LaunchContext, _: &mut HostContext<'_>) {
+        self.query = launch.input;
+    }
+
+    fn on_input_changed(&mut self, query: &str, _: &[sdk::Attachment], _: &mut HostContext<'_>) {
+        self.query = query.into();
+    }
+
+    fn preferred_panel_mode(&self) -> PanelMode {
+        PanelMode::Detached
+    }
+
+    fn on_panel_mode_request(&self, input: &PanelModeContext<'_>) -> Option<PanelMode> {
+        assert_eq!(input.command_id, "translate");
+        assert_eq!(
+            input.query, self.query,
+            "the plugin must receive the edit first"
+        );
+        self.triggers.lock().unwrap().push(input.trigger);
+        if input.trigger == PanelTrigger::Submit {
+            assert_eq!(input.current_mode, None);
+            return (input.query == "start").then_some(PanelMode::Embedded);
+        }
+        assert_eq!(input.current_mode, Some(PanelMode::Embedded));
+        if input.trigger == PanelTrigger::AttachmentChanged {
+            assert_eq!(input.source_text(), "clip");
+            return Some(PanelMode::Detached);
+        }
+        None
+    }
+
+    fn editor_text(&self) -> Option<&str> {
+        Some(&self.query)
+    }
+
+    fn draw(&mut self, _: &mut Ui, _: PanelMode, _: &mut HostContext<'_>) -> UiDirective {
+        UiDirective::None
+    }
+}
+
+#[test]
+fn panel_requests_respect_fixed_modes_and_legacy_fallback() {
+    let ctx = Context::default();
+    let registry = Registry::load(&crate::plugins::resource_root().unwrap().join("plugins")).0;
+    for (display, query, expected) in [
+        (FrontendMode::Embedded, "fallback", PanelMode::Embedded),
+        (FrontendMode::Detached, "start", PanelMode::Detached),
+        (
+            FrontendMode::EmbeddedOrDetached,
+            "fallback",
+            PanelMode::Detached,
+        ),
+        (
+            FrontendMode::EmbeddedOrDetached,
+            "start",
+            PanelMode::Embedded,
+        ),
+    ] {
+        let probe = ModeProbe::default();
+        let triggers = probe.triggers.clone();
+        let target = CommandTarget {
+            id: registry.command_id("translation", "translate"),
+            input: query.into(),
+            params: json!({}),
+            attachments: vec![],
+            window: None,
+        };
+        let mut session = Session::new(target, display, Box::new(probe), 0);
+        session.open(&registry, &ctx);
+        assert_eq!(session.initial_mode(), expected);
+        assert_eq!(
+            triggers.lock().unwrap().len(),
+            usize::from(display == FrontendMode::EmbeddedOrDetached)
+        );
+    }
+}
+
+#[test]
+fn panel_requests_only_run_for_committed_changes_and_preserve_the_session() {
+    use super::super::{Palette, tests::frame};
+
+    let ctx = Context::default();
+    let registry = Registry::load(&crate::plugins::resource_root().unwrap().join("plugins")).0;
+    let mut palette = Palette::default();
+    let probe = ModeProbe::default();
+    let triggers = probe.triggers.clone();
+    let target = CommandTarget {
+        id: registry.command_id("translation", "translate"),
+        input: "start".into(),
+        params: json!({}),
+        attachments: vec![],
+        window: None,
+    };
+    let mut session = Session::new(target, FrontendMode::EmbeddedOrDetached, Box::new(probe), 0);
+    let id = session.id.clone();
+    session.open(&registry, &ctx);
+    assert_eq!(session.initial_mode(), PanelMode::Embedded);
+    palette.commands.embedded = Some(session);
+    palette.commands.restore_editor(&mut palette.query);
+    frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+    for event in [
+        egui::Event::Text("a".into()),
+        egui::Event::Paste("b\nc".into()),
+    ] {
+        let input = egui::RawInput {
+            events: vec![event],
+            ..Default::default()
+        };
+        frame(&ctx, &mut palette, &registry, input);
+    }
+    assert!(palette.query.contains("b\nc"));
+    palette.set_attachment(&ctx, Attachment::Text("clip".into()));
+    frame(&ctx, &mut palette, &registry, egui::RawInput::default());
+    assert!(palette.commands.embedded.is_none());
+    let entry = &palette.commands.detached[0];
+    entry.with_open(|session| assert_eq!(session.id, id));
+
+    let registry = Arc::new(RwLock::new(registry));
+    palette.finish_command(&registry.read().unwrap(), &ctx);
+    finish_detached_slot(
+        &mut palette.commands.detached[0].slot.lock().unwrap(),
+        UiDirective::Reattach,
+        true,
+        &registry,
+        &ctx,
+        &|| {},
+    );
+    assert!(palette.show_plugin_windows(&ctx, &registry, &|| {}).0);
+    palette.set_window_context(Some(WindowContext::new("other".into(), None, None)));
+    frame(
+        &ctx,
+        &mut palette,
+        &registry.read().unwrap(),
+        egui::RawInput::default(),
+    );
+    assert_eq!(palette.commands.embedded.as_ref().unwrap().id, id);
+    assert!(palette.query.contains("b\nc"));
+    assert_eq!(
+        *triggers.lock().unwrap(),
+        [
+            PanelTrigger::Submit,
+            PanelTrigger::InputChanged,
+            PanelTrigger::Paste,
+            PanelTrigger::AttachmentChanged,
+        ]
+    );
+}
+
 #[test]
 fn detached_commands_open_with_their_original_input() {
     let ctx = Context::default();
@@ -146,7 +301,9 @@ fn detached_commands_open_with_their_original_input() {
         ),
         Some(PanelMode::Embedded)
     ));
-    assert_eq!(commands.editor_text(), Some("hello"));
+    let mut text = String::new();
+    assert!(commands.restore_editor(&mut text));
+    assert_eq!(text, "hello");
 }
 
 #[test]

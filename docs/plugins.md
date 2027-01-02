@@ -194,7 +194,7 @@ settings = get_settings()  # 只读映射，多选返回元组
 | `frontend.kind` | `webview` 使用 ui/index.html，只支持 detached。`declarative` 接收 Python `view`。 `native_rust` 需要已静态注册的 `uiId`。 `none` 用于直接返回文本的 Python 命令。 |
 | `frontend.style` | WebView 独立窗口共用无边框外壳。可选 `default`、`minimal`、`custom`，省略保留原有页面样式。参见[通用组件与关闭事件](plugin-window-ui.md)。 |
 | `windows`、`commands[].window`、`commands[].route` | WebView 可用单 HTML 入口声明[多个窗口和内存路由](plugin-webview.md#多窗口和内存路由)，支持单实例复用和多实例。 |
-| `frontend.mode` | 原生 UI 可使用 `embedded`、`detached` 或默认的 `embedded_or_detached`。 |
+| `frontend.mode` | 原生 UI 可使用 `embedded`、`detached` 或默认的 `embedded_or_detached`。双模式下可通过 [Rust SDK 回调根据输入选择面板模式](plugin-development.md#根据输入选择面板模式)。 |
 | `frontend.width`、`height`、`resizable` | 原生独立窗口可指定正整数逻辑尺寸，受工作区限制。默认使用 UI 建议尺寸并允许缩放。 |
 | `backend.timeout`、`idleTimeout` | Python 请求超时 1–300 秒，默认 60 秒。空闲回收 0–1800 秒，默认 300 秒，0 表示每次完成后回收。 |
 | `backend.runtime` | `python` 需要插件目录内的 `entry`。原生 UI 可使用已注册的 `rust` 后端，或用 `none` 仅在本地绘制。 |
