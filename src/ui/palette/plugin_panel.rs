@@ -24,7 +24,8 @@ pub(super) const HEIGHT: f32 = 330.0;
 
 pub(super) struct CommandTarget {
     pub id: CommandId,
-    pub query: String,
+    pub input: String,
+    pub params: serde_json::Value,
     pub attachments: Vec<Attachment>,
     pub window: Option<WindowContext>,
 }
@@ -588,14 +589,16 @@ mod tests {
         let ctx = Context::default();
         let target = CommandTarget {
             id: registry.matching("panel demo", &[], None).remove(0).id,
-            query: "panel demo".into(),
+            input: "panel demo".into(),
+            params: json!({}),
             attachments: Vec::new(),
             window: None,
         };
         let initial = registry
             .start(
                 target.id.clone(),
-                target.query.clone(),
+                target.input.clone(),
+                target.params.clone(),
                 vec![],
                 None,
                 ctx.clone(),
@@ -630,7 +633,8 @@ mod tests {
         let action = |action, ctx| {
             registry.act(
                 target.id.clone(),
-                target.query.clone(),
+                target.input.clone(),
+                target.params.clone(),
                 target.attachments.clone(),
                 target.window.as_ref(),
                 action,

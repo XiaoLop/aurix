@@ -44,9 +44,13 @@ struct ConfiguredTemplate {
 
 impl SearchTemplates {
     pub fn entries(&self) -> impl Iterator<Item = (&str, &str, &str)> {
-        self.shortcuts
-            .iter()
-            .map(|(prefix, template)| (prefix.as_str(), template.label.as_str(), template.url.as_str()))
+        self.shortcuts.iter().map(|(prefix, template)| {
+            (
+                prefix.as_str(),
+                template.label.as_str(),
+                template.url.as_str(),
+            )
+        })
     }
 
     pub fn load(directory: &Path) -> Result<Self, String> {
@@ -69,12 +73,12 @@ impl SearchTemplates {
                     .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
             {
                 return Err(format!(
-                    "{CONFIG_FILE} 的指令前缀须使用字母、数字、连字符或下划线：{}",
+                    "{CONFIG_FILE} 的模板标识须使用字母、数字、连字符或下划线：{}",
                     entry.prefix
                 ));
             }
             if !seen.insert(prefix.clone()) {
-                return Err(format!("{CONFIG_FILE} 中有重复的指令前缀：{prefix}"));
+                return Err(format!("{CONFIG_FILE} 中有重复的模板标识：{prefix}"));
             }
             let url = entry.url.trim();
             if !valid_template(url) {
@@ -102,22 +106,26 @@ impl SearchTemplates {
         Ok(templates)
     }
 
-    pub fn matching(&self, query: &str) -> Option<SearchMatch> {
-        let rest = query.trim_start().strip_prefix('/')?;
-        let (prefix, keyword) = rest.split_once(char::is_whitespace)?;
-        let prefix = prefix.to_ascii_lowercase();
-        let keyword = keyword.trim();
+    pub fn build(&self, prefix: &str, input: &str) -> Option<SearchMatch> {
+        let keyword = input.trim();
         if keyword.is_empty() {
             return None;
         }
+        let prefix = prefix.to_ascii_lowercase();
         let (_, template) = self.shortcuts.iter().find(|(p, _)| p == &prefix)?;
         let encoded = form_urlencoded::byte_serialize(keyword.as_bytes())
             .collect::<String>()
             .replace('+', "%20");
         let url = Url::parse(&template.url.replace(PLACEHOLDER, &encoded)).ok()?;
+        let summary = super::responsive::preview_text(keyword);
+        let title = if template.label.ends_with("搜索") {
+            format!("{}「{summary}」", template.label)
+        } else {
+            format!("在 {} 搜索「{summary}」", template.label)
+        };
         Some(SearchMatch {
             prefix,
-            title: format!("在 {} 搜索「{keyword}」", template.label),
+            title,
             url: url.to_string(),
         })
     }
@@ -147,21 +155,22 @@ mod tests {
         let templates = SearchTemplates::default();
         assert_eq!(
             templates.entries().collect::<Vec<_>>(),
-            [("search", "Bing 网页搜索", "https://www.bing.com/search?q={query}")]
+            [(
+                "search",
+                "Bing 网页搜索",
+                "https://www.bing.com/search?q={query}"
+            )]
         );
         assert_eq!(
-            templates.matching("/search  当前黄金的价格").unwrap().url,
+            templates.build("search", "当前黄金的价格").unwrap().url,
             "https://www.bing.com/search?q=%E5%BD%93%E5%89%8D%E9%BB%84%E9%87%91%E7%9A%84%E4%BB%B7%E6%A0%BC",
         );
-        assert!(templates.matching("/gh rust").is_none());
-        assert!(templates.matching("gh rust").is_none());
-        assert!(templates.matching("/bd 合成数据").is_none());
-        assert!(templates.matching("bd 合成数据").is_none());
-        assert!(templates.matching("/search  ").is_none());
+        assert!(templates.build("gh", "rust").is_none());
+        assert!(templates.build("search", "  ").is_none());
     }
 
     #[test]
-    fn configured_templates_match_slash_prefixes_and_encode_the_entire_keyword() {
+    fn configured_templates_match_ids_and_encode_the_entire_keyword() {
         let directory = std::env::temp_dir().join(format!(
             "aurix-search-templates-unit-{}",
             std::process::id()
@@ -178,16 +187,15 @@ mod tests {
         .unwrap();
         let templates = SearchTemplates::load(&directory).unwrap();
         assert_eq!(
-            templates.matching("/WIKI 合成 数据 &").unwrap().url,
+            templates.build("WIKI", "合成 数据 &").unwrap().url,
             "https://zh.wikipedia.org/w/index.php?search=%E5%90%88%E6%88%90%20%E6%95%B0%E6%8D%AE%20%26",
         );
         assert_eq!(
-            templates.matching("/docs rust").unwrap().title,
+            templates.build("docs", "rust").unwrap().title,
             "在 docs 搜索「rust」",
         );
-        assert!(templates.matching("wiki 合成数据").is_none());
-        assert!(templates.matching("/wiki  ").is_none());
-        assert!(templates.matching("/wikis tool").is_none());
+        assert!(templates.build("wiki", "  ").is_none());
+        assert!(templates.build("wikis", "tool").is_none());
 
         std::fs::remove_file(config).unwrap();
         std::fs::remove_dir(directory).unwrap();

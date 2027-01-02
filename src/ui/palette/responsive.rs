@@ -6,8 +6,12 @@ use std::{
 
 use eframe::egui::{Color32, Context};
 
-use super::commands::Commands;
+use super::{
+    commands::Commands,
+    suggestions::{Tool, default_params},
+};
 use crate::plugins::{CommandId, PreviewKind, Registry, Task, TaskEvent};
+use crate::search::features::{self, Feature};
 
 const INPUT_DELAY: Duration = Duration::from_millis(120);
 
@@ -48,6 +52,8 @@ pub(super) fn preview_color(preview: Option<PreviewKind>, text: &str) -> Option<
 #[derive(Default)]
 pub(super) struct ResponsiveCommands {
     query: Option<String>,
+    tool: Option<Tool>,
+    category: Option<Feature>,
     attachment_revision: u64,
     registry_revision: u64,
     scheduled: Option<(Instant, Vec<CommandId>)>,
@@ -63,6 +69,16 @@ struct PreviewTask {
 }
 
 impl ResponsiveCommands {
+    pub fn feature(&self, input: &str) -> Feature {
+        if self.query.as_deref() == Some(input)
+            && let Some(f) = self.category
+        {
+            f
+        } else {
+            features::classify(input)
+        }
+    }
+
     pub fn pending(&self) -> bool {
         self.scheduled.is_some() || self.tasks.iter().any(|task| !task.obsolete)
     }
@@ -74,15 +90,19 @@ impl ResponsiveCommands {
     pub fn update(
         &mut self,
         query: Option<&str>,
+        tool: Option<&Tool>,
         commands: &Commands,
         registry: &Registry,
         ctx: &Context,
     ) {
         let now = Instant::now();
         let input_changed = query != self.query.as_deref()
+            || self.tool.as_ref() != tool
             || commands.attachment_revision() != self.attachment_revision;
         if input_changed || registry.revision() != self.registry_revision {
             self.query = query.map(str::to_owned);
+            self.category = query.map(features::classify);
+            self.tool = tool.cloned();
             self.attachment_revision = commands.attachment_revision();
             self.registry_revision = registry.revision();
             self.results.retain(|id, (revision, _)| {
@@ -96,7 +116,13 @@ impl ResponsiveCommands {
             }
             self.scheduled = query.and_then(|query| {
                 let ids: Vec<_> = registry
-                    .matching(query, &commands.attachments(), commands.window_context())
+                    .matching_for(
+                        query,
+                        self.feature(query),
+                        &commands.attachments(),
+                        commands.window_context(),
+                        tool.map(|t| &t.id),
+                    )
                     .into_iter()
                     .filter(|command| command.auto_preview)
                     .map(|command| command.id)
@@ -119,7 +145,10 @@ impl ResponsiveCommands {
                     Ok(TaskEvent::Result(text)) if !text.is_empty() => Some(Ok(text)),
                     Ok(TaskEvent::Error(error)) => Some(Err(error)),
                     Err(std::sync::mpsc::TryRecvError::Empty) => return true,
-                    _ => None,
+                    Ok(TaskEvent::Result(_)) => {
+                        Some(Err("当前内容没有可用结果，请检查输入。".into()))
+                    }
+                    _ => Some(Err("预览已中止，请重新输入。".into())),
                 };
                 if !preview.obsolete
                     && let Some(result) = result
@@ -143,6 +172,8 @@ impl ResponsiveCommands {
                 match registry.preview(
                     id.clone(),
                     query.to_owned(),
+                    tool.map(|t| t.params.clone())
+                        .unwrap_or_else(|| default_params(&id, self.feature(query))),
                     attachments.iter().map(|item| (*item).clone()).collect(),
                     commands.window_context(),
                     ctx.clone(),

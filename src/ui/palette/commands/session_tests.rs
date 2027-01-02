@@ -14,7 +14,8 @@ struct Probe {
 
 impl PluginUi for Probe {
     fn on_open(&mut self, launch: LaunchContext, _: &mut HostContext<'_>) {
-        assert_eq!(launch.query, "original");
+        assert_eq!(launch.input, "original");
+        assert_eq!(launch.params, json!({"mode": "encode"}));
         assert!(self.task.is_some());
         self.lifecycle.lock().unwrap().push("open");
     }
@@ -49,34 +50,46 @@ fn detached_commands_open_with_their_original_input() {
     let registry = Arc::new(RwLock::new(registry));
 
     let mut commands = Commands::default();
-    for (command, query, source, has_preview) in [
-        ("generate", "生成二维码", "", false),
-        (
-            "generate-from-query",
-            "/qr https://example.com",
-            "https://example.com",
-            true,
-        ),
-        ("generate-from-text", "https://example.com", "https://example.com", true),
-    ] {
-        let id = registry.read().unwrap().command_id("qrcode", command);
+    let id = registry.read().unwrap().command_id("qrcode", "generate");
+    assert!(
+        commands
+            .start(
+                &registry.read().unwrap(),
+                id,
+                "hello".into(),
+                Value::Null,
+                &ctx
+            )
+            .is_none()
+    );
+    assert!(commands.detached.is_empty());
+    assert!(matches!(commands.feedback, Some(Feedback::Error(_))));
+
+    for input in ["", "https://example.com", "  生成二维码  ", "/qr hello"] {
+        let id = registry.read().unwrap().command_id("qrcode", "generate");
         assert!(matches!(
-            commands.start(&registry.read().unwrap(), id, query.into(), &ctx),
+            commands.start(&registry.read().unwrap(), id, input.into(), json!({}), &ctx),
             Some(PanelMode::Detached)
         ));
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             commands.show_windows(ctx, &registry, true, &|| {});
         });
         commands.detached.last().unwrap().with_open(|qr| {
-            assert_eq!(qr.ui.editor_text(), Some(source));
-            assert_eq!(qr.ui.can_submit(), has_preview);
+            assert_eq!(qr.ui.editor_text(), Some(input));
+            assert_eq!(qr.ui.can_submit(), !input.is_empty());
         });
     }
 
     commands.attach(&ctx, Ok(Attachment::Text("https://example.com/clip".into())));
     let qr_clip_id = registry.read().unwrap().command_id("qrcode", "generate-clipboard");
     assert!(matches!(
-        commands.start(&registry.read().unwrap(), qr_clip_id, String::new(), &ctx),
+        commands.start(
+            &registry.read().unwrap(),
+            qr_clip_id,
+            String::new(),
+            json!({}),
+            &ctx
+        ),
         Some(PanelMode::Detached)
     ));
     let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -88,7 +101,8 @@ fn detached_commands_open_with_their_original_input() {
     });
     assert!(commands.pop_attachment());
 
-    for (command, query, clipboard) in [
+    for (command, input, clipboard) in [
+        ("translate", String::new(), None),
         ("translate", "中".repeat(101), None),
         (
             "translate-clipboard",
@@ -101,13 +115,38 @@ fn detached_commands_open_with_their_original_input() {
         }
         let id = registry.read().unwrap().command_id("translation", command);
         assert!(matches!(
-            commands.start(&registry.read().unwrap(), id, query.clone(), &ctx),
+            commands.start(
+                &registry.read().unwrap(),
+                id,
+                input.clone(),
+                json!({}),
+                &ctx
+            ),
             Some(PanelMode::Detached)
         ));
         commands.detached.last().unwrap().with_open(|translation| {
-            assert_eq!(translation.ui.editor_text(), Some(clipboard.unwrap_or(&query)));
+            assert_eq!(
+                translation.ui.editor_text(),
+                Some(clipboard.unwrap_or(&input))
+            );
         });
     }
+    assert!(commands.pop_attachment());
+    let id = registry
+        .read()
+        .unwrap()
+        .command_id("translation", "translate");
+    assert!(matches!(
+        commands.start(
+            &registry.read().unwrap(),
+            id,
+            "hello".into(),
+            json!({}),
+            &ctx
+        ),
+        Some(PanelMode::Embedded)
+    ));
+    assert_eq!(commands.editor_text(), Some("hello"));
 }
 
 #[test]
@@ -122,7 +161,8 @@ fn moving_a_session_preserves_identity_and_only_closing_cancels_its_task() {
     let mut session = Session::new(
         CommandTarget {
             id: registry.read().unwrap().command_id("qrcode", "generate"),
-            query: "original".into(),
+            input: "original".into(),
+            params: json!({"mode": "encode"}),
             attachments: vec![],
             window: None,
         },
@@ -191,7 +231,8 @@ fn only_a_current_empty_success_completes_the_command() {
         let (task, sender) = Task::channel("test".into(), ctx.clone());
         let target = CommandTarget {
             id: registry.command_id("probe", "run"),
-            query: "original".into(),
+            input: "original".into(),
+            params: json!({}),
             attachments: vec![],
             window: None,
         };
@@ -216,15 +257,23 @@ fn only_a_current_empty_success_completes_the_command() {
 }
 
 #[test]
-fn a2_disable_rejects_queued_results_and_closes_only_target_windows(){
-    let ctx=Context::default();
-    let (mut registry,_)=Registry::load(&crate::plugins::resource_root().unwrap().join("plugins"));
-    let mut commands=Commands::default();
-    assert!(commands.open_tool(&registry,"qrcode/generate",&ctx));
-    let (task,sender)=Task::channel("late".into(),ctx.clone());
-    commands.task=Some(Running{task,target:CommandTarget{
-        id:registry.command_id("translation","translate"),query:String::new(),attachments:vec![],window:None
-    }});
+fn a2_disable_rejects_queued_results_and_closes_only_target_windows() {
+    let ctx = Context::default();
+    let (mut registry, _) =
+        Registry::load(&crate::plugins::resource_root().unwrap().join("plugins"));
+    let mut commands = Commands::default();
+    assert!(commands.open_tool(&registry, "qrcode/generate", &ctx));
+    let (task, sender) = Task::channel("late".into(), ctx.clone());
+    commands.task = Some(Running {
+        task,
+        target: CommandTarget {
+            id: registry.command_id("translation", "translate"),
+            input: String::new(),
+            params: json!({}),
+            attachments: vec![],
+            window: None,
+        },
+    });
     sender.send(TaskEvent::Result("stale".into()));
     registry.set_enabled("translation",false);
     commands.sync_plugins(&registry,&ctx);

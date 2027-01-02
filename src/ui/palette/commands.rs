@@ -11,6 +11,7 @@ use eframe::egui::{
     self, Context, Key, Modifiers, TextureHandle, Ui, Vec2, ViewportClass, ViewportCommand,
     ViewportId,
 };
+use serde_json::{Value, json};
 
 use crate::{
     platform::{WindowContext, WorkArea},
@@ -135,7 +136,7 @@ impl Session {
         attachment_revision: u64,
     ) -> Self {
         let input_query = if ui.query_editor().is_some() {
-            target.query.clone()
+            target.input.clone()
         } else {
             String::new()
         };
@@ -168,7 +169,8 @@ impl Session {
         let act = |action, ctx| {
             registry.act(
                 target.id.clone(),
-                target.query.clone(),
+                target.input.clone(),
+                target.params.clone(),
                 target.attachments.clone(),
                 target.window.as_ref(),
                 action,
@@ -202,7 +204,8 @@ impl Session {
     fn open(&mut self, registry: &Registry, ctx: &Context) {
         self.opened = true;
         let launch = LaunchContext {
-            query: self.target.query.clone(),
+            input: self.target.input.clone(),
+            params: self.target.params.clone(),
             attachments: self
                 .target
                 .attachments
@@ -578,7 +581,8 @@ impl Commands {
         };
         let target = CommandTarget {
             id,
-            query: String::new(),
+            input: String::new(),
+            params: json!({}),
             attachments: Vec::new(),
             window: None,
         };
@@ -592,7 +596,8 @@ impl Commands {
     pub fn check_empty_tool(&self) {
         self.detached.last().unwrap().with_open(|s| {
             assert!(
-                s.target.query.is_empty()
+                s.target.input.is_empty()
+                    && s.target.params == json!({})
                     && s.target.attachments.is_empty()
                     && s.target.window.is_none()
             );
@@ -604,13 +609,18 @@ impl Commands {
         &mut self,
         registry: &Registry,
         id: CommandId,
-        query: String,
+        input: String,
+        params: Value,
         ctx: &Context,
     ) -> Option<PanelMode> {
         if self.task.is_some() || self.embedded.is_some() {
             return None;
         }
         self.feedback = None;
+        if !params.is_object() {
+            self.set_notice("命令参数必须是 JSON 对象。".into());
+            return None;
+        }
         if let Err(error)=registry.authorize(&id){self.set_notice(error);return None;}
         if self.attachments().iter().any(|a|matches!(a,Attachment::File(_)|Attachment::Image(_))) && !registry.permits(&id,"files.read"){
             self.set_notice("请在插件设置中授权文件读取。".into());return None;
@@ -623,12 +633,18 @@ impl Commands {
         let window = self.window_context().cloned();
         let target = CommandTarget {
             id,
-            query,
+            input,
+            params,
             attachments,
             window,
         };
         use crate::plugins::webview::Open;
-        match registry.launch_webview(&target.id, &target.query, !target.attachments.is_empty(), ctx) {
+        match registry.launch_webview(
+            &target.id,
+            &target.input,
+            !target.attachments.is_empty(),
+            ctx,
+        ) {
             Ok(Open::Started) => return Some(PanelMode::Detached),
             Ok(Open::Pending(rx)) => {
                 self.pending_web = Some(rx);
@@ -663,7 +679,8 @@ impl Commands {
 
         match registry.start(
             target.id.clone(),
-            target.query.clone(),
+            target.input.clone(),
+            target.params.clone(),
             target.attachments.clone(),
             target.window.as_ref(),
             ctx.clone(),
