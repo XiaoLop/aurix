@@ -252,7 +252,9 @@ impl Launcher {
             &resource_root,
             hotkey.repaint_callback(&cc.egui_ctx),
         );
-        let (plugins, diagnostics) = plugins::Registry::prepare(&plugin_root, settings.as_ref().ok());
+        let (mut plugins, diagnostics) =
+            plugins::Registry::prepare(&plugin_root, settings.as_ref().ok());
+        plugins.set_launcher_waker(hotkey.repaint_callback(&cc.egui_ctx));
         plugins::log_diagnostics(&diagnostics);
         let scanner = plugins::Scanner::new(&plugins, hotkey.repaint_callback(&cc.egui_ctx))?;
         scanner.request(&plugins);
@@ -616,6 +618,16 @@ impl Launcher {
         }
         self.plugins.write().unwrap().collect_crashes();
         let notices = self.plugins.read().unwrap().poll_webviews(ctx);
+        if let Some(request) = self.plugins.read().unwrap().take_toast()
+            && self.capture.is_none()
+            && self.pending_capture.is_none()
+        {
+            self.toast.plugin(
+                self.hotkey.work_area(),
+                self.motion.animation_mode(),
+                request,
+            );
+        }
         if self.palette.poll_web_launch(&self.plugins.read().unwrap(), ctx) {
             self.focus_palette_frames = 0;
         }

@@ -16,6 +16,7 @@ pub mod install;
 mod lifecycle;
 pub mod preferences;
 mod scanner;
+mod toast;
 mod vault;
 pub(crate) mod webview;
 pub use scanner::Scanner;
@@ -164,6 +165,8 @@ pub struct Registry {
     root: PathBuf,
     plugins: Vec<Plugin>,
     webviews: webview::Panels,
+    launcher_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    pending_toast: Arc<std::sync::Mutex<Option<toast::Pending>>>,
     workers: python::WorkerPool,
     revision: u64,
     worker_revisions: HashMap<String, u64>,
@@ -421,6 +424,10 @@ impl QueryLanguage {
 }
 
 impl Registry {
+    pub fn set_launcher_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.launcher_wake = Some(Arc::new(wake));
+    }
+
     pub fn command_id(&self, plugin: &str, command: &str) -> CommandId {
         CommandId {
             plugin: plugin.into(),
@@ -478,7 +485,9 @@ impl Registry {
                 params,
                 ctx,
             ),
-            Backend::Rust => self.ui.call(&id.plugin, method, params, ctx),
+            Backend::Rust => self
+                .ui
+                .call(&id.plugin, method, params, ctx, self.toast_sender(id)),
             Backend::None => Err("此插件没有后端。".into()),
         }
     }

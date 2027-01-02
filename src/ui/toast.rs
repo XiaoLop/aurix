@@ -65,6 +65,8 @@ const CORAL_RGB: [u8; 3] = rgb(theme::CORAL);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastKind {
     Success,
+    Info,
+    Warning,
     Color(Color32),
     Error,
 }
@@ -116,6 +118,51 @@ impl Drop for Toast {
 }
 
 impl Toast {
+    pub fn plugin(
+        &mut self,
+        area: WorkArea,
+        animation_mode: AnimationMode,
+        request: aurix_plugin_sdk::ToastRequest,
+    ) {
+        use aurix_plugin_sdk::ToastKind as Kind;
+        let aurix_plugin_sdk::ToastRequest {
+            kind,
+            title,
+            detail,
+        } = request;
+        match kind {
+            Kind::Success => self.success(area, animation_mode, title, detail),
+            Kind::Error => self.error(area, animation_mode, title, detail),
+            Kind::Color => {
+                if let Some(value) = detail {
+                    self.color(area, animation_mode, title, &value);
+                }
+            }
+            Kind::Warning | Kind::Info => {
+                let warning = kind == Kind::Warning;
+                self.show_spec(
+                    area,
+                    ToastSpec {
+                        kind: if warning {
+                            ToastKind::Warning
+                        } else {
+                            ToastKind::Info
+                        },
+                        title,
+                        detail,
+                        monospace_detail: false,
+                        duration: if warning {
+                            ERROR_DURATION
+                        } else {
+                            DEFAULT_DURATION
+                        },
+                        animation_mode,
+                    },
+                );
+            }
+        }
+    }
+
     pub fn success(
         &mut self,
         area: WorkArea,
@@ -529,6 +576,8 @@ fn render_toast_surface(
 
     let (accent, title_rgb, rim_rgba) = match spec.kind {
         ToastKind::Success | ToastKind::Color(_) => (MINT_RGB, TEXT_RGB, [156, 236, 206, 56]),
+        ToastKind::Info => (rgb(theme::CYAN), TEXT_RGB, [96, 195, 255, 80]),
+        ToastKind::Warning => (rgb(theme::AMBER), TEXT_RGB, [251, 191, 108, 96]),
         ToastKind::Error => (CORAL_RGB, CORAL_RGB, [244, 125, 131, 108]),
     };
 
@@ -547,7 +596,7 @@ fn render_toast_surface(
             let swatch_border = blend_rgb(BG, [255, 255, 255], 0.22);
             surface.fill_rounded_rect(rect, s(5), rgb(color), swatch_border);
         }
-        ToastKind::Success | ToastKind::Error => {
+        ToastKind::Success | ToastKind::Error | ToastKind::Info | ToastKind::Warning => {
             let half = badge_size / 2;
             let rect = RECT {
                 left: badge_cx - half,
@@ -573,11 +622,12 @@ fn render_toast_surface(
                     draw_aa_segment(&mut surface, p0, p1, stroke_w, accent);
                     draw_aa_segment(&mut surface, p1, p2, stroke_w, accent);
                 }
-                ToastKind::Error => {
-                    let p0 = pt(12.0, 5.5);
-                    let p1 = pt(12.0, 13.5);
+                ToastKind::Error | ToastKind::Warning | ToastKind::Info => {
+                    let info = spec.kind == ToastKind::Info;
+                    let p0 = pt(12.0, if info { 10.5 } else { 5.5 });
+                    let p1 = pt(12.0, if info { 18.5 } else { 13.5 });
                     draw_aa_segment(&mut surface, p0, p1, stroke_w, accent);
-                    let dot = pt(12.0, 17.8);
+                    let dot = pt(12.0, if info { 6.2 } else { 17.8 });
                     draw_aa_disc(&mut surface, dot.0, dot.1, stroke_w * 0.72, accent);
                 }
                 ToastKind::Color(_) => unreachable!(),
@@ -742,6 +792,7 @@ pub(crate) fn parse_color(text: &str) -> Option<Color32> {
     let trimmed = text.trim();
     if let Some(hex) = trimmed.strip_prefix('#')
         && hex.len() == 6
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
     {
         let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
         let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
@@ -938,6 +989,35 @@ mod tests {
             // Center pixel must be opaque inside the rounded card.
             let mid = (surface.height / 2 * surface.width + surface.width / 2) * 4;
             assert!(surface.pixels()[mid + 3] >= 240);
+        }
+    }
+
+    #[test]
+    fn plugin_toast_preserves_detail_and_respects_motion_and_duration() {
+        let mut toast = Toast::default();
+        let area = WorkArea::for_cursor(ptr::null_mut());
+        use aurix_plugin_sdk::{ToastKind as Kind, ToastRequest};
+        for (kind, expected, duration) in [
+            (Kind::Info, ToastKind::Info, DEFAULT_DURATION),
+            (Kind::Warning, ToastKind::Warning, ERROR_DURATION),
+            (Kind::Success, ToastKind::Success, DEFAULT_DURATION),
+            (Kind::Error, ToastKind::Error, ERROR_DURATION),
+            (Kind::Color, ToastKind::Color(theme::MINT), DEFAULT_DURATION),
+        ] {
+            toast.plugin(
+                area,
+                AnimationMode::Reduced,
+                ToastRequest {
+                    kind,
+                    title: "测试".into(),
+                    detail: Some("#6EE7B7".into()),
+                },
+            );
+            let spec = toast.last_spec.as_ref().unwrap();
+            assert_eq!(spec.kind, expected);
+            assert_eq!(spec.duration, duration);
+            assert_eq!(spec.detail.as_deref(), Some("#6EE7B7"));
+            assert_eq!(spec.animation_mode, AnimationMode::Reduced);
         }
     }
 

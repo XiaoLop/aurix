@@ -179,7 +179,7 @@ impl Session {
         run(
             self.ui.as_mut(),
             &mut HostContext {
-                backend: PluginBackend::new(&call),
+                backend: PluginBackend::new(&call).with_toast(registry.toast_sender(&target.id)),
                 panel_action: &act,
                 ctx,
                 panel_id: &self.id,
